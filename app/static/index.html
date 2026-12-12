@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#070B12" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>PlusLiga · Stage 3 — Prognozy 1C</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.3" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top App Bar -->
+    <header id="top-bar" class="top-bar">
+      <div class="top-bar-left">
+        <button id="btn-back" class="icon-btn hidden" aria-label="Wróć do listy meczów">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+        </button>
+        <div class="brand-wrap">
+          <h1 id="top-title" class="top-title">PlusLiga <span class="title-dot">·</span> <span class="title-stage">Stage 3</span></h1>
+          <div id="top-subtitle" class="top-subtitle hidden"></div>
+        </div>
+      </div>
+      <div class="top-bar-right">
+        <span id="top-meta-pill" class="season-badge">2026-27</span>
+        <button id="btn-pin" class="icon-btn hidden" title="Kod PIN" aria-label="Kod PIN">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        </button>
+        <button id="btn-refresh" class="icon-btn" title="Odśwież dane" aria-label="Odśwież dane">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- PWA Install Banner (shown when Android Chrome offers install) -->
+    <div id="install-banner" class="install-banner hidden">
+      <div class="install-banner-text">
+        <strong>Zainstaluj na telefonie</strong>
+        <span>Ikona na pulpicie, pełny ekran i tryb offline.</span>
+      </div>
+      <div class="install-banner-actions">
+        <button id="btn-install-pwa" class="btn-cyan-sm">Zainstaluj</button>
+        <button id="btn-dismiss-install" class="btn-ghost-sm" aria-label="Zamknij">✕</button>
+      </div>
+    </div>
+
+    <!-- Main Scrollable Viewport -->
+    <main id="main-content" class="main-content">
+      <!-- TAB 1: MECZE (UPCOMING LIST) -->
+      <section id="view-matches" class="view-section">
+        <div id="accuracy-trust-strip" class="accuracy-strip hidden" role="button" tabindex="0"></div>
+        <div id="filter-pills" class="filter-pills" role="tablist" aria-label="Filtry meczów"></div>
+        <div class="search-row">
+          <div class="search-input-wrap">
+            <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+            <input id="match-search" type="search" placeholder="Szukaj drużyny (np. Lublin, ZAKSA, Zawiercie)..." autocomplete="off" />
+          </div>
+          <span id="match-count-badge" class="count-chip">0</span>
+        </div>
+        <div id="matches-list" class="matches-list"></div>
+      </section>
+
+      <!-- DETAIL VIEW: MATCH DETAILS (1C + STATS + O/U + SHOCK) -->
+      <section id="view-detail" class="view-section hidden">
+        <div id="detail-content" class="detail-stack"></div>
+      </section>
+
+      <!-- TAB 2: RANKING, SKUTECZNOŚĆ & LIVE RESULTS -->
+      <section id="view-ranking" class="view-section hidden">
+        <div class="subtab-bar">
+          <button class="subtab-btn active" data-ranking-sub="table">Ranking (14)</button>
+          <button class="subtab-btn" data-ranking-sub="accuracy">Skuteczność</button>
+          <button class="subtab-btn" data-ranking-sub="add-result">+ Wynik live</button>
+        </div>
+        <div id="ranking-table-panel"></div>
+        <div id="ranking-accuracy-panel" class="hidden"></div>
+        <div id="ranking-result-panel" class="hidden"></div>
+      </section>
+
+      <!-- TAB 3: KALKULATOR EV 12% / 0% -->
+      <section id="view-ev" class="view-section hidden">
+        <div id="ev-content" class="detail-stack"></div>
+      </section>
+
+      <!-- TAB 4: DZIENNIK CLV & PNL -->
+      <section id="view-ledger" class="view-section hidden">
+        <div id="ledger-content" class="detail-stack"></div>
+      </section>
+    </main>
+
+    <!-- Thumb-Zone Floating Action Bar for Match Detail View -->
+    <div id="detail-fab-dock" class="detail-fab-dock hidden">
+      <button id="btn-detail-to-ev" class="dock-btn-ev">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+        <span>EV (12%/0%)</span>
+      </button>
+      <button id="btn-open-shock" class="dock-btn-shock">
+        <span>⚡ Absencje / Shock</span>
+        <span id="shock-fab-count" class="shock-badge hidden">0</span>
+      </button>
+    </div>
+
+    <!-- Fixed Bottom Android Navigation (4 Tabs) -->
+    <nav class="bottom-nav" aria-label="Nawigacja główna">
+      <button class="nav-item active" data-tab="matches">
+        <span class="nav-pill">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+        </span>
+        <span class="nav-label">Mecze</span>
+      </button>
+      <button class="nav-item" data-tab="ranking">
+        <span class="nav-pill">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+        </span>
+        <span class="nav-label">Ranking</span>
+      </button>
+      <button class="nav-item" data-tab="ev">
+        <span class="nav-pill">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+        </span>
+        <span class="nav-label">EV 12%</span>
+      </button>
+      <button class="nav-item" data-tab="ledger">
+        <span class="nav-pill">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+        </span>
+        <span class="nav-label">Dziennik</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- BOTTOM SHEET: PRE-MATCH ABSENCE SHOCK LAB -->
+  <div id="modal-shock" class="sheet-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="shock-sheet-title">
+    <div class="sheet-card">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 id="shock-sheet-title" class="sheet-title">⚡ Absencje / Shock (1C)</h2>
+          <p id="shock-sheet-sub" class="sheet-sub">Korekta log-odds przed meczem z przeliczeniem całej macierzy 1C</p>
+        </div>
+        <button class="icon-btn" data-close-modal="modal-shock" aria-label="Zamknij">✕</button>
+      </div>
+
+      <div class="sheet-body">
+        <div class="segmented-control" id="shock-side-tabs">
+          <button class="seg-btn active" data-shock-side="home" id="shock-tab-home">Gospodarz</button>
+          <button class="seg-btn" data-shock-side="away" id="shock-tab-away">Gość</button>
+        </div>
+
+        <div class="form-group">
+          <label class="field-label">Wyszukaj zawodnika (PMS ≤ 2025-26, działa po transferach)</label>
+          <input id="shock-player-search" type="search" placeholder="Np. Wilfredo Leon, Bartosz Kurek, Tomasz Fornal..." autocomplete="off" />
+          <div id="shock-player-results" class="player-dropdown hidden"></div>
+        </div>
+
+        <div class="form-group">
+          <label class="field-label">Szybkie presety roli</label>
+          <div id="shock-preset-chips" class="preset-grid"></div>
+        </div>
+
+        <div class="active-shocks-box">
+          <div class="active-shock-row">
+            <span class="tag-side home">GOSP</span>
+            <div id="shock-chips-home" class="chip-wrap"><span class="muted-xs">Brak absencji</span></div>
+          </div>
+          <div class="active-shock-row">
+            <span class="tag-side away">GOŚĆ</span>
+            <div id="shock-chips-away" class="chip-wrap"><span class="muted-xs">Brak absencji</span></div>
+          </div>
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="shock-allow-stack" />
+          <span>Pozwól łączyć <code>top1*</code> + <code>opposite</code> (tylko 2 różnych graczy)</span>
+        </label>
+      </div>
+
+      <div class="sheet-footer">
+        <button id="btn-shock-clear" class="btn-secondary">Wyczyść</button>
+        <button id="btn-shock-apply" class="btn-amber">Zastosuj korektę 1C</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET: CLOSING ODDS (CLV) -->
+  <div id="modal-closing" class="sheet-overlay hidden" role="dialog" aria-modal="true">
+    <div class="sheet-card">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 class="sheet-title">Dodaj kursy zamknięcia (CLV)</h2>
+          <p id="closing-bet-desc" class="sheet-sub"></p>
+        </div>
+        <button class="icon-btn" data-close-modal="modal-closing" aria-label="Zamknij">✕</button>
+      </div>
+      <div class="sheet-body">
+        <input type="hidden" id="closing-bet-id" />
+        <div class="form-group">
+          <label class="field-label">Kursy zamknięcia całego rynku (po przecinku, np. 1.72, 2.15)</label>
+          <input id="closing-odds-input" type="text" inputmode="decimal" placeholder="1.72, 2.15" />
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="field-label">Indeks Twojego typu (0 = pierwszy)</label>
+            <input id="closing-sel-idx" type="number" min="0" max="5" value="0" />
+          </div>
+          <div class="form-group">
+            <label class="field-label">Metoda devig</label>
+            <select id="closing-devig">
+              <option value="power">Power</option>
+              <option value="shin">Shin</option>
+              <option value="multiplicative">Multiplicative</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="sheet-footer">
+        <button class="btn-secondary" data-close-modal="modal-closing">Anuluj</button>
+        <button id="btn-closing-save" class="btn-cyan">Zapisz i policz CLV</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET: LOG BET CONFIRMATION -->
+  <div id="modal-log-bet" class="sheet-overlay hidden" role="dialog" aria-modal="true">
+    <div class="sheet-card">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 class="sheet-title">Zaksięguj zakład w Dzienniku</h2>
+          <p id="logbet-desc" class="sheet-sub"></p>
+        </div>
+        <button class="icon-btn" data-close-modal="modal-log-bet" aria-label="Zamknij">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div id="logbet-summary-box" class="summary-strip"></div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="field-label">Stawka (j.)</label>
+            <input id="logbet-stake" type="number" step="0.1" min="0.1" />
+          </div>
+          <div class="form-group">
+            <label class="field-label">Bukmacher</label>
+            <input id="logbet-book" type="text" value="STS / Fortuna" />
+          </div>
+        </div>
+      </div>
+      <div class="sheet-footer">
+        <button class="btn-secondary" data-close-modal="modal-log-bet">Anuluj</button>
+        <button id="btn-logbet-confirm" class="btn-cyan">Zapisz zakład</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET: APP PIN -->
+  <div id="modal-pin" class="sheet-overlay hidden" role="dialog" aria-modal="true">
+    <div class="sheet-card">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 class="sheet-title">Kod PIN zapisu</h2>
+          <p class="sheet-sub">Chroni dopisywanie wyników i zakładów na serwerze publicznym.</p>
+        </div>
+        <button class="icon-btn" data-close-modal="modal-pin" aria-label="Zamknij">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div class="form-group">
+          <label class="field-label">Wpisz PIN</label>
+          <input id="pin-input" type="password" inputmode="numeric" placeholder="••••" autocomplete="off" />
+        </div>
+      </div>
+      <div class="sheet-footer">
+        <button id="btn-pin-clear" class="btn-secondary">Wyloguj</button>
+        <button id="btn-pin-save" class="btn-cyan">Zatwierdź PIN</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js?v=4.3" type="module"></script>
+</body>
+</html>

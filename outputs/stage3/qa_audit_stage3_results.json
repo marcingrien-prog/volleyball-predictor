@@ -1,0 +1,89 @@
+{
+  "gate_1_zero_bit_future_and_sameday_leakage": {
+    "status": "PASS",
+    "future_cutoff": "2021-01-01",
+    "sameday_date": "2021-10-17",
+    "sameday_matches": 38,
+    "max_diff_all_8_layers": 0.0
+  },
+  "gate_2_match_only_zero_degradation": {
+    "status": "PASS",
+    "slices": {
+      "PL_M_2024_25": {
+        "n": 264,
+        "max_box_gate": 0.0,
+        "max_cs_gate": 0.0,
+        "max_abs_gate": 0.0,
+        "max_abs_delta_l2": 0.0,
+        "max_abs_delta_l3": 0.0,
+        "max_p_diff_vs_core": 3.3306690738754696e-16
+      },
+      "PL_M_2026_27_played_post_r3": {
+        "n": 39,
+        "max_box_gate": 0.0,
+        "max_cs_gate": 0.0,
+        "max_abs_gate": 0.0,
+        "max_abs_delta_l2": 0.0,
+        "max_abs_delta_l3": 0.0,
+        "max_p_diff_vs_core": 3.3306690738754696e-16
+      },
+      "PL_M_2026_27_upcoming": {
+        "n": 110,
+        "max_box_gate": 0.0,
+        "max_cs_gate": 0.0,
+        "max_abs_gate": 0.0,
+        "max_abs_delta_l2": 0.0,
+        "max_abs_delta_l3": 0.0,
+        "max_p_diff_vs_core": 0.0
+      }
+    }
+  },
+  "gate_3_coherence_neutral_symmetry_and_shock": {
+    "status": "PASS",
+    "coherence_oof": {
+      "passed": true,
+      "all_finite": true,
+      "in_bounds": true,
+      "max_sum_err": 4.440892098500626e-16,
+      "max_ml_err": 0.0,
+      "max_hm15_err": 0.0,
+      "max_am15_err": 0.0
+    },
+    "coherence_upcoming": {
+      "passed": true,
+      "all_finite": true,
+      "in_bounds": true,
+      "max_sum_err": 2.220446049250313e-16,
+      "max_ml_err": 0.0,
+      "max_hm15_err": 0.0,
+      "max_am15_err": 0.0
+    },
+    "wilfredo_leon_shock_logit": -0.3661,
+    "shock_tp_mu3_delta": 0.757
+  },
+  "gate_4_live_rerun_parity_and_betting_ops": {
+    "status": "PASS",
+    "live_elapsed_s": 0.546,
+    "bit_exact_parity_max_diffs": {
+      "p_home": 4.440892098500626e-16,
+      "p_home_m15": 1.2958110140459667e-08,
+      "p_3_0": 6.292554766140768e-08,
+      "p_3_2": 1.2958109835148335e-08,
+      "tp_mean": 3.5246101504071703e-06,
+      "p_over_180_5": 4.951859677859716e-08
+    }
+  },
+  "gate_5_oos_val_incremental_and_calibration": {
+    "status": "PASS",
+    "oos_val_ece": 0.008362179293467607,
+    "vs_stage2_delta_ll": -0.00371,
+    "vs_stage2_p_value": 0.0,
+    "worst_seg_reg": -0.001753,
+    "pl_m_oos_val_abs_bias": 0.0105
+  },
+  "gate_6_holdout_manifest_integrity": {
+    "status": "PASS",
+    "created_at_utc": "2026-12-12T15:19:54Z",
+    "selected_l2": "L2_Base19_l80"
+  }
+}

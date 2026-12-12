@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Exclude huge raw JSONL archives (794 MB) and Stage 2 research outputs from GitHub repo
+data_clean/*.jsonl
+data_clean/rosters_clean.parquet
+data_clean/quarantined_matches.jsonl
+outputs/stage2/
+outputs/stage3/stage3_oof_predictions.parquet
+
+# Live state is persisted in private HF Dataset (Stopiszon/plusliga-live-data)
+data_live/
+outputs/stage3/live/*.tmp

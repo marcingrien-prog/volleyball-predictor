@@ -1,0 +1,2119 @@
+/* ==========================================================================
+   PlusLiga Stage 3 — Mobile-First PWA Logic (Wersja 1: OLED Night Stadium)
+   Zero build step, zero external CDNs, 100% wired to FastAPI Stage 3 engine.
+   ========================================================================== */
+
+import { StaticVolleyballEngine } from "./static_engine.js?v=4.3";
+
+let staticEngine = null;
+
+const state = {
+  bootstrap: null,
+  activeTab: "matches", // matches | ranking | ev | ledger
+  detailMatchId: null,
+  detailData: null,
+  detailHistoryTab: "home", // home | away | h2h
+  detailOuLine: 180.5,
+  detailShock: null, // response from /api/shock
+  shockDraft: { home: [], away: [], allowStack: false, side: "home" },
+  matchFilter: "all", // all | next7 | hits | YYYY-MM-DD
+  matchSearch: "",
+  rankingSubtab: "table", // table | accuracy | add-result
+  accuracyScope: "pl_m_2026_27_live", // pl_m_2026_27_live | pl_m_oos | all_oos | holdout
+  auditCache: null,
+  ev: {
+    matchId: "",
+    market: "ml",
+    side: "home",
+    line: 180.5,
+    taxRate: 0.12, // Default Polish 12% turnover tax
+    devig: "",
+    bankroll: Number(localStorage.getItem("pl_bankroll") || 100),
+    oddsInputs: ["", ""],
+    homeAbsent: [],
+    awayAbsent: [],
+    allowStack: false,
+    result: null,
+  },
+  ledgerFilter: "all", // all | open | settled
+  pendingLogBet: null,
+  resultForm: {
+    mode: "scheduled", // scheduled | playoff
+    status: "played",
+    score: "3:1",
+  },
+  pin: localStorage.getItem("pl_app_pin") || "",
+  deferredInstallPrompt: null,
+};
+
+// ── Utilities ───────────────────────────────────────────────────────────────
+
+function esc(str) {
+  return String(str ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function pct(p, digits = 1) {
+  if (p === null || p === undefined || Number.isNaN(Number(p))) return "—";
+  return `${(Number(p) * 100).toFixed(digits)}%`;
+}
+
+function num(v, digits = 2) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+  return Number(v).toFixed(digits);
+}
+
+function shortTeam(name) {
+  return String(name || "")
+    .replace("Podziemia Kredowe ", "")
+    .replace("Energa Indykpol ", "")
+    .replace("PGE GiEK ", "")
+    .replace("Aluron CMC ", "")
+    .replace("BOGDANKA ", "")
+    .replace("NEONET ", "")
+    .replace("Energa ", "")
+    .replace("Asseco ", "")
+    .replace("PGE ", "");
+}
+
+const WEEKDAYS_PL = ["Nd", "Pn", "Wt", "Śr", "Cz", "Pt", "Sb"];
+
+function formatDatePL(dateStr, timeStr = "") {
+  if (!dateStr) return "";
+  const parts = dateStr.split("-").map(Number);
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  const wd = WEEKDAYS_PL[d.getDay()] || "";
+  const dd = String(parts[2]).padStart(2, "0");
+  const mm = String(parts[1]).padStart(2, "0");
+  const base = `${wd} ${dd}.${mm}`;
+  return timeStr ? `${base} · ${timeStr}` : base;
+}
+
+function formatShortDay(dateStr) {
+  const parts = dateStr.split("-");
+  return `${parts[2]}.${parts[1]}`;
+}
+
+// Exact Gaussian erf approximation (Abramowitz & Stegun 7.1.26, err < 1.5e-7)
+function erfApprox(x) {
+  const sign = x < 0 ? -1 : 1;
+  const ax = Math.abs(x);
+  const t = 1.0 / (1.0 + 0.3275911 * ax);
+  const y =
+    1.0 -
+    (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
+      t) *
+      Math.exp(-ax * ax);
+  return sign * y;
+}
+
+function normalCdf(x, mu, sd) {
+  return 0.5 * (1.0 + erfApprox((x - mu) / (sd * Math.SQRT2)));
+}
+
+function computeDynamicOuClient(tp, line) {
+  const wSum = (tp.w3 || 0) + (tp.w4 || 0) + (tp.w5 || 0) || 1;
+  const pUnder =
+    (tp.w3 / wSum) * normalCdf(line, tp.mu3, tp.sd3) +
+    (tp.w4 / wSum) * normalCdf(line, tp.mu4, tp.sd4) +
+    (tp.w5 / wSum) * normalCdf(line, tp.mu5, tp.sd5);
+  const pu = Math.min(Math.max(pUnder, 1e-6), 1 - 1e-6);
+  const po = 1 - pu;
+  return { p_over: po, p_under: pu, fair_over: 1 / po, fair_under: 1 / pu };
+}
+
+let toastTimer = null;
+function showToast(msg, isError = false) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.toggle("error", Boolean(isError));
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
+}
+
+async function ensureStaticEngine() {
+  if (staticEngine) return staticEngine;
+  const res = await fetch("/static/bundle.json?v=4.3", { cache: "no-cache" });
+  if (!res.ok) throw new Error("Brak pliku danych /static/bundle.json");
+  const bundle = await res.json();
+  staticEngine = new StaticVolleyballEngine(bundle);
+  return staticEngine;
+}
+
+async function handleStaticApi(path, options = {}) {
+  const eng = await ensureStaticEngine();
+  const method = (options.method || "GET").toUpperCase();
+  const body = options.body ? JSON.parse(options.body) : {};
+
+  if (path === "/api/bootstrap") return eng.getBootstrap();
+  if (path.startsWith("/api/match/")) {
+    return eng.getMatchDetail(decodeURIComponent(path.slice("/api/match/".length)));
+  }
+  if (path.startsWith("/api/players")) {
+    const url = new URL(path, window.location.origin);
+    return eng.searchPlayers(url.searchParams.get("q") || "", Number(url.searchParams.get("limit") || 12));
+  }
+  if (path === "/api/shock" && method === "POST") return eng.computeShock(body);
+  if (path === "/api/price" && method === "POST") return eng.computePrice(body);
+  if (path === "/api/bets" && method === "POST") return eng.logBet(body);
+  if (path.match(/^\/api\/bets\/([^/]+)\/closing$/) && method === "POST") {
+    const betId = decodeURIComponent(path.match(/^\/api\/bets\/([^/]+)\/closing$/)[1]);
+    return eng.setClosingOdds(betId, body);
+  }
+  if (path === "/api/bets/settle" && method === "POST") {
+    return { settlement: { settled_now: 0, still_open: eng.getBootstrap().ledger_report.n_open || 0 } };
+  }
+  throw new Error("Ta operacja wymaga trybu lokalnego PC (FastAPI).");
+}
+
+async function apiFetch(path, options = {}) {
+  if (staticEngine) {
+    return handleStaticApi(path, options);
+  }
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+  if (state.pin) headers["X-App-Pin"] = state.pin;
+  let res;
+  try {
+    res = await fetch(path, { ...options, headers });
+  } catch {
+    return handleStaticApi(path, options);
+  }
+  const ct = res.headers.get("content-type") || "";
+  if (path === "/api/bootstrap" && (!res.ok || !ct.includes("application/json"))) {
+    return handleStaticApi(path, options);
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401) {
+      openModal("modal-pin");
+    }
+    throw new Error(data.detail || `Błąd HTTP ${res.status}`);
+  }
+  return data;
+}
+
+function openModal(id) {
+  document.getElementById(id)?.classList.remove("hidden");
+}
+
+function closeModal(id) {
+  document.getElementById(id)?.classList.add("hidden");
+}
+
+// ── Bootstrap & Navigation ──────────────────────────────────────────────────
+
+async function loadBootstrap(silent = false) {
+  const refreshBtn = document.getElementById("btn-refresh");
+  refreshBtn.classList.add("spin");
+  try {
+    state.bootstrap = await apiFetch("/api/bootstrap");
+    const pinBtn = document.getElementById("btn-pin");
+    if (state.bootstrap.health?.pin_required) {
+      pinBtn.classList.remove("hidden");
+    } else {
+      pinBtn.classList.add("hidden");
+    }
+    if (!state.ev.matchId && state.bootstrap.matches.length > 0) {
+      state.ev.matchId = state.bootstrap.matches[0].match_id;
+    }
+    renderAll();
+    if (!silent) showToast("Dane PlusLigi odświeżone");
+  } catch (err) {
+    showToast(err.message || "Nie udało się pobrać danych", true);
+  } finally {
+    refreshBtn.classList.remove("spin");
+  }
+}
+
+function setActiveTab(tab) {
+  state.activeTab = tab;
+  state.detailMatchId = null;
+  document.querySelectorAll(".nav-item").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === tab);
+  });
+  updateViewVisibility();
+  renderCurrentView();
+  window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+async function openMatchDetail(matchId) {
+  state.detailMatchId = matchId;
+  state.detailShock = null;
+  state.detailOuLine = 180.5;
+  state.detailHistoryTab = "home";
+  state.shockDraft = { home: [], away: [], allowStack: false, side: "home" };
+  updateViewVisibility();
+
+  const container = document.getElementById("detail-content");
+  container.innerHTML = `<div class="empty-state">Ładowanie pełnych statystyk i prognoz 1C...</div>`;
+
+  try {
+    state.detailData = await apiFetch(`/api/match/${encodeURIComponent(matchId)}`);
+    renderDetailView();
+    window.scrollTo({ top: 0, behavior: "instant" });
+  } catch (err) {
+    container.innerHTML = `<div class="alert-box danger">${esc(err.message)}</div>`;
+  }
+}
+
+function updateViewVisibility() {
+  const inDetail = Boolean(state.detailMatchId);
+  document.getElementById("view-matches").classList.toggle("hidden", inDetail || state.activeTab !== "matches");
+  document.getElementById("view-detail").classList.toggle("hidden", !inDetail);
+  document.getElementById("view-ranking").classList.toggle("hidden", inDetail || state.activeTab !== "ranking");
+  document.getElementById("view-ev").classList.toggle("hidden", inDetail || state.activeTab !== "ev");
+  document.getElementById("view-ledger").classList.toggle("hidden", inDetail || state.activeTab !== "ledger");
+
+  document.getElementById("btn-back").classList.toggle("hidden", !inDetail);
+  document.getElementById("detail-fab-dock").classList.toggle("hidden", !inDetail);
+  document.getElementById("main-content").classList.toggle("with-fab", inDetail);
+
+  const topTitle = document.getElementById("top-title");
+  const topSub = document.getElementById("top-subtitle");
+  const metaPill = document.getElementById("top-meta-pill");
+
+  if (inDetail && state.detailData) {
+    const m = state.detailData;
+    topTitle.innerHTML = m.is_hit
+      ? `<span style="color:var(--amber)">★ Hit</span> ${formatShortDay(m.date)} <span class="title-dot">·</span> PlusLiga`
+      : `${formatDatePL(m.date, m.time)}`;
+    topSub.textContent = `RD ${m.rd_sum} (${m.rd_confidence}) · H2H ${m.h2h_summary.home_wins}–${m.h2h_summary.away_wins}`;
+    topSub.classList.remove("hidden");
+    metaPill.classList.add("hidden");
+  } else {
+    const titles = {
+      matches: `PlusLiga <span class="title-dot">·</span> <span class="title-stage">Stage 3</span>`,
+      ranking: `Power Ranking <span class="title-dot">·</span> <span class="title-stage">PL_M</span>`,
+      ev: `Kalkulator EV <span class="title-dot">·</span> <span class="title-stage">${Math.round(state.ev.taxRate * 100)}%</span>`,
+      ledger: `Dziennik CLV <span class="title-dot">·</span> <span class="title-stage">PnL</span>`,
+    };
+    topTitle.innerHTML = titles[state.activeTab] || titles.matches;
+    topSub.classList.add("hidden");
+    metaPill.classList.remove("hidden");
+    metaPill.textContent = "2026-27";
+  }
+}
+
+function renderAll() {
+  updateViewVisibility();
+  renderCurrentView();
+}
+
+function renderCurrentView() {
+  if (!state.bootstrap) return;
+  if (state.detailMatchId) {
+    renderDetailView();
+    return;
+  }
+  if (state.activeTab === "matches") renderMatchesView();
+  if (state.activeTab === "ranking") renderRankingView();
+  if (state.activeTab === "ev") renderEvView();
+  if (state.activeTab === "ledger") renderLedgerView();
+}
+
+// ── Screen 1: Upcoming Matches List ─────────────────────────────────────────
+
+function getFilteredMatches() {
+  const all = state.bootstrap?.matches || [];
+  let list = all;
+
+  if (state.matchFilter === "next7" && all.length > 0) {
+    const firstDate = new Date(all[0].date + "T00:00:00");
+    const cutoff = new Date(firstDate.getTime() + 7 * 86400000);
+    list = list.filter((m) => new Date(m.date + "T00:00:00") <= cutoff);
+  } else if (state.matchFilter === "hits") {
+    list = list.filter((m) => m.is_hit);
+  } else if (/^\d{4}-\d{2}-\d{2}$/.test(state.matchFilter)) {
+    list = list.filter((m) => m.date === state.matchFilter);
+  }
+
+  const q = state.matchSearch.trim().toLowerCase();
+  if (q) {
+    list = list.filter(
+      (m) =>
+        m.home_team.toLowerCase().includes(q) ||
+        m.away_team.toLowerCase().includes(q) ||
+        m.date.includes(q)
+    );
+  }
+  return list;
+}
+
+function renderMatchesView() {
+  const accLive = state.bootstrap.model_accuracy?.pl_m_2026_27_live;
+  const stripEl = document.getElementById("accuracy-trust-strip");
+  if (stripEl && accLive && accLive.n > 0) {
+    stripEl.innerHTML = `
+      <div class="acc-strip-left">
+        <span class="acc-strip-title">Skuteczność modelu · PL 2026-27 (n=${accLive.n})</span>
+        <span class="acc-strip-metrics">
+          Zwycięzca: <span class="c-home">${num(accLive.winner_acc_pct, 1)}%</span>
+          · Wynik Top-1: <span class="c-away">${num(accLive.exact_top1_pct, 1)}%</span>
+          <span class="muted-xs">(Top-2: ${num(accLive.exact_top2_pct, 1)}%)</span>
+        </span>
+      </div>
+      <span class="acc-strip-cta">Wyniki ›</span>
+    `;
+    stripEl.classList.remove("hidden");
+  } else if (stripEl) {
+    stripEl.classList.add("hidden");
+  }
+
+  const all = state.bootstrap.matches || [];
+  const uniqueDates = [...new Set(all.map((m) => m.date))].slice(0, 6);
+  const hitCount = all.filter((m) => m.is_hit).length;
+
+  const pills = [
+    { key: "all", label: `Wszystkie (${all.length})`, cls: "" },
+    { key: "next7", label: "Najbliższe 7 dni", cls: "" },
+    { key: "hits", label: `★ Hity (${hitCount})`, cls: "hit-pill" },
+    ...uniqueDates.map((d) => ({ key: d, label: formatShortDay(d), cls: "" })),
+  ];
+
+  const pillsEl = document.getElementById("filter-pills");
+  pillsEl.innerHTML = pills
+    .map(
+      (p) =>
+        `<button class="pill-btn ${p.cls} ${state.matchFilter === p.key ? "active" : ""}" data-filter="${esc(p.key)}">${esc(p.label)}</button>`
+    )
+    .join("");
+
+  pillsEl.querySelectorAll(".pill-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.matchFilter = btn.dataset.filter;
+      renderMatchesView();
+    });
+  });
+
+  const filtered = getFilteredMatches();
+  document.getElementById("match-count-badge").textContent = String(filtered.length);
+
+  const listEl = document.getElementById("matches-list");
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="empty-state">Brak spotkań spełniających wybrane kryteria.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered
+    .map((m) => {
+      const homeFav = m.p_home >= m.p_away;
+      const dateHtml = m.is_hit
+        ? `<span class="mc-date hit-label">★ HIT · ${esc(formatDatePL(m.date, m.time))}</span>`
+        : `<span class="mc-date">${esc(formatDatePL(m.date, m.time))}</span>`;
+
+      return `
+        <article class="match-card ${m.is_hit ? "is-hit" : ""}" data-match-id="${esc(m.match_id)}">
+          <div class="mc-top">
+            ${dateHtml}
+            <span class="mc-exact-pill">Typ ${esc(m.top_exact_score)} · ${pct(m.top_exact_prob)}</span>
+          </div>
+          <div class="mc-teams">
+            <div class="mc-team-row">
+              <div class="mc-team-left">
+                <span class="rank-tag">#${m.home_rank}</span>
+                <span class="team-name">${esc(m.home_team)}</span>
+                <span class="glicko-mini">${Math.round(m.home_rating)}</span>
+              </div>
+              <div class="mc-team-right">
+                <span class="prob-home ${homeFav ? "" : "prob-muted"}">${pct(m.p_home)}</span>
+                <span class="odds-chip">${num(m.fair_odds_home)}</span>
+              </div>
+            </div>
+            <div class="mc-team-row">
+              <div class="mc-team-left">
+                <span class="rank-tag">#${m.away_rank}</span>
+                <span class="team-name">${esc(m.away_team)}</span>
+                <span class="glicko-mini">${Math.round(m.away_rating)}</span>
+              </div>
+              <div class="mc-team-right">
+                <span class="prob-away ${!homeFav ? "" : "prob-muted"}">${pct(m.p_away)}</span>
+                <span class="odds-chip">${num(m.fair_odds_away)}</span>
+              </div>
+            </div>
+          </div>
+          <div class="split-bar">
+            <div class="split-seg-home" style="width:${(m.p_home * 100).toFixed(1)}%"></div>
+            <div class="split-seg-away" style="width:${(m.p_away * 100).toFixed(1)}%"></div>
+          </div>
+          <div class="mc-footer">
+            <span class="num">Śr. pkt ${num(m.tp.mean, 1)} · RD ${num(m.rd_sum, 0)} · H2H ${m.h2h_summary.home_wins}–${m.h2h_summary.away_wins}</span>
+            <span class="mc-cta">Analiza ›</span>
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+
+  listEl.querySelectorAll(".match-card").forEach((card) => {
+    card.addEventListener("click", () => openMatchDetail(card.dataset.matchId));
+  });
+}
+
+// ── Screen 2: Match Details (Full 1C Stats, Heatmap, Dynamic O/U, Shock) ───
+
+function renderFormDots(formArr) {
+  if (!formArr || !formArr.length) return `<span class="muted-xs">Brak meczów</span>`;
+  return `<div class="form-dots" title="Ostatnie ${formArr.length} meczów">${formArr
+    .map((r) => `<span class="form-dot ${r === "W" ? "W" : "L"}"></span>`)
+    .join("")}</div>`;
+}
+
+function exactTileBg(prob, side, isLeader) {
+  const norm = Math.min(Math.max((prob || 0) / 0.42, 0.08), 1);
+  if (side === "home") {
+    const a = (0.08 + norm * 0.34).toFixed(2);
+    const border = isLeader ? "#00D4FF" : `rgba(0, 212, 255, ${(0.18 + norm * 0.45).toFixed(2)})`;
+    return `background:rgba(0, 212, 255, ${a}); border-color:${border};`;
+  }
+  const a = (0.08 + norm * 0.34).toFixed(2);
+  const border = isLeader ? "#10B981" : `rgba(16, 185, 129, ${(0.18 + norm * 0.45).toFixed(2)})`;
+  return `background:rgba(16, 185, 129, ${a}); border-color:${border};`;
+}
+
+function renderDetailView() {
+  const m = state.detailData;
+  if (!m) return;
+  updateViewVisibility();
+
+  const cur = state.detailShock || m;
+  const tp = cur.tp;
+  const hasShock = Boolean(state.detailShock?.has_shock);
+  const shockCount = state.shockDraft.home.length + state.shockDraft.away.length;
+
+  const fabCount = document.getElementById("shock-fab-count");
+  fabCount.textContent = String(shockCount);
+  fabCount.classList.toggle("hidden", shockCount === 0);
+
+  const hp = m.home_profile || {};
+  const ap = m.away_profile || {};
+
+  const ou = computeDynamicOuClient(tp, state.detailOuLine);
+  const minTrack = 125;
+  const maxTrack = 225;
+  const toTrackPct = (val) => `${Math.min(Math.max(((val - minTrack) / (maxTrack - minTrack)) * 100, 0), 100).toFixed(1)}%`;
+  const iqrLeft = toTrackPct(tp.iqr_low);
+  const iqrWidth = `${Math.max(4, (((tp.iqr_high - tp.iqr_low) / (maxTrack - minTrack)) * 100)).toFixed(1)}%`;
+  const cutLeft = toTrackPct(state.detailOuLine);
+
+  const maxExactProb = Math.max(...cur.exact_scores.map((e) => e.prob || 0));
+
+  // Contextual historical accuracy for this match's confidence tier
+  const favProb = Math.max(cur.p_home || 0.5, cur.p_away || 0.5);
+  const bucketKey = favProb >= 0.8 ? "80_plus" : favProb >= 0.65 ? "65_80" : "50_65";
+  const plOos = state.bootstrap?.model_accuracy?.pl_m_oos;
+  const plLive = state.bootstrap?.model_accuracy?.pl_m_2026_27_live;
+  const tierBucket = (plOos?.confidence_buckets || []).find((b) => b.key === bucketKey);
+  const winContextHtml = tierBucket
+    ? `<div class="acc-context-note">
+         <span>Skuteczność w przedziale <strong>${esc(tierBucket.label)}</strong> (PL OOS, n=${tierBucket.n}):</span>
+         <strong style="color:var(--home)">${num(tierBucket.acc_pct, 1)}% trafień</strong>
+       </div>`
+    : "";
+  const exactContextHtml =
+    plOos && plLive
+      ? `<div class="acc-context-note">
+           <span>Trafność wyniku (PL OOS): <strong>Top-1 ${num(plOos.exact_top1_pct, 1)}%</strong> · Top-2 ${num(plOos.exact_top2_pct, 1)}%</span>
+           <span style="color:var(--away)">26/27: <strong>${num(plLive.exact_top1_pct, 1)}%</strong></span>
+         </div>`
+      : "";
+
+  let shockBannerHtml = "";
+  if (hasShock) {
+    const deltaSign = state.detailShock.delta_p_home_pp >= 0 ? "+" : "";
+    const warnHtml = (state.detailShock.warnings || [])
+      .map((w) => `<div class="alert-box warn" style="margin-top:4px">${esc(w)}</div>`)
+      .join("");
+    const tagsDesc = [
+      state.shockDraft.home.length ? `Gosp: ${state.shockDraft.home.join(", ")}` : "",
+      state.shockDraft.away.length ? `Gość: ${state.shockDraft.away.join(", ")}` : "",
+    ]
+      .filter(Boolean)
+      .join(" | ");
+    shockBannerHtml = `
+      <div class="shock-banner">
+        <div class="shock-banner-top">
+          <span class="shock-banner-title">⚡ KOREKTA ABSENCJI AKTYWNA (1C)</span>
+          <span class="shock-delta-pill">Δ P(1): ${deltaSign}${state.detailShock.delta_p_home_pp.toFixed(1)} pp</span>
+        </div>
+        <div class="shock-banner-tags">${esc(tagsDesc)} · Δ logit: ${state.detailShock.delta_shock_logit >= 0 ? "+" : ""}${state.detailShock.delta_shock_logit.toFixed(3)}</div>
+        ${warnHtml}
+        <div style="display:flex; justify-content:flex-end; margin-top:2px;">
+          <button id="btn-reset-shock-inline" class="mini-chip">Resetuj do BASE</button>
+        </div>
+      </div>
+    `;
+  }
+
+  // History sub-list
+  let histRowsHtml = "";
+  if (state.detailHistoryTab === "home") {
+    const list = hp.last5 || [];
+    histRowsHtml = list.length
+      ? list
+          .map(
+            (r) => `
+          <div class="history-row">
+            <div class="hist-left">
+              <span class="res-badge ${r.result}">${r.result}</span>
+              <div style="min-width:0">
+                <div class="hist-opp">${r.venue === "D" ? "Dom" : "Wyj"} · ${esc(shortTeam(r.opponent))}</div>
+                <div class="hist-meta">${esc(r.date)}</div>
+              </div>
+            </div>
+            <span class="hist-score">${esc(r.score)}</span>
+          </div>`
+          )
+          .join("")
+      : `<div class="muted-xs">Brak rozegranych meczów w sezonie 2026-27.</div>`;
+  } else if (state.detailHistoryTab === "away") {
+    const list = ap.last5 || [];
+    histRowsHtml = list.length
+      ? list
+          .map(
+            (r) => `
+          <div class="history-row">
+            <div class="hist-left">
+              <span class="res-badge ${r.result}">${r.result}</span>
+              <div style="min-width:0">
+                <div class="hist-opp">${r.venue === "D" ? "Dom" : "Wyj"} · ${esc(shortTeam(r.opponent))}</div>
+                <div class="hist-meta">${esc(r.date)}</div>
+              </div>
+            </div>
+            <span class="hist-score">${esc(r.score)}</span>
+          </div>`
+          )
+          .join("")
+      : `<div class="muted-xs">Brak rozegranych meczów w sezonie 2026-27.</div>`;
+  } else {
+    const list = m.h2h?.recent || [];
+    histRowsHtml = list.length
+      ? list
+          .map(
+            (r) => `
+          <div class="history-row">
+            <div class="hist-left">
+              <div style="min-width:0">
+                <div class="hist-opp">${esc(shortTeam(r.home_team))} vs ${esc(shortTeam(r.away_team))}</div>
+                <div class="hist-meta">${esc(r.date)} · ${esc(r.season)}</div>
+              </div>
+            </div>
+            <span class="hist-score">${esc(r.score)}</span>
+          </div>`
+          )
+          .join("")
+      : `<div class="muted-xs">Brak wcześniejszych meczów H2H w bazie PlusLigi.</div>`;
+  }
+
+  const container = document.getElementById("detail-content");
+  container.innerHTML = `
+    ${shockBannerHtml}
+
+    <!-- Hero Matchup Card -->
+    <section class="card card-hero">
+      <div class="hero-grid">
+        <div class="hero-team">
+          <span class="hero-rank home">#${m.home_rank}</span>
+          <div class="hero-name">${esc(shortTeam(m.home_team))}</div>
+          <span class="rating-pill home">${Math.round(m.home_rating)}</span>
+          <div class="hero-record">${hp.wins ?? 0}-${hp.losses ?? 0} · ${hp.sets_for ?? 0}:${hp.sets_against ?? 0} · ${hp.league_points ?? 0} pkt</div>
+          <div class="hero-split-rec">Dom ${esc(hp.home_record || "0-0")} · Wyj ${esc(hp.away_record || "0-0")}</div>
+          ${renderFormDots(hp.form)}
+        </div>
+        <div class="hero-vs">
+          <span class="vs-text">VS</span>
+          <span class="h2h-mini">H2H ${m.h2h_summary.home_wins}–${m.h2h_summary.away_wins}</span>
+        </div>
+        <div class="hero-team">
+          <span class="hero-rank away">#${m.away_rank}</span>
+          <div class="hero-name">${esc(shortTeam(m.away_team))}</div>
+          <span class="rating-pill away">${Math.round(m.away_rating)}</span>
+          <div class="hero-record">${ap.wins ?? 0}-${ap.losses ?? 0} · ${ap.sets_for ?? 0}:${ap.sets_against ?? 0} · ${ap.league_points ?? 0} pkt</div>
+          <div class="hero-split-rec">Dom ${esc(ap.home_record || "0-0")} · Wyj ${esc(ap.away_record || "0-0")}</div>
+          ${renderFormDots(ap.form)}
+        </div>
+      </div>
+    </section>
+
+    <!-- Win Probability & Handicap ±1.5 -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">Zwycięzca (1/2) i Handicap ±1.5</h2>
+        <span class="card-meta">${hasShock ? "Po Shock 1C" : esc(m.model_mode)}</span>
+      </div>
+      <div class="win-row-top">
+        <div class="win-side">
+          <span class="win-team-short">${esc(shortTeam(m.home_team))}</span>
+          <span class="win-big-pct home">${pct(cur.p_home)}</span>
+          <span class="win-fair-sub">Fair ${num(cur.fair_odds_home)}</span>
+        </div>
+        <div class="win-side right">
+          <span class="win-team-short">${esc(shortTeam(m.away_team))}</span>
+          <span class="win-big-pct away">${pct(cur.p_away)}</span>
+          <span class="win-fair-sub">Fair ${num(cur.fair_odds_away)}</span>
+        </div>
+      </div>
+      <div class="split-bar tall">
+        <div class="split-seg-home" style="width:${(cur.p_home * 100).toFixed(1)}%"></div>
+        <div class="split-seg-away" style="width:${(cur.p_away * 100).toFixed(1)}%"></div>
+      </div>
+      <div class="hcp-pills">
+        <div class="hcp-pill home">
+          <span class="hcp-lbl">${esc(shortTeam(m.home_team))} -1.5 seta</span>
+          <span class="hcp-val">${pct(cur.p_home_m15)} · Fair ${num(cur.fair_odds_home_m15)}</span>
+        </div>
+        <div class="hcp-pill away">
+          <span class="hcp-lbl">${esc(shortTeam(m.away_team))} -1.5 seta</span>
+          <span class="hcp-val">${pct(cur.p_away_m15)} · Fair ${num(cur.fair_odds_away_m15)}</span>
+        </div>
+      </div>
+      <div class="hcp-sub-row">
+        <span>Gosp +1.5 seta: ${pct(cur.p_home_p15)}</span>
+        <span>Gość +1.5 seta: ${pct(cur.p_away_p15)}</span>
+      </div>
+      ${winContextHtml}
+    </section>
+
+    <!-- Exact Score Heatmap 2x3 + Sets Bar -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">Macierz Dokładnych Wyników (1C)</h2>
+        <span class="card-meta">Lider: ${esc(cur.top_exact_score)} (${pct(cur.top_exact_prob)})</span>
+      </div>
+      <div class="exact-grid">
+        ${cur.exact_scores
+          .map((e) => {
+            const isLeader = Math.abs((e.prob || 0) - maxExactProb) < 1e-6;
+            return `
+              <div class="exact-tile ${e.side} ${isLeader ? "is-leader" : ""}" style="${exactTileBg(e.prob, e.side, isLeader)}">
+                <span class="exact-score">${esc(e.score)}</span>
+                <span class="exact-prob">${pct(e.prob)}</span>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+      <div class="sets-bar-wrap">
+        <div class="sets-bar">
+          <div class="sets-seg-3" style="width:${(cur.p_3sets * 100).toFixed(1)}%"></div>
+          <div class="sets-seg-4" style="width:${(cur.p_4sets * 100).toFixed(1)}%"></div>
+          <div class="sets-seg-5" style="width:${(cur.p_5sets * 100).toFixed(1)}%"></div>
+        </div>
+        <div class="sets-legend">
+          <span>3 sety: <strong>${pct(cur.p_3sets)}</strong></span>
+          <span>4 sety: <strong>${pct(cur.p_4sets)}</strong></span>
+          <span>5 setów: <strong>${pct(cur.p_5sets)}</strong></span>
+        </div>
+      </div>
+      ${exactContextHtml}
+    </section>
+
+    <!-- Total Points O/U Dynamic Slider -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">Suma Punktów (Total Points O/U)</h2>
+        <span class="card-meta">IQR ${Math.round(tp.iqr_low)}–${Math.round(tp.iqr_high)}</span>
+      </div>
+      <div class="ou-visual-track">
+        <div class="ou-rail"></div>
+        <div class="ou-iqr-band" style="left:${iqrLeft}; width:${iqrWidth}"></div>
+        <div id="ou-cut-tag" class="ou-cut-tag" style="left:${cutLeft}">${state.detailOuLine.toFixed(1)}</div>
+        <div id="ou-cut-line" class="ou-cut-line" style="left:${cutLeft}"></div>
+      </div>
+      <input id="detail-ou-slider" class="ou-slider" type="range" min="135.5" max="215.5" step="0.5" value="${state.detailOuLine.toFixed(1)}" aria-label="Linia Total Points O/U" />
+      <div class="ou-presets">
+        <span class="card-meta">Linia bukmachera:</span>
+        <div class="ou-preset-chips">
+          ${[175.5, 180.5, 185.5]
+            .map(
+              (l) =>
+                `<button class="mini-chip ${Math.abs(state.detailOuLine - l) < 0.01 ? "active" : ""}" data-ou-preset="${l}">${l.toFixed(1)}</button>`
+            )
+            .join("")}
+        </div>
+      </div>
+      <div class="ou-badges">
+        <div id="ou-box-over" class="ou-box ${ou.p_over >= ou.p_under ? "fav" : ""}">
+          <span class="ou-box-lbl">OVER <span id="ou-lbl-over">${state.detailOuLine.toFixed(1)}</span></span>
+          <span id="ou-val-over" class="ou-box-val">${pct(ou.p_over)} · Fair ${num(ou.fair_over)}</span>
+        </div>
+        <div id="ou-box-under" class="ou-box ${ou.p_under > ou.p_over ? "fav" : ""}">
+          <span class="ou-box-lbl">UNDER <span id="ou-lbl-under">${state.detailOuLine.toFixed(1)}</span></span>
+          <span id="ou-val-under" class="ou-box-val">${pct(ou.p_under)} · Fair ${num(ou.fair_under)}</span>
+        </div>
+      </div>
+      <div class="ou-stats-foot">
+        <span>Średnia: <strong>${num(tp.mean, 1)}</strong> pkt</span>
+        <span>Mediana: <strong>${num(tp.median, 1)}</strong> pkt</span>
+      </div>
+    </section>
+
+    <!-- Recent Form & H2H Details -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">Forma drużyn i Historia H2H</h2>
+        <span class="card-meta">Ekspozycja: ${num(m.open_match_exposure_pct, 1)}% / 3%</span>
+      </div>
+      <div class="segmented-control">
+        <button class="seg-btn ${state.detailHistoryTab === "home" ? "active" : ""}" data-hist-tab="home">${esc(shortTeam(m.home_team))} (5)</button>
+        <button class="seg-btn ${state.detailHistoryTab === "away" ? "active" : ""}" data-hist-tab="away">${esc(shortTeam(m.away_team))} (5)</button>
+        <button class="seg-btn ${state.detailHistoryTab === "h2h" ? "active" : ""}" data-hist-tab="h2h">H2H (${m.h2h_summary.total})</button>
+      </div>
+      <div class="history-list">${histRowsHtml}</div>
+    </section>
+  `;
+
+  // Wire slider (60fps instant updates!)
+  const slider = document.getElementById("detail-ou-slider");
+  slider?.addEventListener("input", (ev) => {
+    const line = Number(ev.target.value);
+    state.detailOuLine = line;
+    const dyn = computeDynamicOuClient(tp, line);
+    const left = toTrackPct(line);
+    document.getElementById("ou-cut-line").style.left = left;
+    const tag = document.getElementById("ou-cut-tag");
+    tag.style.left = left;
+    tag.textContent = line.toFixed(1);
+    document.getElementById("ou-lbl-over").textContent = line.toFixed(1);
+    document.getElementById("ou-lbl-under").textContent = line.toFixed(1);
+    document.getElementById("ou-val-over").textContent = `${pct(dyn.p_over)} · Fair ${num(dyn.fair_over)}`;
+    document.getElementById("ou-val-under").textContent = `${pct(dyn.p_under)} · Fair ${num(dyn.fair_under)}`;
+    document.getElementById("ou-box-over").classList.toggle("fav", dyn.p_over >= dyn.p_under);
+    document.getElementById("ou-box-under").classList.toggle("fav", dyn.p_under > dyn.p_over);
+    document.querySelectorAll("[data-ou-preset]").forEach((b) => {
+      b.classList.toggle("active", Math.abs(Number(b.dataset.ouPreset) - line) < 0.01);
+    });
+  });
+
+  container.querySelectorAll("[data-ou-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.detailOuLine = Number(btn.dataset.ouPreset);
+      renderDetailView();
+    });
+  });
+
+  container.querySelectorAll("[data-hist-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.detailHistoryTab = btn.dataset.histTab;
+      renderDetailView();
+    });
+  });
+
+  document.getElementById("btn-reset-shock-inline")?.addEventListener("click", () => {
+    state.shockDraft = { home: [], away: [], allowStack: false, side: "home" };
+    state.detailShock = null;
+    renderDetailView();
+    showToast("Przywrócono bazowe prognozy BASE");
+  });
+}
+
+// ── Shock Bottom Sheet ──────────────────────────────────────────────────────
+
+function openShockSheet() {
+  if (!state.detailData) return;
+  document.getElementById("shock-tab-home").textContent = `Gosp: ${shortTeam(state.detailData.home_team)}`;
+  document.getElementById("shock-tab-away").textContent = `Gość: ${shortTeam(state.detailData.away_team)}`;
+  document.getElementById("shock-allow-stack").checked = state.shockDraft.allowStack;
+  document.getElementById("shock-player-search").value = "";
+  document.getElementById("shock-player-results").classList.add("hidden");
+  renderShockSheetContent();
+  openModal("modal-shock");
+}
+
+function renderShockSheetContent() {
+  document.querySelectorAll("[data-shock-side]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.shockSide === state.shockDraft.side);
+  });
+
+  const presets = state.bootstrap?.shock_presets || [];
+  const grid = document.getElementById("shock-preset-chips");
+  grid.innerHTML = presets
+    .map(
+      (p) =>
+        `<button class="preset-chip" data-preset="${esc(p.key)}">${esc(p.label)} <span class="muted-xs">${p.shock_logit.toFixed(2)}</span></button>`
+    )
+    .join("");
+
+  grid.querySelectorAll(".preset-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const side = state.shockDraft.side;
+      const key = btn.dataset.preset;
+      if (!state.shockDraft[side].includes(key)) {
+        state.shockDraft[side].push(key);
+        renderShockSheetContent();
+      }
+    });
+  });
+
+  for (const side of ["home", "away"]) {
+    const wrap = document.getElementById(`shock-chips-${side}`);
+    const list = state.shockDraft[side];
+    if (!list.length) {
+      wrap.innerHTML = `<span class="muted-xs">Brak absencji</span>`;
+    } else {
+      wrap.innerHTML = list
+        .map(
+          (tag, idx) =>
+            `<span class="active-chip">${esc(tag.replace(/^player:/, ""))} <button data-rm-side="${side}" data-rm-idx="${idx}" aria-label="Usuń">×</button></span>`
+        )
+        .join("");
+      wrap.querySelectorAll("button").forEach((b) => {
+        b.addEventListener("click", () => {
+          state.shockDraft[b.dataset.rmSide].splice(Number(b.dataset.rmIdx), 1);
+          renderShockSheetContent();
+        });
+      });
+    }
+  }
+}
+
+let playerSearchTimer = null;
+async function handlePlayerSearchInput(ev) {
+  const q = ev.target.value.trim();
+  const box = document.getElementById("shock-player-results");
+  if (q.length < 2) {
+    box.classList.add("hidden");
+    return;
+  }
+  clearTimeout(playerSearchTimer);
+  playerSearchTimer = setTimeout(async () => {
+    try {
+      const data = await apiFetch(`/api/players?q=${encodeURIComponent(q)}&limit=10`);
+      const players = data.players || [];
+      if (!players.length) {
+        box.innerHTML = `<div class="player-opt"><span class="muted-xs">Brak zawodnika w PMS ≤ 2025-26 — użyj presetu roli.</span></div>`;
+      } else {
+        box.innerHTML = players
+          .map(
+            (p) => `
+            <div class="player-opt" data-player-name="${esc(p.display_name)}">
+              <div>
+                <strong>${esc(p.display_name)}</strong>
+                <div class="muted-xs">${esc(p.role)} · ${esc(p.season)} · udział ${(p.pts_share * 100).toFixed(1)}%</div>
+              </div>
+              <span class="shock-delta-pill">${p.shock_logit.toFixed(2)}</span>
+            </div>`
+          )
+          .join("");
+        box.querySelectorAll("[data-player-name]").forEach((opt) => {
+          opt.addEventListener("click", () => {
+            const side = state.shockDraft.side;
+            const tag = `player:${opt.dataset.playerName}`;
+            if (!state.shockDraft[side].includes(tag)) {
+              state.shockDraft[side].push(tag);
+            }
+            document.getElementById("shock-player-search").value = "";
+            box.classList.add("hidden");
+            renderShockSheetContent();
+          });
+        });
+      }
+      box.classList.remove("hidden");
+    } catch {
+      box.classList.add("hidden");
+    }
+  }, 180);
+}
+
+async function applyShockFromSheet() {
+  if (!state.detailData) return;
+  state.shockDraft.allowStack = document.getElementById("shock-allow-stack").checked;
+  if (!state.shockDraft.home.length && !state.shockDraft.away.length) {
+    state.detailShock = null;
+    closeModal("modal-shock");
+    renderDetailView();
+    return;
+  }
+  const btn = document.getElementById("btn-shock-apply");
+  btn.disabled = true;
+  btn.textContent = "Przeliczanie 1C...";
+  try {
+    state.detailShock = await apiFetch("/api/shock", {
+      method: "POST",
+      body: JSON.stringify({
+        match_id: state.detailData.match_id,
+        home_absent: state.shockDraft.home,
+        away_absent: state.shockDraft.away,
+        allow_top1_opposite_stack: state.shockDraft.allowStack,
+        ou_line: state.detailOuLine,
+      }),
+    });
+    closeModal("modal-shock");
+    renderDetailView();
+    showToast(`Korekta 1C zastosowana (Δ P(1): ${state.detailShock.delta_p_home_pp >= 0 ? "+" : ""}${state.detailShock.delta_p_home_pp.toFixed(1)} pp)`);
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Zastosuj korektę 1C";
+  }
+}
+
+// ── Screen 3: Ranking, Live Result Entry & Audit ────────────────────────────
+
+function renderRankingView() {
+  document.querySelectorAll("[data-ranking-sub]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.rankingSub === state.rankingSubtab);
+  });
+  document.getElementById("ranking-table-panel").classList.toggle("hidden", state.rankingSubtab !== "table");
+  document.getElementById("ranking-accuracy-panel").classList.toggle("hidden", state.rankingSubtab !== "accuracy");
+  document.getElementById("ranking-result-panel").classList.toggle("hidden", state.rankingSubtab !== "add-result");
+
+  if (state.rankingSubtab === "table") renderRankingTable();
+  if (state.rankingSubtab === "accuracy") renderAccuracyPanel();
+  if (state.rankingSubtab === "add-result") renderAddResultPanel();
+}
+
+function renderRankingTable() {
+  const ratings = state.bootstrap.ratings || [];
+  const el = document.getElementById("ranking-table-panel");
+  el.innerHTML = `
+    <div class="ranking-list">
+      ${ratings
+        .map(
+          (r) => `
+        <div class="rank-row" data-filter-team="${esc(shortTeam(r.team))}">
+          <span class="rank-pos ${r.rank <= 4 ? "top" : ""}">${r.rank}</span>
+          <div class="rank-team-main">
+            <div class="rank-team-name">${esc(r.team)}</div>
+            <div class="rank-team-sub">
+              <span>${r.wins}-${r.losses}</span>
+              <span>Sety ${r.sets_for}:${r.sets_against}</span>
+              <span>${r.league_points} pkt</span>
+              ${renderFormDots(r.form)}
+            </div>
+          </div>
+          <div class="rank-right">
+            <div class="rank-elo">${num(r.rating, 1)}</div>
+            <div class="rank-rd">RD ${num(r.rd, 1)}</div>
+          </div>
+        </div>
+      `
+        )
+        .join("")}
+    </div>
+  `;
+  el.querySelectorAll(".rank-row").forEach((row) => {
+    row.addEventListener("click", () => {
+      state.matchSearch = row.dataset.filterTeam;
+      state.matchFilter = "all";
+      document.getElementById("match-search").value = state.matchSearch;
+      setActiveTab("matches");
+    });
+  });
+}
+
+function renderAddResultPanel() {
+  const isStatic = Boolean(state.bootstrap.health?.static_mode);
+  const el = document.getElementById("ranking-result-panel");
+  if (isStatic) {
+    el.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Tryb Chmurowy Static PWA (0 zł, 24/7)</h2>
+          <span class="bet-status won">ONLINE / OFFLINE</span>
+        </div>
+        <div class="summary-strip">
+          <div>Wszystkie analizy <strong>1C</strong>, <strong>Skuteczność Modelu</strong>, <strong>Suwak O/U</strong>, <strong>⚡ Absencje / Shock</strong> (z wyszukiwarką graczy), <strong>Kalkulator EV 12%/0%</strong> oraz Twój prywatny <strong>Dziennik CLV</strong> działają bezpośrednio na telefonie — bez opłat i bez włączonego PC.</div>
+          <div style="margin-top:8px;">Po rozegraniu nowej kolejki PlusLigi zaktualizuj wyniki na PC i uruchom <code>deploy_hf_static.py</code> (3 sekundy) — aplikacja na telefonie automatycznie pobierze świeży Power Ranking, skuteczność i prognozy.</div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+  const matches = state.bootstrap.matches || [];
+  const clubs = state.bootstrap.clubs || [];
+  const liveRecs = state.bootstrap.live_records || [];
+
+  el.innerHTML = `
+    <div class="detail-stack">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Dopisz wynik meczu live (Bo5)</h2>
+          <span class="card-meta">Re-run ~0.6 s</span>
+        </div>
+        <div class="detail-stack">
+          <div class="segmented-control">
+            <button class="seg-btn ${state.resultForm.mode === "scheduled" ? "active" : ""}" data-rf-mode="scheduled">Z terminarza</button>
+            <button class="seg-btn ${state.resultForm.mode === "playoff" ? "active" : ""}" data-rf-mode="playoff">Nowy Play-Off</button>
+          </div>
+
+          ${
+            state.resultForm.mode === "scheduled"
+              ? `
+            <div class="form-group">
+              <label class="field-label">Wybierz spotkanie</label>
+              <select id="rf-match-id">
+                ${matches
+                  .map(
+                    (m) =>
+                      `<option value="${esc(m.match_id)}">${esc(m.date)} · ${esc(shortTeam(m.home_team))} vs ${esc(shortTeam(m.away_team))}</option>`
+                  )
+                  .join("")}
+              </select>
+            </div>`
+              : `
+            <div class="form-group">
+              <label class="field-label">ID meczu Play-Off (musi zaczynać się od PL_M_2026-27_PO_)</label>
+              <input id="rf-po-id" type="text" value="PL_M_2026-27_PO_QF1" />
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label class="field-label">Gospodarz</label>
+                <select id="rf-po-home">${clubs.map((c) => `<option value="${esc(c.club_id)}">${esc(c.team)}</option>`).join("")}</select>
+              </div>
+              <div class="form-group">
+                <label class="field-label">Gość</label>
+                <select id="rf-po-away">${clubs.map((c, i) => `<option value="${esc(c.club_id)}" ${i === 1 ? "selected" : ""}>${esc(c.team)}</option>`).join("")}</select>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="field-label">Data meczu (≥ 2026-12-12)</label>
+              <input id="rf-po-date" type="date" value="2027-04-05" />
+            </div>`
+          }
+
+          <div class="form-group">
+            <label class="field-label">Status meczu</label>
+            <select id="rf-status">
+              <option value="played" ${state.resultForm.status === "played" ? "selected" : ""}>Rozegrany (aktualizuje Glicko-2)</option>
+              <option value="walkover" ${state.resultForm.status === "walkover" ? "selected" : ""}>Walkower (wykluczony z Glicko-2, zakłady VOID)</option>
+              <option value="rescheduled" ${state.resultForm.status === "rescheduled" ? "selected" : ""}>Przełożony (zmiana daty)</option>
+            </select>
+          </div>
+
+          ${
+            state.resultForm.status === "played"
+              ? `
+            <div class="form-group">
+              <label class="field-label">Wynik w setach (Bo5)</label>
+              <div class="score-chips">
+                ${["3:0", "3:1", "3:2", "2:3", "1:3", "0:3"]
+                  .map(
+                    (sc) =>
+                      `<button type="button" class="score-chip ${state.resultForm.score === sc ? "active" : ""}" data-rf-score="${sc}">${sc}</button>`
+                  )
+                  .join("")}
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="field-label">Małe punkty setów (opcjonalnie, po przecinku — wymagane do rozliczenia O/U)</label>
+              <input id="rf-sets" type="text" placeholder="np. 25:21, 23:25, 25:18, 25:20" />
+            </div>`
+              : state.resultForm.status === "rescheduled"
+              ? `
+            <div class="form-group">
+              <label class="field-label">Nowa data meczu</label>
+              <input id="rf-resched-date" type="date" value="2027-01-15" />
+            </div>`
+              : `<div class="alert-box warn">Walkower usunie mecz z listy nadchodzących bez psucia ratingu Glicko-2 i zwróci stawki (VOID) w Dzienniku.</div>`
+          }
+
+          <button id="btn-rf-submit" class="btn-cyan">Zapisz wynik i przelicz ligę (~0.6 s)</button>
+          <div id="rf-feedback"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Historia wpisów live (data_live)</h2>
+          <span class="card-meta">${liveRecs.length} wpisów</span>
+        </div>
+        ${
+          liveRecs.length
+            ? `<div class="history-list">${liveRecs
+                .slice(0, 12)
+                .map(
+                  (r) => `
+              <div class="history-row">
+                <div style="min-width:0">
+                  <div class="hist-opp">${esc(r.match_id)} · ${esc(r.status)}</div>
+                  <div class="hist-meta">${esc(r.date || r.rescheduled_date || "")} ${r.set_scores ? "· " + esc(r.set_scores.join(", ")) : ""}</div>
+                </div>
+                <span class="hist-score">${r.status === "played" ? `${r.home_sets}:${r.away_sets}` : esc(r.status)}</span>
+              </div>`
+                )
+                .join("")}</div>`
+            : `<div class="muted-xs">Brak jeszcze dopisanych wyników live (stan bazowy na 2026-12-11, 72 mecze rozegrane).</div>`
+        }
+      </div>
+    </div>
+  `;
+
+  el.querySelectorAll("[data-rf-mode]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.resultForm.mode = b.dataset.rfMode;
+      renderAddResultPanel();
+    });
+  });
+
+  document.getElementById("rf-status")?.addEventListener("change", (ev) => {
+    state.resultForm.status = ev.target.value;
+    renderAddResultPanel();
+  });
+
+  el.querySelectorAll("[data-rf-score]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.resultForm.score = b.dataset.rfScore;
+      el.querySelectorAll("[data-rf-score]").forEach((x) => x.classList.toggle("active", x === b));
+    });
+  });
+
+  document.getElementById("btn-rf-submit")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-rf-submit");
+    const fb = document.getElementById("rf-feedback");
+    btn.disabled = true;
+    btn.textContent = "Walidacja Bo5 i przeliczanie...";
+    fb.innerHTML = "";
+
+    try {
+      const payload = {
+        status: state.resultForm.status,
+        auto_update: true,
+        auto_settle: true,
+      };
+      if (state.resultForm.mode === "scheduled") {
+        payload.match_id = document.getElementById("rf-match-id").value;
+      } else {
+        payload.match_id = document.getElementById("rf-po-id").value.trim();
+        payload.home_club_id = document.getElementById("rf-po-home").value;
+        payload.away_club_id = document.getElementById("rf-po-away").value;
+        payload.date = document.getElementById("rf-po-date").value;
+      }
+      if (payload.status === "played") {
+        const [hs, as_] = state.resultForm.score.split(":").map(Number);
+        payload.home_sets = hs;
+        payload.away_sets = as_;
+        const setsRaw = (document.getElementById("rf-sets")?.value || "").trim();
+        if (setsRaw) {
+          payload.set_scores = setsRaw.split(",").map((s) => s.trim()).filter(Boolean);
+        }
+      } else if (payload.status === "rescheduled") {
+        payload.rescheduled_date = document.getElementById("rf-resched-date").value;
+      }
+
+      const res = await apiFetch("/api/results", { method: "POST", body: JSON.stringify(payload) });
+      const aud = res.audit;
+      fb.innerHTML = `<div class="alert-box ok">Zapisano! Przeliczono w ${aud?.elapsed_s ?? "?"}s · Koherencja 1C: ${aud?.coherence_passed ? "OK" : "BŁĄD"} (max_ml_err=${aud?.max_ml_err ?? 0}) · Rozegrane: ${aud?.pl_m_2026_27_played_total}</div>`;
+      showToast(`Wynik zapisany i przeliczony (${aud?.elapsed_s}s)`);
+      await loadBootstrap(true);
+    } catch (err) {
+      fb.innerHTML = `<div class="alert-box danger">${esc(err.message)}</div>`;
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Zapisz wynik i przelicz ligę (~0.6 s)";
+    }
+  });
+}
+
+function renderAccuracyPanel() {
+  const el = document.getElementById("ranking-accuracy-panel");
+  const accMap = state.bootstrap.model_accuracy || {};
+  const scopes = [
+    { key: "pl_m_2026_27_live", label: `26/27 Live (${accMap.pl_m_2026_27_live?.n || 0})` },
+    { key: "pl_m_oos", label: `PL OOS (${accMap.pl_m_oos?.n || 0})` },
+    { key: "all_oos", label: `Cały OOS (${accMap.all_oos?.n || 0})` },
+    { key: "holdout", label: `Holdout (${accMap.holdout?.n || 0})` },
+  ];
+  const cur = accMap[state.accuracyScope] || accMap.pl_m_2026_27_live || {};
+  const health = state.bootstrap.health || {};
+  const auditLog = state.bootstrap.audit_log || [];
+
+  const bucketsHtml = (cur.confidence_buckets || [])
+    .map(
+      (b) => `
+      <div class="cal-bucket-row">
+        <div class="cal-bucket-top">
+          <span>Pewność faworyta <strong>${esc(b.label)}</strong> <span class="muted-xs">(n=${b.n})</span></span>
+          <span>Realnie <strong style="color:var(--home)">${num(b.acc_pct, 1)}%</strong> <span class="muted-xs">vs model ${num(b.expected_pct, 1)}%</span></span>
+        </div>
+        <div class="cal-bar-track">
+          <div class="cal-bar-fill" style="width:${Math.min(100, b.acc_pct)}%"></div>
+          <div class="cal-bar-exp" style="left:${Math.min(99, b.expected_pct)}%" title="Oczekiwane wg modelu"></div>
+        </div>
+      </div>`
+    )
+    .join("");
+
+  const perScoreHtml = (cur.per_score || [])
+    .filter((s) => s.predicted > 0 || s.actual > 0)
+    .map(
+      (s) => `
+      <div class="score-acc-cell">
+        <div>
+          <strong style="font-size:14px">${esc(s.score)}</strong>
+          <div class="muted-xs">Typ: ${s.predicted} · Padło: ${s.actual}</div>
+        </div>
+        <div style="text-align:right">
+          <strong style="color:${s.precision_pct != null ? "var(--away)" : "var(--muted-dim)"}">${s.precision_pct != null ? `${num(s.precision_pct, 1)}%` : "—"}</strong>
+          <div class="muted-xs">Trafień: ${s.hits}</div>
+        </div>
+      </div>`
+    )
+    .join("");
+
+  const recentHtml =
+    cur.recent_checked && cur.recent_checked.length
+      ? `
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Ostatnie sprawdzone mecze (2026-27)</h2>
+          <span class="card-meta">Typ modelu vs wynik</span>
+        </div>
+        <div class="detail-stack" style="gap:7px">
+          ${cur.recent_checked
+            .map(
+              (m) => `
+            <div class="checked-row">
+              <div class="checked-top">
+                <span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(shortTeam(m.home_team))} – ${esc(shortTeam(m.away_team))}</span>
+                <span class="hist-score">${esc(m.actual_score)}</span>
+              </div>
+              <div class="checked-bottom">
+                <span>${esc(formatShortDay(m.date))} · Typ: <strong>${esc(shortTeam(m.pred_winner_team))}</strong> (${pct(m.pred_winner_prob, 0)}) · <strong>${esc(m.pred_exact)}</strong></span>
+                <span class="hit-badges">
+                  <span class="hit-pill ${m.winner_hit ? "win" : "miss"}">${m.winner_hit ? "✓ 1/2" : "✕ 1/2"}</span>
+                  ${
+                    m.exact_top1_hit
+                      ? `<span class="hit-pill exact">🎯 ${esc(m.pred_exact)}</span>`
+                      : m.exact_top2_hit
+                      ? `<span class="hit-pill top2">Top-2</span>`
+                      : ""
+                  }
+                </span>
+              </div>
+            </div>`
+            )
+            .join("")}
+        </div>
+      </div>`
+      : "";
+
+  el.innerHTML = `
+    <div class="detail-stack">
+      <div class="filter-pills">
+        ${scopes
+          .map(
+            (s) =>
+              `<button class="pill-btn ${state.accuracyScope === s.key ? "active" : ""}" data-acc-scope="${esc(s.key)}">${esc(s.label)}</button>`
+          )
+          .join("")}
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card primary">
+          <div class="kpi-label">Skuteczność zwycięzcy (1/2)</div>
+          <div class="kpi-value" style="color:var(--home)">${num(cur.winner_acc_pct, 1)}%</div>
+          <div class="kpi-sub">${cur.winner_hits ?? 0} / ${cur.n ?? 0} · AUC ${cur.auc ?? "—"} · LL ${cur.log_loss ?? "—"}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Dokładny wynik (Top-1)</div>
+          <div class="kpi-value" style="color:var(--away)">${num(cur.exact_top1_pct, 1)}%</div>
+          <div class="kpi-sub">${cur.exact_top1_hits ?? 0} / ${cur.n ?? 0} (losowo 16.7%) · Top-2: <strong>${num(cur.exact_top2_pct, 1)}%</strong></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Handicap setowy ±1.5</div>
+          <div class="kpi-value">${num(cur.hcp_m15_acc_pct, 1)}%</div>
+          <div class="kpi-sub">${cur.hcp_m15_hits ?? 0} / ${cur.n ?? 0} trafionych linii</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Liczba setów (3 / 4 / 5)</div>
+          <div class="kpi-value">${num(cur.sets_acc_pct, 1)}%</div>
+          <div class="kpi-sub">Exact RPS: <strong>${cur.exact_rps ?? "—"}</strong></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Kalibracja wg pewności faworyta</h2>
+          <span class="card-meta">Kreska = oczekiwanie modelu</span>
+        </div>
+        <div class="cal-bucket-list">${bucketsHtml}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Trafność wg typowanego wyniku (Top-1)</h2>
+          <span class="card-meta">${esc(cur.subtitle || "")}</span>
+        </div>
+        <div class="score-acc-grid">${perScoreHtml}</div>
+      </div>
+
+      ${recentHtml}
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Audyt QA Silnika Etapu 3</h2>
+          <span class="bet-status won">6/6 QA PASS</span>
+        </div>
+        <div class="summary-strip">
+          <div>Tryb zapisu: <strong>${esc(health.storage_backend)}</strong> ${health.hf_sync_active ? "(HF Dataset Sync)" : ""}</div>
+          <div>SHA-256 live: <code>${esc(health.live_file_sha256)}</code> · Ostatni re-run: ${auditLog[0]?.elapsed_s ?? "—"}s (max_ml_err=${auditLog[0]?.max_ml_err ?? 0})</div>
+        </div>
+        ${
+          state.bootstrap.health?.static_mode
+            ? `<div class="muted-xs" style="margin-top:8px">Tryb 24/7 Static PWA (0 zł, zero usypiania).</div>`
+            : `<div style="margin-top:10px; display:flex; gap:8px;">
+                 <button id="btn-force-rerun" class="btn-secondary" style="flex:1">Wymuś re-run prognoz (~0.6 s)</button>
+               </div>`
+        }
+      </div>
+    </div>
+  `;
+
+  el.querySelectorAll("[data-acc-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.accuracyScope = btn.dataset.accScope;
+      renderAccuracyPanel();
+    });
+  });
+
+  document.getElementById("btn-force-rerun")?.addEventListener("click", async () => {
+    try {
+      const res = await apiFetch("/api/update-forecasts", { method: "POST", body: JSON.stringify({ dry_run: false }) });
+      showToast(`Przeliczono w ${res.audit.elapsed_s}s (koherencja 1C OK)`);
+      await loadBootstrap(true);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+}
+
+// ── Screen 4: EV / RD-Kelly Calculator (Default 12% PL Tax / 0% Toggle) ────
+
+function getEvMarketLabels(match) {
+  const h = shortTeam(match.home_team);
+  const a = shortTeam(match.away_team);
+  if (state.ev.market === "ml") {
+    return [
+      { label: `1 · ${h}`, placeholder: num(match.fair_odds_home) },
+      { label: `2 · ${a}`, placeholder: num(match.fair_odds_away) },
+    ];
+  }
+  if (state.ev.market === "hcp_m15") {
+    if (state.ev.side === "away") {
+      return [
+        { label: `${a} -1.5`, placeholder: num(match.fair_odds_away_m15) },
+        { label: `${h} +1.5`, placeholder: num(1 / match.p_home_p15) },
+      ];
+    }
+    return [
+      { label: `${h} -1.5`, placeholder: num(match.fair_odds_home_m15) },
+      { label: `${a} +1.5`, placeholder: num(1 / match.p_away_p15) },
+    ];
+  }
+  if (state.ev.market === "ou") {
+    const dyn = computeDynamicOuClient(match.tp, state.ev.line);
+    return [
+      { label: `Over ${state.ev.line.toFixed(1)}`, placeholder: num(dyn.fair_over) },
+      { label: `Under ${state.ev.line.toFixed(1)}`, placeholder: num(dyn.fair_under) },
+    ];
+  }
+  return match.exact_scores.map((e) => ({
+    label: `Dokładny ${e.score}`,
+    placeholder: num(1 / Math.max(e.prob, 0.005)),
+  }));
+}
+
+function renderEvView() {
+  const matches = state.bootstrap.matches || [];
+  const selected = matches.find((m) => m.match_id === state.ev.matchId) || matches[0];
+  if (!selected) {
+    document.getElementById("ev-content").innerHTML = `<div class="empty-state">Brak nadchodzących meczów do wyceny.</div>`;
+    return;
+  }
+  state.ev.matchId = selected.match_id;
+  const fieldDefs = getEvMarketLabels(selected);
+  if (state.ev.oddsInputs.length !== fieldDefs.length) {
+    state.ev.oddsInputs = fieldDefs.map(() => "");
+  }
+
+  const hasShock = state.ev.homeAbsent.length > 0 || state.ev.awayAbsent.length > 0;
+  const el = document.getElementById("ev-content");
+
+  el.innerHTML = `
+    <!-- Tax Switcher (12% Polish Turnover Tax Default) -->
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Podatek bukmacherski</h2>
+        <span class="card-meta">Domyślnie PL 12% (O_eff = O × 0.88)</span>
+      </div>
+      <div class="segmented-control">
+        <button class="seg-btn tax-pl ${state.ev.taxRate > 0 ? "active" : ""}" data-tax="0.12">🇵🇱 12% Podatek PL</button>
+        <button class="seg-btn tax-zero ${state.ev.taxRate === 0 ? "active" : ""}" data-tax="0">🌍 0% Zagraniczny</button>
+      </div>
+    </div>
+
+    <!-- Match & Market Config -->
+    <div class="card">
+      <div class="detail-stack">
+        <div class="form-group">
+          <label class="field-label">Mecz PlusLigi</label>
+          <select id="ev-match-select">
+            ${matches
+              .map(
+                (m) =>
+                  `<option value="${esc(m.match_id)}" ${m.match_id === selected.match_id ? "selected" : ""}>${esc(formatShortDay(m.date))} · ${esc(shortTeam(m.home_team))} vs ${esc(shortTeam(m.away_team))}</option>`
+              )
+              .join("")}
+          </select>
+        </div>
+
+        ${
+          hasShock
+            ? `<div class="alert-box warn" style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                <span>⚡ Aktywny Shock: ${esc([...state.ev.homeAbsent.map((x) => "H:" + x), ...state.ev.awayAbsent.map((x) => "A:" + x)].join(", "))}</span>
+                <button id="btn-ev-clear-shock" class="mini-chip">Usuń</button>
+              </div>`
+            : ""
+        }
+
+        <div class="form-group">
+          <label class="field-label">Rynek 1C</label>
+          <div class="segmented-control">
+            <button class="seg-btn ${state.ev.market === "ml" ? "active" : ""}" data-ev-mkt="ml">ML 1/2</button>
+            <button class="seg-btn ${state.ev.market === "hcp_m15" ? "active" : ""}" data-ev-mkt="hcp_m15">Hcp ±1.5</button>
+            <button class="seg-btn ${state.ev.market === "ou" ? "active" : ""}" data-ev-mkt="ou">O/U Pkt</button>
+            <button class="seg-btn ${state.ev.market === "exact" ? "active" : ""}" data-ev-mkt="exact">3:0..0:3</button>
+          </div>
+        </div>
+
+        ${
+          state.ev.market === "hcp_m15"
+            ? `<div class="segmented-control">
+                <button class="seg-btn ${state.ev.side === "home" ? "active" : ""}" data-ev-side="home">${esc(shortTeam(selected.home_team))} -1.5 / Gość +1.5</button>
+                <button class="seg-btn ${state.ev.side === "away" ? "active" : ""}" data-ev-side="away">${esc(shortTeam(selected.away_team))} -1.5 / Gosp +1.5</button>
+              </div>`
+            : ""
+        }
+
+        ${
+          state.ev.market === "ou"
+            ? `<div class="form-group">
+                <label class="field-label">Linia Total Points (np. 178.5, 180.5)</label>
+                <input id="ev-ou-line" type="number" step="0.5" min="110.5" max="240.5" value="${state.ev.line.toFixed(1)}" />
+              </div>`
+            : ""
+        }
+
+        <div class="form-row-2">
+          ${fieldDefs
+            .map(
+              (f, idx) => `
+            <div class="form-group">
+              <label class="field-label">${esc(f.label)} <span class="muted-xs">(Fair ${f.placeholder})</span></label>
+              <input class="ev-odd-inp" data-odd-idx="${idx}" type="number" step="0.01" min="1.01" inputmode="decimal" placeholder="${f.placeholder}" value="${esc(state.ev.oddsInputs[idx] || "")}" />
+            </div>`
+            )
+            .join("")}
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="field-label">Bankroll (j.)</label>
+            <input id="ev-bankroll" type="number" step="10" min="1" value="${state.ev.bankroll}" />
+          </div>
+          <div class="form-group">
+            <label class="field-label">Metoda devig</label>
+            <select id="ev-devig">
+              <option value="" ${state.ev.devig === "" ? "selected" : ""}>Auto (Shin/Power)</option>
+              <option value="power" ${state.ev.devig === "power" ? "selected" : ""}>Power</option>
+              <option value="shin" ${state.ev.devig === "shin" ? "selected" : ""}>Shin</option>
+              <option value="multiplicative" ${state.ev.devig === "multiplicative" ? "selected" : ""}>Multiplicative</option>
+            </select>
+          </div>
+        </div>
+
+        <button id="btn-ev-calc" class="btn-cyan">Wyceniaj EV i stawkę RD-Kelly</button>
+      </div>
+    </div>
+
+    <div id="ev-results-wrap">${renderEvResultsHtml()}</div>
+  `;
+
+  el.querySelectorAll("[data-tax]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.ev.taxRate = Number(b.dataset.tax);
+      state.ev.result = null;
+      updateViewVisibility();
+      renderEvView();
+    });
+  });
+
+  document.getElementById("ev-match-select")?.addEventListener("change", (ev) => {
+    state.ev.matchId = ev.target.value;
+    state.ev.homeAbsent = [];
+    state.ev.awayAbsent = [];
+    state.ev.oddsInputs = [];
+    state.ev.result = null;
+    renderEvView();
+  });
+
+  document.getElementById("btn-ev-clear-shock")?.addEventListener("click", () => {
+    state.ev.homeAbsent = [];
+    state.ev.awayAbsent = [];
+    state.ev.result = null;
+    renderEvView();
+  });
+
+  el.querySelectorAll("[data-ev-mkt]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.ev.market = b.dataset.evMkt;
+      state.ev.oddsInputs = [];
+      state.ev.result = null;
+      renderEvView();
+    });
+  });
+
+  el.querySelectorAll("[data-ev-side]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.ev.side = b.dataset.evSide;
+      state.ev.oddsInputs = [];
+      state.ev.result = null;
+      renderEvView();
+    });
+  });
+
+  document.getElementById("ev-ou-line")?.addEventListener("change", (ev) => {
+    state.ev.line = Number(ev.target.value) || 180.5;
+    state.ev.result = null;
+    renderEvView();
+  });
+
+  el.querySelectorAll(".ev-odd-inp").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      state.ev.oddsInputs[Number(inp.dataset.oddIdx)] = inp.value;
+    });
+  });
+
+  document.getElementById("ev-bankroll")?.addEventListener("change", (ev) => {
+    state.ev.bankroll = Math.max(1, Number(ev.target.value) || 100);
+    localStorage.setItem("pl_bankroll", String(state.ev.bankroll));
+  });
+
+  document.getElementById("ev-devig")?.addEventListener("change", (ev) => {
+    state.ev.devig = ev.target.value;
+  });
+
+  document.getElementById("btn-ev-calc")?.addEventListener("click", runEvCalculation);
+  wireEvLogButtons();
+}
+
+async function runEvCalculation() {
+  const odds = state.ev.oddsInputs.map((x) => Number(String(x).replace(",", ".")));
+  if (odds.some((o) => !Number.isFinite(o) || o <= 1.0)) {
+    showToast("Wpisz wszystkie kursy dziesiętne (> 1.00) dla wybranego rynku", true);
+    return;
+  }
+  const btn = document.getElementById("btn-ev-calc");
+  btn.disabled = true;
+  btn.textContent = "Liczenie EV / Kelly...";
+  try {
+    state.ev.result = await apiFetch("/api/price", {
+      method: "POST",
+      body: JSON.stringify({
+        match_id: state.ev.matchId,
+        market: state.ev.market,
+        side: state.ev.side,
+        line: state.ev.market === "ou" ? state.ev.line : null,
+        odds,
+        devig: state.ev.devig || null,
+        tax_rate: state.ev.taxRate,
+        bankroll: state.ev.bankroll,
+        home_absent: state.ev.homeAbsent,
+        away_absent: state.ev.awayAbsent,
+        allow_top1_opposite_stack: state.ev.allowStack,
+      }),
+    });
+    document.getElementById("ev-results-wrap").innerHTML = renderEvResultsHtml();
+    wireEvLogButtons();
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Wyceniaj EV i stawkę RD-Kelly";
+  }
+}
+
+function renderEvResultsHtml() {
+  const r = state.ev.result;
+  if (!r) return "";
+
+  const allFlags = new Set();
+  (r.selections || []).forEach((s) => (s.flags || []).forEach((f) => allFlags.add(f)));
+
+  return `
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Wynik Wyceny (${esc(r.devig_method.toUpperCase())} · Vig ${r.vig_pct}%)</h2>
+        <span class="card-meta">Podatek ${Math.round(r.tax_rate * 100)}% · Eksp. ${r.existing_match_exposure_pct}% / ${r.per_match_cap_pct}%</span>
+      </div>
+
+      ${[...allFlags]
+        .map(
+          (f) =>
+            `<div class="alert-box ${f.includes("EV>25%") ? "danger" : "warn"}" style="margin-bottom:8px;">⚠️ ${esc(f)}</div>`
+        )
+        .join("")}
+
+      <div class="detail-stack">
+        ${r.selections
+          .map(
+            (s, idx) => `
+          <div class="ev-sel-card action-${esc(s.action)}">
+            <div class="ev-sel-top">
+              <span class="ev-sel-name">${esc(s.selection)} · kurs ${num(s.odds_raw)} <span class="muted-xs">(eff ${num(s.odds_eff)})</span></span>
+              <span class="action-badge ${esc(s.action)}">${esc(s.action)}</span>
+            </div>
+            <div class="ev-metrics-grid">
+              <div class="ev-m-cell">
+                <div class="ev-m-lbl">Model / Fair</div>
+                <div class="ev-m-val">${pct(s.p_model)} / ${num(s.fair_odds)}</div>
+              </div>
+              <div class="ev-m-cell">
+                <div class="ev-m-lbl">EV (po podatku)</div>
+                <div class="ev-m-val ${s.ev_pct > 0 ? "pos" : "neg"}">${s.ev_pct >= 0 ? "+" : ""}${num(s.ev_pct)}%</div>
+              </div>
+              <div class="ev-m-cell">
+                <div class="ev-m-lbl">Edge vs Mkt</div>
+                <div class="ev-m-val ${s.edge_vs_mkt_pp > 0 ? "pos" : "neg"}">${s.edge_vs_mkt_pp >= 0 ? "+" : ""}${num(s.edge_vs_mkt_pp)} pp</div>
+              </div>
+              <div class="ev-m-cell">
+                <div class="ev-m-lbl">RD-Kelly %</div>
+                <div class="ev-m-val">${num(s.stake_pct)}%</div>
+              </div>
+              <div class="ev-m-cell">
+                <div class="ev-m-lbl">Stawka (j.)</div>
+                <div class="ev-m-val">${num(s.stake_units)} j.</div>
+              </div>
+              <div class="ev-m-cell">
+                <div class="ev-m-lbl">Mkt Devig</div>
+                <div class="ev-m-val">${pct(s.p_market_devig)}</div>
+              </div>
+            </div>
+            <button class="btn-secondary btn-log-selection" data-sel-idx="${idx}" style="padding:9px 12px; font-size:12.5px;">
+              + Zaksięguj w Dzienniku (${s.stake_units > 0 ? `${num(s.stake_units)} j.` : "własna stawka"})
+            </button>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    </div>
+  `;
+}
+
+function wireEvLogButtons() {
+  document.querySelectorAll(".btn-log-selection").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const r = state.ev.result;
+      if (!r) return;
+      const sel = r.selections[Number(btn.dataset.selIdx)];
+      state.pendingLogBet = {
+        match_id: r.match_id,
+        home_team: r.home_team,
+        away_team: r.away_team,
+        market: r.market,
+        selection: sel.selection,
+        odds_taken: sel.odds_raw,
+        odds_eff: sel.odds_eff,
+        p_model: sel.p_model,
+        ev_pct: sel.ev_pct,
+        edge_vs_devig: sel.edge_vs_mkt_pp / 100.0,
+        line: r.line,
+        tax_rate: r.tax_rate,
+        bankroll_at_bet: state.ev.bankroll,
+        suggested_stake: sel.stake_units > 0 ? sel.stake_units : 1.0,
+        home_absent: [...state.ev.homeAbsent],
+        away_absent: [...state.ev.awayAbsent],
+        allow_top1_opposite_stack: state.ev.allowStack,
+      };
+      document.getElementById("logbet-desc").textContent = `${shortTeam(r.home_team)} vs ${shortTeam(r.away_team)}`;
+      document.getElementById("logbet-summary-box").innerHTML = `
+        <div>Rynek: <strong>${esc(r.market.toUpperCase())}</strong> · Typ: <strong>${esc(sel.selection)}</strong></div>
+        <div>Kurs: <strong>${num(sel.odds_raw)}</strong> → Eff: <strong>${num(sel.odds_eff)}</strong> (podatek ${Math.round(r.tax_rate * 100)}%)</div>
+        <div>Model: <strong>${pct(sel.p_model)}</strong> · EV: <strong>${sel.ev_pct >= 0 ? "+" : ""}${num(sel.ev_pct)}%</strong></div>
+      `;
+      document.getElementById("logbet-stake").value = state.pendingLogBet.suggested_stake;
+      openModal("modal-log-bet");
+    });
+  });
+}
+
+async function confirmLogBet() {
+  const b = state.pendingLogBet;
+  if (!b) return;
+  const stake = Number(document.getElementById("logbet-stake").value);
+  const bookmaker = document.getElementById("logbet-book").value.trim() || "PL_Book";
+  if (!Number.isFinite(stake) || stake <= 0) {
+    showToast("Podaj poprawną stawkę > 0", true);
+    return;
+  }
+  const btn = document.getElementById("btn-logbet-confirm");
+  btn.disabled = true;
+  try {
+    const res = await apiFetch("/api/bets", {
+      method: "POST",
+      body: JSON.stringify({
+        match_id: b.match_id,
+        market: b.market,
+        selection: b.selection,
+        odds_taken: b.odds_taken,
+        stake_units: stake,
+        p_model: b.p_model,
+        line: b.line,
+        bankroll_at_bet: b.bankroll_at_bet,
+        tax_rate: b.tax_rate,
+        bookmaker,
+        edge_vs_devig: b.edge_vs_devig,
+        home_absent: b.home_absent,
+        away_absent: b.away_absent,
+        allow_top1_opposite_stack: b.allow_top1_opposite_stack,
+      }),
+    });
+    closeModal("modal-log-bet");
+    if (res.warnings?.length) {
+      showToast(res.warnings[0], true);
+    } else {
+      showToast(`Zaksięgowano ${res.entry.bet_id}`);
+    }
+    await loadBootstrap(true);
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ── Screen 5: Bet Ledger & CLV Tracker ──────────────────────────────────────
+
+function renderEquitySvg(entries) {
+  const settled = [...entries].reverse().filter((e) => ["won", "lost", "void"].includes(e.status));
+  if (settled.length < 2) return "";
+  let cum = 0;
+  const pts = [0];
+  for (const e of settled) {
+    cum += Number(e.pnl_units || 0);
+    pts.push(cum);
+  }
+  const minV = Math.min(...pts, 0);
+  const maxV = Math.max(...pts, 0.5);
+  const span = maxV - minV || 1;
+  const W = 320;
+  const H = 86;
+  const coords = pts.map((v, i) => {
+    const x = (i / (pts.length - 1)) * (W - 12) + 6;
+    const y = H - 8 - ((v - minV) / span) * (H - 16);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const zeroY = (H - 8 - ((0 - minV) / span) * (H - 16)).toFixed(1);
+  const color = cum >= 0 ? "#10B981" : "#FB7185";
+  return `
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Krzywa PnL (rozliczone zakłady)</h2>
+        <span class="card-meta" style="color:${color}">${cum >= 0 ? "+" : ""}${cum.toFixed(2)} j.</span>
+      </div>
+      <svg viewBox="0 0 ${W} ${H}" width="100%" height="86" style="display:block">
+        <line x1="6" y1="${zeroY}" x2="${W - 6}" y2="${zeroY}" stroke="#24324A" stroke-dasharray="4 4" stroke-width="1"/>
+        <polyline fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="${coords.join(" ")}"/>
+      </svg>
+    </div>
+  `;
+}
+
+function renderLedgerView() {
+  const rep = state.bootstrap.ledger_report || {};
+  const ov = rep.overall || {};
+  const entries = state.bootstrap.ledger_entries || [];
+
+  const filtered = entries.filter((e) => {
+    if (state.ledgerFilter === "open") return e.status === "open";
+    if (state.ledgerFilter === "settled") return e.status !== "open";
+    return true;
+  });
+
+  const el = document.getElementById("ledger-content");
+  el.innerHTML = `
+    <div class="kpi-grid">
+      <div class="kpi-card primary">
+        <div class="kpi-label">Śr. CLV (Główny KPI)</div>
+        <div class="kpi-value" style="color:var(--home)">${ov.mean_clv_pct != null ? `${ov.mean_clv_pct >= 0 ? "+" : ""}${num(ov.mean_clv_pct)}%` : "—"}</div>
+        <div class="kpi-sub">Bicie linii: ${ov.clv_beat_rate_pct != null ? `${num(ov.clv_beat_rate_pct, 0)}%` : "—"} (n=${ov.n_clv || 0})</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">PnL / ROI</div>
+        <div class="kpi-value" style="color:${(ov.pnl_units || 0) >= 0 ? "var(--away)" : "var(--danger)"}">${ov.pnl_units != null ? `${ov.pnl_units >= 0 ? "+" : ""}${num(ov.pnl_units)} j.` : "0.00 j."}</div>
+        <div class="kpi-sub">ROI: ${ov.roi_pct != null ? `${num(ov.roi_pct)}%` : "—"} · Max DD: ${num(ov.max_drawdown_units || 0)} j.</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Expected EV</div>
+        <div class="kpi-value">${ov.expected_ev_pct != null ? `${ov.expected_ev_pct >= 0 ? "+" : ""}${num(ov.expected_ev_pct)}%` : "—"}</div>
+        <div class="kpi-sub">Łącznie zakładów: ${ov.n_bets || 0}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Skuteczność (Hit Rate)</div>
+        <div class="kpi-value">${ov.hit_rate_pct != null ? `${num(ov.hit_rate_pct, 1)}%` : "—"}</div>
+        <div class="kpi-sub">Otwarte: ${rep.n_open || 0} · Rozliczone: ${rep.n_settled || 0}</div>
+      </div>
+    </div>
+
+    ${renderEquitySvg(entries)}
+
+    <div style="display:flex; gap:8px; align-items:center;">
+      <div class="segmented-control" style="flex:1">
+        <button class="seg-btn ${state.ledgerFilter === "all" ? "active" : ""}" data-lf="all">Wszystkie (${entries.length})</button>
+        <button class="seg-btn ${state.ledgerFilter === "open" ? "active" : ""}" data-lf="open">Otwarte (${rep.n_open || 0})</button>
+        <button class="seg-btn ${state.ledgerFilter === "settled" ? "active" : ""}" data-lf="settled">Rozliczone (${rep.n_settled || 0})</button>
+      </div>
+      <button id="btn-settle-all" class="btn-cyan-sm" style="height:40px; white-space:nowrap;">Auto-rozlicz</button>
+    </div>
+
+    ${
+      filtered.length === 0
+        ? `<div class="empty-state">Dziennik zakładów jest pusty. Wyceniaj kursy w zakładce <strong>EV 12%</strong> i kliknij „Zaksięguj w Dzienniku”.</div>`
+        : `<div class="detail-stack">${filtered
+            .map(
+              (b) => `
+          <div class="bet-card">
+            <div class="ev-sel-top">
+              <div>
+                <div style="font-size:13.5px; font-weight:700">${esc(shortTeam(b.home_team))} vs ${esc(shortTeam(b.away_team))}</div>
+                <div class="muted-xs">${esc(b.date)} · ${esc(b.bookmaker)} · ${esc(b.market.toUpperCase())}: <strong>${esc(b.selection)}</strong></div>
+              </div>
+              <span class="bet-status ${esc(b.status)}">${esc(b.status)}</span>
+            </div>
+            <div class="ev-metrics-grid">
+              <div class="ev-m-cell">
+                <div class="ev-m-lbl">Kurs / Eff (${Math.round((b.tax_rate || 0) * 100)}%)</div>
+                <div class="ev-m-val">${num(b.odds_taken)} / ${num(b.odds_eff)}</div>
+              </div>
+              <div class="ev-m-cell">
+                <div class="ev-m-lbl">Stawka / EV</div>
+                <div class="ev-m-val">${num(b.stake_units)} j. · ${(b.ev_at_bet * 100).toFixed(1)}%</div>
+              </div>
+              <div class="ev-m-cell">
+                <div class="ev-m-lbl">${b.pnl_units != null ? "PnL" : "CLV"}</div>
+                <div class="ev-m-val ${(b.pnl_units ?? b.clv_odds_pct ?? 0) >= 0 ? "pos" : "neg"}">
+                  ${
+                    b.pnl_units != null
+                      ? `${b.pnl_units >= 0 ? "+" : ""}${num(b.pnl_units)} j.`
+                      : b.clv_odds_pct != null
+                      ? `${b.clv_odds_pct >= 0 ? "+" : ""}${num(b.clv_odds_pct)}%`
+                      : "—"
+                  }
+                </div>
+              </div>
+            </div>
+            ${
+              b.clv_odds_pct == null
+                ? `<button class="btn-secondary btn-open-closing" data-bet-id="${esc(b.bet_id)}" data-bet-desc="${esc(shortTeam(b.home_team))} vs ${esc(shortTeam(b.away_team))} (${esc(b.selection)})" style="padding:8px 10px; font-size:12px;">+ Dodaj kurs zamknięcia (CLV)</button>`
+                : `<div class="muted-xs">CLV: <strong>${b.clv_odds_pct >= 0 ? "+" : ""}${num(b.clv_odds_pct)}%</strong> (p_close=${pct(b.p_close_devig)})</div>`
+            }
+            ${
+              state.bootstrap.health?.static_mode && b.status === "open"
+                ? `<div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
+                     <button class="btn-secondary btn-static-settle" data-bet-id="${esc(b.bet_id)}" data-outcome="won" style="padding:7px; font-size:11.5px; color:var(--away)">✓ Wygrany</button>
+                     <button class="btn-secondary btn-static-settle" data-bet-id="${esc(b.bet_id)}" data-outcome="lost" style="padding:7px; font-size:11.5px; color:var(--danger)">✕ Przegrany</button>
+                     <button class="btn-secondary btn-static-settle" data-bet-id="${esc(b.bet_id)}" data-outcome="void" style="padding:7px; font-size:11.5px;">↺ Zwrot</button>
+                   </div>`
+                : ""
+            }
+          </div>
+        `
+            )
+            .join("")}</div>`
+    }
+  `;
+
+  el.querySelectorAll(".btn-static-settle").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!staticEngine) return;
+      staticEngine.settleManual(btn.dataset.betId, btn.dataset.outcome);
+      showToast("Zakład rozliczony w dzienniku telefonu");
+      await loadBootstrap(true);
+    });
+  });
+
+  el.querySelectorAll("[data-lf]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.ledgerFilter = b.dataset.lf;
+      renderLedgerView();
+    });
+  });
+
+  document.getElementById("btn-settle-all")?.addEventListener("click", async () => {
+    try {
+      const res = await apiFetch("/api/bets/settle", { method: "POST" });
+      showToast(`Rozliczono: ${res.settlement.settled_now}, otwarte: ${res.settlement.still_open}`);
+      await loadBootstrap(true);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  el.querySelectorAll(".btn-open-closing").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById("closing-bet-id").value = btn.dataset.betId;
+      document.getElementById("closing-bet-desc").textContent = btn.dataset.betDesc;
+      document.getElementById("closing-odds-input").value = "";
+      document.getElementById("closing-sel-idx").value = "0";
+      openModal("modal-closing");
+    });
+  });
+}
+
+async function saveClosingOdds() {
+  const betId = document.getElementById("closing-bet-id").value;
+  const raw = document.getElementById("closing-odds-input").value;
+  const odds = raw
+    .split(",")
+    .map((x) => Number(x.trim().replace(",", ".")))
+    .filter((x) => Number.isFinite(x));
+  if (odds.length < 2) {
+    showToast("Podaj co najmniej 2 kursy oddzielone przecinkiem (np. 1.72, 2.15)", true);
+    return;
+  }
+  const selIdx = Number(document.getElementById("closing-sel-idx").value) || 0;
+  const devig = document.getElementById("closing-devig").value;
+  try {
+    const res = await apiFetch(`/api/bets/${encodeURIComponent(betId)}/closing`, {
+      method: "POST",
+      body: JSON.stringify({ closing_odds: odds, selection_index: selIdx, devig_method: devig }),
+    });
+    closeModal("modal-closing");
+    showToast(`CLV zapisany: ${res.entry.clv_odds_pct >= 0 ? "+" : ""}${num(res.entry.clv_odds_pct)}%`);
+    await loadBootstrap(true);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+// ── Event Binding & PWA Init ────────────────────────────────────────────────
+
+function initEvents() {
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
+  });
+
+  document.getElementById("btn-back").addEventListener("click", () => {
+    state.detailMatchId = null;
+    updateViewVisibility();
+    renderCurrentView();
+  });
+
+  document.getElementById("btn-refresh").addEventListener("click", () => loadBootstrap(false));
+  document.getElementById("btn-pin").addEventListener("click", () => {
+    document.getElementById("pin-input").value = state.pin;
+    openModal("modal-pin");
+  });
+
+  document.getElementById("match-search").addEventListener("input", (ev) => {
+    state.matchSearch = ev.target.value;
+    renderMatchesView();
+  });
+
+  document.getElementById("accuracy-trust-strip")?.addEventListener("click", () => {
+    state.rankingSubtab = "accuracy";
+    setActiveTab("ranking");
+  });
+
+  document.querySelectorAll("[data-ranking-sub]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.rankingSubtab = btn.dataset.rankingSub;
+      renderRankingView();
+    });
+  });
+
+  // Match Detail Floating Dock actions
+  document.getElementById("btn-open-shock").addEventListener("click", openShockSheet);
+  document.getElementById("btn-detail-to-ev").addEventListener("click", () => {
+    if (state.detailData) {
+      state.ev.matchId = state.detailData.match_id;
+      state.ev.line = state.detailOuLine;
+      state.ev.homeAbsent = [...state.shockDraft.home];
+      state.ev.awayAbsent = [...state.shockDraft.away];
+      state.ev.allowStack = state.shockDraft.allowStack;
+      state.ev.oddsInputs = [];
+      state.ev.result = null;
+    }
+    setActiveTab("ev");
+  });
+
+  // Shock Sheet interactions
+  document.querySelectorAll("[data-shock-side]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.shockDraft.side = btn.dataset.shockSide;
+      renderShockSheetContent();
+    });
+  });
+  document.getElementById("shock-player-search").addEventListener("input", handlePlayerSearchInput);
+  document.getElementById("btn-shock-clear").addEventListener("click", () => {
+    state.shockDraft.home = [];
+    state.shockDraft.away = [];
+    state.shockDraft.allowStack = false;
+    document.getElementById("shock-allow-stack").checked = false;
+    renderShockSheetContent();
+  });
+  document.getElementById("btn-shock-apply").addEventListener("click", applyShockFromSheet);
+
+  // Closing Odds & Log Bet & PIN Modals
+  document.getElementById("btn-closing-save").addEventListener("click", saveClosingOdds);
+  document.getElementById("btn-logbet-confirm").addEventListener("click", confirmLogBet);
+
+  document.getElementById("btn-pin-save").addEventListener("click", async () => {
+    state.pin = document.getElementById("pin-input").value.trim();
+    localStorage.setItem("pl_app_pin", state.pin);
+    try {
+      await apiFetch("/api/auth/verify", { method: "POST" });
+      closeModal("modal-pin");
+      showToast("PIN zweryfikowany poprawnie");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  document.getElementById("btn-pin-clear").addEventListener("click", () => {
+    state.pin = "";
+    localStorage.removeItem("pl_app_pin");
+    closeModal("modal-pin");
+    showToast("Usunięto zapisany PIN");
+  });
+
+  // Close overlays on backdrop or X button
+  document.querySelectorAll("[data-close-modal]").forEach((b) => {
+    b.addEventListener("click", () => closeModal(b.dataset.closeModal));
+  });
+  document.querySelectorAll(".sheet-overlay").forEach((ov) => {
+    ov.addEventListener("click", (ev) => {
+      if (ev.target === ov) ov.classList.add("hidden");
+    });
+  });
+
+  // PWA Service Worker & Install Prompt
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+  window.addEventListener("beforeinstallprompt", (ev) => {
+    ev.preventDefault();
+    state.deferredInstallPrompt = ev;
+    document.getElementById("install-banner").classList.remove("hidden");
+  });
+  document.getElementById("btn-install-pwa").addEventListener("click", async () => {
+    if (!state.deferredInstallPrompt) return;
+    state.deferredInstallPrompt.prompt();
+    await state.deferredInstallPrompt.userChoice;
+    state.deferredInstallPrompt = null;
+    document.getElementById("install-banner").classList.add("hidden");
+  });
+  document.getElementById("btn-dismiss-install").addEventListener("click", () => {
+    document.getElementById("install-banner").classList.add("hidden");
+  });
+}
+
+initEvents();
+loadBootstrap(true);

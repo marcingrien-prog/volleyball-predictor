@@ -1,0 +1,652 @@
+/* ==========================================================================
+   Client-Side Static Stage 3 Engine for 100% FREE Hugging Face Static Spaces
+   Exact JS port of:
+     - CoherentBo5SetModel (15-pt Gauss-Hermite + damped Newton-Raphson + c_rd)
+     - ThreeModalTotalPointsModel (Ridge conditional mu3..5 + mixture quantiles)
+     - PreMatchShockAdjuster (role presets + named-player lookup + guard)
+     - betting_math (devig power/shin/mult, 12% Polish tax, RD-aware Kelly)
+     - Local Bet Ledger & CLV tracker (persisted in phone localStorage)
+   ========================================================================== */
+
+const GH_NODES = [
+  -6.36394788883, -5.190093591305, -4.196207711269, -3.289082424399,
+  -2.43243682701, -1.606710069029, -0.799129068325, 0.0,
+  0.799129068325, 1.606710069029, 2.43243682701, 3.289082424399,
+  4.196207711269, 5.190093591305, 6.36394788883,
+];
+const GH_WEIGHTS = [
+  8.59e-10, 5.97542e-7, 5.6421464e-5, 0.001567357504,
+  0.017365774492, 0.0894177954, 0.23246229361, 0.31825951826,
+  0.23246229361, 0.0894177954, 0.017365774492, 0.001567357504,
+  5.6421464e-5, 5.97542e-7, 8.59e-10,
+];
+const RD_REF_SQ = 0.8;
+
+const MARKET_KELLY_MULT = { ml: 1.0, hcp_m15: 0.85, ou: 0.75, exact: 0.4 };
+const MARKET_MIN_EV = { ml: 0.025, hcp_m15: 0.03, ou: 0.035, exact: 0.05 };
+const MARKET_MAX_BET_PCT = { ml: 0.02, hcp_m15: 0.02, ou: 0.02, exact: 0.01 };
+const DEFAULT_PER_MATCH_CAP = 0.03;
+const DEFAULT_EV_ANOMALY_THRESHOLD = 0.25;
+const LEDGER_STORAGE_KEY = "pl_static_bet_ledger_v1";
+
+function clip(x, lo, hi) {
+  return Math.min(Math.max(x, lo), hi);
+}
+
+function sigmoid(x) {
+  return 1.0 / (1.0 + Math.exp(-clip(x, -30.0, 30.0)));
+}
+
+function logit(p) {
+  const pc = clip(p, 1e-6, 1.0 - 1e-6);
+  return Math.log(pc / (1.0 - pc));
+}
+
+function erfApprox(x) {
+  const sign = x < 0 ? -1 : 1;
+  const ax = Math.abs(x);
+  const t = 1.0 / (1.0 + 0.3275911 * ax);
+  const y =
+    1.0 -
+    (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
+      t) *
+      Math.exp(-ax * ax);
+  return sign * y;
+}
+
+function normalCdf(x, mu, sd) {
+  return 0.5 * (1.0 + erfApprox((x - mu) / (sd * Math.SQRT2)));
+}
+
+function mixtureCdf(x, w, mu, sd) {
+  const wSum = w[0] + w[1] + w[2] || 1.0;
+  return (
+    (w[0] / wSum) * normalCdf(x, mu[0], sd[0]) +
+    (w[1] / wSum) * normalCdf(x, mu[1], sd[1]) +
+    (w[2] / wSum) * normalCdf(x, mu[2], sd[2])
+  );
+}
+
+function mixtureQuantile(q, w, mu, sd) {
+  let lo = 90.0;
+  let hi = 260.0;
+  for (let i = 0; i < 40; i++) {
+    const mid = 0.5 * (lo + hi);
+    if (mixtureCdf(mid, w, mu, sd) < q) lo = mid;
+    else hi = mid;
+  }
+  return 0.5 * (lo + hi);
+}
+
+function normQuery(str) {
+  return String(str || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/-/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(" ");
+}
+
+// ── CoherentBo5SetModel (Exact 1C Port) ─────────────────────────────────────
+
+function predictBo5SetModel(pHome, hcaMatchLogit, rdRss, cfg) {
+  const sigmaU = cfg.sigma_u;
+  const tau5 = cfg.tau_5;
+  const hca5Mult = cfg.hca_5_mult;
+  const set4Bias = cfg.set4_bias;
+  const cRd = cfg.c_rd || 0.0;
+
+  const rdSq = Number.isFinite(rdRss) ? (rdRss / 100.0) ** 2 : RD_REF_SQ;
+  const sig = Math.sqrt(Math.max(sigmaU * sigmaU + cRd * Math.max(0, rdSq - RD_REF_SQ), 0));
+  const hcaSet = 0.52 * (Number.isFinite(hcaMatchLogit) ? hcaMatchLogit : 0.0);
+  const target = clip(pHome, 1e-6, 1.0 - 1e-6);
+
+  function probsFromEta(eta) {
+    let p30 = 0, p31 = 0, p32 = 0, p23 = 0, p13 = 0, p03 = 0;
+    const etaNoHca = eta - hcaSet;
+    for (let i = 0; i < 15; i++) {
+      const u = sig * GH_NODES[i];
+      const w = GH_WEIGHTS[i];
+      const q = sigmoid(eta + u);
+      const omq = 1.0 - q;
+      const q2 = q * q;
+      const q3 = q2 * q;
+      const omq2 = omq * omq;
+      const omq3 = omq2 * omq;
+      const q5 = sigmoid(tau5 * (etaNoHca + u) + hca5Mult * hcaSet);
+      const p22 = 6.0 * q2 * omq2;
+      p30 += w * q3;
+      p31 += w * (3.0 * q3 * omq);
+      p32 += w * (p22 * q5);
+      p23 += w * (p22 * (1.0 - q5));
+      p13 += w * (3.0 * q * omq3);
+      p03 += w * omq3;
+    }
+    let arr = [p30, p31, p32, p23, p13, p03];
+    if (Math.abs(set4Bias) > 1e-9) {
+      const mult = Math.exp(set4Bias);
+      const ph = arr[0] + arr[1] + arr[2];
+      const pa = arr[3] + arr[4] + arr[5];
+      const hRaw = [arr[0], arr[1] * mult, arr[2]];
+      const hSum = Math.max(hRaw[0] + hRaw[1] + hRaw[2], 1e-12);
+      const aRaw = [arr[3], arr[4] * mult, arr[5]];
+      const aSum = Math.max(aRaw[0] + aRaw[1] + aRaw[2], 1e-12);
+      arr = [
+        (hRaw[0] / hSum) * ph, (hRaw[1] / hSum) * ph, (hRaw[2] / hSum) * ph,
+        (aRaw[0] / aSum) * pa, (aRaw[1] / aSum) * pa, (aRaw[2] / aSum) * pa,
+      ];
+    }
+    const tot = arr.reduce((a, b) => a + b, 0) || 1.0;
+    return arr.map((v) => clip(v / tot, 1e-12, 1.0));
+  }
+
+  let eta = clip(0.62 * logit(target) * Math.sqrt(1.0 + 0.35 * sig * sig), -10.0, 10.0);
+  for (let it = 0; it < 10; it++) {
+    let pw = 0, dp = 0;
+    const etaNoHca = eta - hcaSet;
+    for (let i = 0; i < 15; i++) {
+      const u = sig * GH_NODES[i];
+      const w = GH_WEIGHTS[i];
+      const q = sigmoid(eta + u);
+      const omq = 1.0 - q;
+      const dq = q * omq;
+      const q5 = sigmoid(tau5 * (etaNoHca + u) + hca5Mult * hcaSet);
+      const dq5 = tau5 * q5 * (1.0 - q5);
+      const q2 = q * q;
+      const q3 = q2 * q;
+      const omq2 = omq * omq;
+      pw += w * (q3 * (4.0 - 3.0 * q) + 6.0 * q2 * omq2 * q5);
+      const dpDq = 12.0 * q2 * omq + 12.0 * q * omq * (1.0 - 2.0 * q) * q5;
+      dp += w * (dpDq * dq + 6.0 * q2 * omq2 * dq5);
+    }
+    const step = clip((pw - target) / Math.max(dp, 1e-9), -2.0, 2.0);
+    eta = clip(eta - step, -12.0, 12.0);
+  }
+
+  let probs = probsFromEta(eta);
+  if (Math.abs(probs[0] + probs[1] + probs[2] - target) > 1e-10) {
+    let lo = -12.0, hi = 12.0;
+    for (let it = 0; it < 36; it++) {
+      const mid = 0.5 * (lo + hi);
+      const pr = probsFromEta(mid);
+      if (pr[0] + pr[1] + pr[2] < target) lo = mid;
+      else hi = mid;
+    }
+    probs = probsFromEta(0.5 * (lo + hi));
+  }
+
+  const pH = probs[0] + probs[1] + probs[2];
+  return {
+    p_home: pH,
+    p_away: 1.0 - pH,
+    p_home_m15: probs[0] + probs[1],
+    p_away_m15: probs[4] + probs[5],
+    p_exact: probs,
+    p_3sets: probs[0] + probs[5],
+    p_4sets: probs[1] + probs[4],
+    p_5sets: probs[2] + probs[3],
+  };
+}
+
+// ── ThreeModalTotalPointsModel (Exact Ridge Port) ───────────────────────────
+
+function predictTotalPoints(pHome, avgPps, w3, w4, w5, tpModelCfg) {
+  const absLogit = Math.min(Math.abs(logit(pHome)), 3.0);
+  const ppsCentered = Number.isFinite(avgPps) ? clip(avgPps - 45.2, -4.0, 4.0) : 0.0;
+  // PL_M Tier 1 post-covid feature vector: [is_men=1, is_pl=1, is_t2=0, is_t3=0, post_covid=1, |z|, |z|^2, 1*|z|, pps_c]
+  const x = [1, 1, 0, 0, 1, absLogit, absLogit * absLogit, absLogit, ppsCentered];
+  const mu = [3, 4, 5].map((k) => {
+    const m = tpModelCfg.models[String(k)];
+    let v = m.intercept;
+    for (let i = 0; i < x.length; i++) v += x[i] * m.coef[i];
+    return v;
+  });
+  const sd = [tpModelCfg.stds.M_3, tpModelCfg.stds.M_4, tpModelCfg.stds.M_5];
+  const w = [w3, w4, w5];
+  const tpMean = w[0] * mu[0] + w[1] * mu[1] + w[2] * mu[2];
+  return {
+    mean: Number(tpMean.toFixed(1)),
+    median: Number(mixtureQuantile(0.5, w, mu, sd).toFixed(1)),
+    iqr_low: Number(mixtureQuantile(0.25, w, mu, sd).toFixed(1)),
+    iqr_high: Number(mixtureQuantile(0.75, w, mu, sd).toFixed(1)),
+    w3, w4, w5,
+    mu3: Number(mu[0].toFixed(3)), mu4: Number(mu[1].toFixed(3)), mu5: Number(mu[2].toFixed(3)),
+    sd3: Number(sd[0].toFixed(3)), sd4: Number(sd[1].toFixed(3)), sd5: Number(sd[2].toFixed(3)),
+    p_over_175_5: Number((1.0 - mixtureCdf(175.5, w, mu, sd)).toFixed(4)),
+    p_over_180_5: Number((1.0 - mixtureCdf(180.5, w, mu, sd)).toFixed(4)),
+    p_over_185_5: Number((1.0 - mixtureCdf(185.5, w, mu, sd)).toFixed(4)),
+  };
+}
+
+// ── Betting Math (Devig Power/Shin/Mult + Tax 12% + RD-Kelly) ───────────────
+
+function devigOdds(odds, method) {
+  const imp = odds.map((o) => 1.0 / o);
+  const s = imp.reduce((a, b) => a + b, 0);
+  const vigPct = (s - 1.0) * 100.0;
+  if (method === "multiplicative" || Math.abs(s - 1.0) < 1e-12) {
+    return { probs: imp.map((v) => v / s), vigPct };
+  }
+  if (method === "power") {
+    let lo = s < 1.0 ? 1e-4 : 1.0;
+    let hi = s < 1.0 ? 1.0 : 20.0;
+    for (let i = 0; i < 80; i++) {
+      const mid = 0.5 * (lo + hi);
+      const val = imp.reduce((acc, p) => acc + Math.pow(p, mid), 0);
+      if (val > 1.0) lo = mid; else hi = mid;
+      if (Math.abs(val - 1.0) < 1e-12) break;
+    }
+    const k = 0.5 * (lo + hi);
+    const q = imp.map((p) => Math.pow(p, k));
+    const qSum = q.reduce((a, b) => a + b, 0);
+    return { probs: q.map((v) => v / qSum), vigPct };
+  }
+  // Shin
+  function shinProbs(z) {
+    return imp.map((p) => {
+      const disc = Math.max(z * z + (4.0 * (1.0 - z) * p * p) / s, 0);
+      return (Math.sqrt(disc) - z) / Math.max(2.0 * (1.0 - z), 1e-12);
+    });
+  }
+  let lo = 0.0, hi = 0.9999;
+  for (let i = 0; i < 80; i++) {
+    const mid = 0.5 * (lo + hi);
+    const tot = shinProbs(mid).reduce((a, b) => a + b, 0);
+    if (tot > 1.0) lo = mid; else hi = mid;
+    if (Math.abs(tot - 1.0) < 1e-12) break;
+  }
+  const q = shinProbs(0.5 * (lo + hi)).map((v) => clip(v, 1e-12, 1.0));
+  const qSum = q.reduce((a, b) => a + b, 0);
+  return { probs: q.map((v) => v / qSum), vigPct };
+}
+
+function rdKellyMultiplier(rdSum) {
+  if (!Number.isFinite(rdSum)) return 0.75;
+  return clip((90.0 / Math.max(rdSum, 90.0)) ** 2, 0.35, 1.0);
+}
+
+// ── Static Engine Facade (Drop-in Replacement for FastAPI Endpoints) ────────
+
+export class StaticVolleyballEngine {
+  constructor(bundle) {
+    this.bundle = bundle;
+    this.matchesById = new Map();
+    for (const m of bundle.matches_detailed || []) {
+      this.matchesById.set(m.match_id, m);
+    }
+    this.presetMap = new Map();
+    for (const p of bundle.bootstrap.shock_presets || []) {
+      this.presetMap.set(p.key, p.shock_logit);
+    }
+    this.players = bundle.players || [];
+  }
+
+  _readLocalLedger() {
+    try {
+      const raw = localStorage.getItem(LEDGER_STORAGE_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  _writeLocalLedger(entries) {
+    localStorage.setItem(LEDGER_STORAGE_KEY, JSON.stringify(entries));
+  }
+
+  _openExposurePct(matchId) {
+    return this._readLocalLedger()
+      .filter((e) => e.match_id === matchId && e.status === "open")
+      .reduce((acc, e) => acc + Number(e.stake_units || 0) / Math.max(Number(e.bankroll_at_bet || 100), 1e-6), 0);
+  }
+
+  _reportLocalLedger() {
+    const entries = this._readLocalLedger();
+    if (!entries.length) return { n_total: 0, n_open: 0, n_settled: 0, n_with_clv: 0, overall: {} };
+    const settled = entries.filter((e) => ["won", "lost", "void"].includes(e.status));
+    const clvArr = entries.filter((e) => e.clv_odds_pct != null);
+    const staked = settled.reduce((a, b) => a + Number(b.stake_units || 0), 0);
+    const pnl = settled.reduce((a, b) => a + Number(b.pnl_units || 0), 0);
+    const wins = settled.filter((e) => e.status === "won").length;
+    const decided = settled.filter((e) => e.status === "won" || e.status === "lost").length;
+    let cum = 0, peak = 0, maxDd = 0;
+    for (const s of settled) {
+      cum += Number(s.pnl_units || 0);
+      if (cum > peak) peak = cum;
+      if (peak - cum > maxDd) maxDd = peak - cum;
+    }
+    return {
+      n_open: entries.filter((e) => e.status === "open").length,
+      n_settled: settled.length,
+      n_with_clv: clvArr.length,
+      overall: {
+        n_bets: entries.length,
+        n_settled: settled.length,
+        hit_rate_pct: decided > 0 ? Number(((100.0 * wins) / decided).toFixed(2)) : null,
+        staked_units: Number(staked.toFixed(2)),
+        pnl_units: Number(pnl.toFixed(2)),
+        roi_pct: staked > 0 ? Number(((100.0 * pnl) / staked).toFixed(2)) : null,
+        expected_ev_pct: Number(((entries.reduce((a, b) => a + Number(b.ev_at_bet || 0), 0) / entries.length) * 100.0).toFixed(2)),
+        n_clv: clvArr.length,
+        mean_clv_pct: clvArr.length ? Number((clvArr.reduce((a, b) => a + Number(b.clv_odds_pct), 0) / clvArr.length).toFixed(2)) : null,
+        clv_beat_rate_pct: clvArr.length ? Number(((100.0 * clvArr.filter((e) => e.clv_odds_pct > 0).length) / clvArr.length).toFixed(2)) : null,
+        max_drawdown_units: Number(maxDd.toFixed(2)),
+      },
+    };
+  }
+
+  getBootstrap() {
+    const b = structuredClone(this.bundle.bootstrap);
+    b.health = {
+      ...b.health,
+      storage_backend: "static_pwa",
+      hf_sync_active: false,
+      pin_required: false,
+      static_mode: true,
+    };
+    b.ledger_entries = [...this._readLocalLedger()].reverse();
+    b.ledger_report = this._reportLocalLedger();
+    return b;
+  }
+
+  getMatchDetail(matchId) {
+    const m = this.matchesById.get(matchId);
+    if (!m) throw new Error(`Nie znaleziono meczu ${matchId}`);
+    return {
+      ...structuredClone(m),
+      open_match_exposure_pct: Number((this._openExposurePct(matchId) * 100.0).toFixed(2)),
+    };
+  }
+
+  searchPlayers(query, limit = 12) {
+    const q = normQuery(query);
+    if (!q) return { players: this.players.slice(0, limit) };
+    const qTokens = q.split(" ");
+    const scored = [];
+    for (const p of this.players) {
+      const name = p.player_name;
+      const tk = p.token_key;
+      const words = name.split(" ");
+      if (name === q || (qTokens.length === 1 && words.includes(q))) scored.push([0, p]);
+      else if (name.startsWith(q)) scored.push([1, p]);
+      else if (name.includes(q) || tk.includes(q)) scored.push([2, p]);
+      else if (qTokens.every((t) => name.includes(t) || tk.includes(t))) scored.push([3, p]);
+    }
+    scored.sort((a, b) => a[0] - b[0] || Math.abs(b[1].shock_logit) - Math.abs(a[1].shock_logit) || b[1].matches - a[1].matches);
+    return { players: scored.slice(0, limit).map((x) => x[1]) };
+  }
+
+  _resolveTeamPenalty(tags, allowStack) {
+    const warnings = [];
+    const resolved = [];
+    let cleaned = (tags || []).map((x) => String(x).trim()).filter(Boolean);
+    if (!cleaned.length) return { penalty: 0.0, warnings, resolved };
+
+    const lowerSet = new Set(cleaned.map((x) => x.toLowerCase()));
+    const hasTop1 = ["top1", "top1_dominant", "top1_balanced"].some((t) => lowerSet.has(t));
+    if (hasTop1 && lowerSet.has("opposite") && !allowStack) {
+      warnings.push("Double-counting guard: pominięto 'opposite', ponieważ wybrano już 'top1*'.");
+      cleaned = cleaned.filter((x) => x.toLowerCase() !== "opposite");
+    }
+
+    const penalties = [];
+    for (const raw of cleaned) {
+      const tl = raw.toLowerCase();
+      if (this.presetMap.has(tl)) {
+        const pen = this.presetMap.get(tl);
+        penalties.push(pen);
+        resolved.push({ tag: tl, shock_logit: pen });
+      } else if (tl.startsWith("player:") || raw.includes(" ")) {
+        const q = normQuery(tl.startsWith("player:") ? raw.slice(7) : raw);
+        const hits = this.searchPlayers(q, 5).players;
+        const exact = hits.find((p) => p.player_name === q || p.token_key === q.split(" ").sort().join(" ")) || hits[0];
+        if (!exact) throw new Error(`Nie znaleziono zawodnika '${raw}' w bazie PMS <= 2025-26.`);
+        penalties.push(exact.shock_logit);
+        resolved.push({ tag: `player:${exact.player_name}`, shock_logit: exact.shock_logit, meta: exact });
+      } else {
+        const val = Number(tl);
+        if (!Number.isFinite(val)) throw new Error(`Nieznany tag absencji: ${raw}`);
+        penalties.push(-Math.abs(val));
+        resolved.push({ tag: `numeric:${val.toFixed(3)}`, shock_logit: -Math.abs(val) });
+      }
+    }
+    if (!penalties.length) return { penalty: 0.0, warnings, resolved };
+    penalties.sort((a, b) => a - b); // most negative first
+    let total = penalties[0];
+    for (let i = 1; i < penalties.length; i++) total += penalties[i] * Math.pow(0.85, i);
+    return { penalty: Math.max(total, -0.85), warnings, resolved };
+  }
+
+  computeShock(req) {
+    const m = this.matchesById.get(req.match_id);
+    if (!m) throw new Error(`Nie znaleziono meczu ${req.match_id}`);
+    const hRes = this._resolveTeamPenalty(req.home_absent, req.allow_top1_opposite_stack);
+    const aRes = this._resolveTeamPenalty(req.away_absent, req.allow_top1_opposite_stack);
+    const deltaLogit = hRes.penalty - aRes.penalty;
+    const adjP = sigmoid(clip(logit(m.p_home) + deltaLogit, -10.0, 10.0));
+
+    const setRes = predictBo5SetModel(adjP, m.core_hca_logit, m.rd_sum, this.bundle.artifacts.set_model_pl_m);
+    const tp = predictTotalPoints(
+      setRes.p_home,
+      m.avg_pts_per_set_ewma,
+      setRes.p_3sets,
+      setRes.p_4sets,
+      setRes.p_5sets,
+      this.bundle.artifacts.total_points_model
+    );
+    const labels = ["3:0", "3:1", "3:2", "2:3", "1:3", "0:3"];
+    const exactScores = labels.map((lbl, i) => ({
+      score: lbl,
+      prob: Number(setRes.p_exact[i].toFixed(4)),
+      side: i < 3 ? "home" : "away",
+    }));
+    const topExact = exactScores.reduce((a, b) => (b.prob > a.prob ? b : a), exactScores[0]);
+    const ouLine = Number(req.ou_line || 180.5);
+    const pUnder = clip(mixtureCdf(ouLine, [tp.w3, tp.w4, tp.w5], [tp.mu3, tp.mu4, tp.mu5], [tp.sd3, tp.sd4, tp.sd5]), 1e-6, 1 - 1e-6);
+    const pOver = 1.0 - pUnder;
+
+    return {
+      match_id: req.match_id,
+      has_shock: (req.home_absent?.length || 0) + (req.away_absent?.length || 0) > 0,
+      delta_shock_logit: Number(deltaLogit.toFixed(4)),
+      delta_p_home_pp: Number(((setRes.p_home - m.p_home) * 100.0).toFixed(2)),
+      p_home: Number(setRes.p_home.toFixed(4)),
+      p_away: Number(setRes.p_away.toFixed(4)),
+      fair_odds_home: Number((1.0 / setRes.p_home).toFixed(2)),
+      fair_odds_away: Number((1.0 / setRes.p_away).toFixed(2)),
+      p_home_m15: Number(setRes.p_home_m15.toFixed(4)),
+      fair_odds_home_m15: Number((1.0 / Math.max(setRes.p_home_m15, 1e-4)).toFixed(2)),
+      p_away_m15: Number(setRes.p_away_m15.toFixed(4)),
+      fair_odds_away_m15: Number((1.0 / Math.max(setRes.p_away_m15, 1e-4)).toFixed(2)),
+      p_home_p15: Number((1.0 - setRes.p_away_m15).toFixed(4)),
+      p_away_p15: Number((1.0 - setRes.p_home_m15).toFixed(4)),
+      exact_scores: exactScores,
+      top_exact_score: topExact.score,
+      top_exact_prob: topExact.prob,
+      p_3sets: Number(setRes.p_3sets.toFixed(4)),
+      p_4sets: Number(setRes.p_4sets.toFixed(4)),
+      p_5sets: Number(setRes.p_5sets.toFixed(4)),
+      tp,
+      ou: {
+        line: ouLine,
+        p_over: Number(pOver.toFixed(4)),
+        p_under: Number(pUnder.toFixed(4)),
+        fair_odds_over: Number((1.0 / pOver).toFixed(2)),
+        fair_odds_under: Number((1.0 / pUnder).toFixed(2)),
+      },
+      warnings: [...hRes.warnings, ...aRes.warnings],
+      resolved_tags: [...hRes.resolved, ...aRes.resolved],
+    };
+  }
+
+  computePrice(req) {
+    const m = this.matchesById.get(req.match_id);
+    if (!m) throw new Error(`Nie znaleziono meczu ${req.match_id}`);
+    const hasShock = (req.home_absent?.length || 0) + (req.away_absent?.length || 0) > 0;
+    const snap = hasShock ? this.computeShock({ ...req, ou_line: req.line || 180.5 }) : m;
+
+    let probs, labels;
+    const mkt = req.market;
+    if (mkt === "ml") {
+      probs = [snap.p_home, snap.p_away];
+      labels = ["home", "away"];
+    } else if (mkt === "hcp_m15") {
+      if (req.side === "away") {
+        probs = [snap.p_away_m15, 1.0 - snap.p_away_m15];
+        labels = ["away_m15", "home_p15"];
+      } else {
+        probs = [snap.p_home_m15, 1.0 - snap.p_home_m15];
+        labels = ["home_m15", "away_p15"];
+      }
+    } else if (mkt === "exact") {
+      probs = snap.exact_scores.map((e) => e.prob);
+      labels = snap.exact_scores.map((e) => e.score);
+    } else {
+      const line = Number(req.line || 180.5);
+      const tp = snap.tp;
+      const pUnder = clip(mixtureCdf(line, [tp.w3, tp.w4, tp.w5], [tp.mu3, tp.mu4, tp.mu5], [tp.sd3, tp.sd4, tp.sd5]), 1e-6, 1 - 1e-6);
+      probs = [1.0 - pUnder, pUnder];
+      labels = [`over_${line.toFixed(1)}`, `under_${line.toFixed(1)}`];
+    }
+
+    const devigMethod = req.devig || (mkt === "exact" || Math.min(...req.odds) < 1.3 ? "shin" : "power");
+    const { probs: qMkt, vigPct } = devigOdds(req.odds, devigMethod);
+    const taxRate = Number(req.tax_rate ?? 0.12);
+    const kellyFrac = Number(req.kelly_frac ?? 0.25);
+    const bankroll = Number(req.bankroll ?? 100.0);
+    const priorExp = this._openExposurePct(m.match_id);
+
+    const mRd = rdKellyMultiplier(m.rd_sum);
+    const mMode = m.model_mode === "Core_MatchOnly" ? 0.85 : 1.0;
+    const mMkt = MARKET_KELLY_MULT[mkt];
+    const mShock = hasShock ? 0.8 : 1.0;
+    const minEv = MARKET_MIN_EV[mkt];
+    const maxSingle = MARKET_MAX_BET_PCT[mkt];
+    const remCap = Math.max(0.0, DEFAULT_PER_MATCH_CAP - priorExp);
+
+    const selections = labels.map((lbl, i) => {
+      const p = clip(probs[i], 1e-6, 1.0 - 1e-6);
+      const oRaw = Number(req.odds[i]);
+      const oEff = oRaw * (1.0 - taxRate);
+      const ev = p * oEff - 1.0;
+      const edgeRaw = p - 1.0 / oEff;
+      const edgeMkt = p - qMkt[i];
+      const fFull = ev > 0 && oEff > 1.001 ? ev / (oEff - 1.0) : 0.0;
+      const flags = [];
+      if (ev > DEFAULT_EV_ANOMALY_THRESHOLD) flags.push("WARNING: EV>25% CHECK_LINEUPS");
+      if (priorExp > 0) flags.push(`CORRELATED_MATCH_EXPOSURE(${(priorExp * 100).toFixed(2)}%)`);
+      let fStake = 0.0;
+      let action = "PASS";
+      if (ev >= minEv && fFull > 0) {
+        const fAdj = kellyFrac * mRd * mMode * mMkt * mShock * fFull;
+        fStake = Math.min(fAdj, maxSingle, remCap);
+        action = fStake > 1e-5 ? "BET" : "CAP_REACHED";
+      }
+      return {
+        selection: lbl,
+        p_model: Number(p.toFixed(4)),
+        fair_odds: Number((1.0 / p).toFixed(3)),
+        p_market_devig: Number(qMkt[i].toFixed(4)),
+        odds_raw: Number(oRaw.toFixed(3)),
+        odds_eff: Number(oEff.toFixed(4)),
+        ev_pct: Number((ev * 100.0).toFixed(2)),
+        edge_raw_pp: Number((edgeRaw * 100.0).toFixed(2)),
+        edge_vs_mkt_pp: Number((edgeMkt * 100.0).toFixed(2)),
+        kelly_full_pct: Number((fFull * 100.0).toFixed(2)),
+        stake_pct: Number((fStake * 100.0).toFixed(2)),
+        stake_units: Number((fStake * bankroll).toFixed(2)),
+        action,
+        flags,
+      };
+    });
+
+    return {
+      match_id: m.match_id,
+      home_team: m.home_team,
+      away_team: m.away_team,
+      market: mkt,
+      devig_method: devigMethod,
+      vig_pct: Number(vigPct.toFixed(2)),
+      tax_rate: taxRate,
+      kelly_frac: kellyFrac,
+      has_shock: hasShock,
+      rd_sum: m.rd_sum,
+      existing_match_exposure_pct: Number((priorExp * 100.0).toFixed(2)),
+      per_match_cap_pct: 3.0,
+      line: req.line ?? null,
+      selections,
+    };
+  }
+
+  logBet(req) {
+    const m = this.matchesById.get(req.match_id);
+    if (!m) throw new Error(`Nie znaleziono meczu ${req.match_id}`);
+    const entries = this._readLocalLedger();
+    const priorExp = this._openExposurePct(m.match_id);
+    const warnings = [];
+    const newExp = priorExp + req.stake_units / Math.max(req.bankroll_at_bet || 100, 1e-6);
+    if (priorExp > 0) {
+      warnings.push(`Ekspozycja skorelowana: mecz ma już ${(priorExp * 100).toFixed(2)}% otwarte (łącznie ${(newExp * 100).toFixed(2)}%, limit 3.0%).`);
+    }
+    const oEff = Number(req.odds_taken) * (1.0 - Number(req.tax_rate ?? 0.12));
+    const pModel = Number(req.p_model || m.p_home);
+    const entry = {
+      bet_id: `BET_${Date.now().toString(36).toUpperCase()}`,
+      timestamp_utc: new Date().toISOString(),
+      match_id: m.match_id,
+      date: m.date,
+      home_team: m.home_team,
+      away_team: m.away_team,
+      market: req.market,
+      selection: req.selection,
+      line: req.line ?? null,
+      bookmaker: req.bookmaker || "PL_Book",
+      model_mode: m.model_mode,
+      p_model: Number(pModel.toFixed(5)),
+      fair_odds: Number((1.0 / Math.max(pModel, 1e-6)).toFixed(4)),
+      odds_taken: Number(req.odds_taken),
+      tax_rate: Number(req.tax_rate ?? 0.12),
+      odds_eff: Number(oEff.toFixed(4)),
+      ev_at_bet: Number((pModel * oEff - 1.0).toFixed(5)),
+      stake_units: Number(req.stake_units),
+      bankroll_at_bet: Number(req.bankroll_at_bet || 100),
+      closing_odds: null,
+      p_close_devig: null,
+      clv_odds_pct: null,
+      status: "open",
+      pnl_units: null,
+    };
+    entries.push(entry);
+    this._writeLocalLedger(entries);
+    return { entry, warnings, ledger_report: this._reportLocalLedger() };
+  }
+
+  setClosingOdds(betId, req) {
+    const entries = this._readLocalLedger();
+    const idx = entries.findIndex((e) => e.bet_id === betId);
+    if (idx < 0) throw new Error(`Nie znaleziono zakładu ${betId}`);
+    const { probs } = devigOdds(req.closing_odds, req.devig_method || "power");
+    const pClose = probs[req.selection_index || 0];
+    const oEff = Number(entries[idx].odds_eff);
+    entries[idx].closing_odds = req.closing_odds;
+    entries[idx].p_close_devig = Number(pClose.toFixed(5));
+    entries[idx].clv_odds_pct = Number(((oEff * pClose - 1.0) * 100.0).toFixed(3));
+    this._writeLocalLedger(entries);
+    return { entry: entries[idx], ledger_report: this._reportLocalLedger() };
+  }
+
+  settleManual(betId, outcome) {
+    const entries = this._readLocalLedger();
+    const idx = entries.findIndex((e) => e.bet_id === betId);
+    if (idx < 0) throw new Error(`Nie znaleziono zakładu ${betId}`);
+    const e = entries[idx];
+    e.status = outcome;
+    if (outcome === "won") e.pnl_units = Number((e.stake_units * (e.odds_eff - 1.0)).toFixed(4));
+    else if (outcome === "lost") e.pnl_units = Number((-e.stake_units).toFixed(4));
+    else e.pnl_units = 0.0;
+    this._writeLocalLedger(entries);
+    return { entry: e, ledger_report: this._reportLocalLedger() };
+  }
+}

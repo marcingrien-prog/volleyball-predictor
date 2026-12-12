@@ -1,0 +1,272 @@
+{
+  "pl_m_oos": {
+    "label": "PlusLiga OOS",
+    "subtitle": "Sezony 2017-18 .. 2026-27 (walk-forward)",
+    "n": 1922,
+    "winner_hits": 1397,
+    "winner_acc_pct": 72.68,
+    "exact_top1_hits": 658,
+    "exact_top1_pct": 34.2,
+    "exact_top1_expected_pct": 35.2,
+    "exact_top2_hits": 1137,
+    "exact_top2_pct": 59.2,
+    "exact_top3_pct": 72.5,
+    "hcp_m15_hits": 1367,
+    "hcp_m15_acc_pct": 71.1,
+    "sets_hits": 766,
+    "sets_acc_pct": 39.9,
+    "log_loss": 0.5505,
+    "auc": 0.7936,
+    "exact_rps": 0.165,
+    "confidence_buckets": [
+      {
+        "key": "50_65",
+        "label": "50–65%",
+        "n": 619,
+        "hits": 360,
+        "acc_pct": 58.2,
+        "expected_pct": 57.2
+      },
+      {
+        "key": "65_80",
+        "label": "65–80%",
+        "n": 628,
+        "hits": 458,
+        "acc_pct": 72.9,
+        "expected_pct": 72.7
+      },
+      {
+        "key": "80_plus",
+        "label": "80%+",
+        "n": 675,
+        "hits": 579,
+        "acc_pct": 85.8,
+        "expected_pct": 88.1
+      }
+    ],
+    "per_score": [
+      {
+        "score": "3:0",
+        "predicted": 884,
+        "actual": 425,
+        "hits": 329,
+        "precision_pct": 37.2
+      },
+      {
+        "score": "3:1",
+        "predicted": 220,
+        "actual": 385,
+        "hits": 53,
+        "precision_pct": 24.1
+      },
+      {
+        "score": "3:2",
+        "predicted": 0,
+        "actual": 218,
+        "hits": 0,
+        "precision_pct": null
+      },
+      {
+        "score": "2:3",
+        "predicted": 0,
+        "actual": 238,
+        "hits": 0,
+        "precision_pct": null
+      },
+      {
+        "score": "1:3",
+        "predicted": 197,
+        "actual": 297,
+        "hits": 42,
+        "precision_pct": 21.3
+      },
+      {
+        "score": "0:3",
+        "predicted": 621,
+        "actual": 359,
+        "hits": 234,
+        "precision_pct": 37.7
+      }
+    ]
+  },
+  "all_oos": {
+    "label": "Full OOS (IT + PL)",
+    "subtitle": "Wszystkie ligi OOS bez przecieku",
+    "n": 12709,
+    "winner_hits": 9114,
+    "winner_acc_pct": 71.71,
+    "exact_top1_hits": 4279,
+    "exact_top1_pct": 33.7,
+    "exact_top1_expected_pct": 33.6,
+    "exact_top2_hits": 7411,
+    "exact_top2_pct": 58.3,
+    "exact_top3_pct": 72.1,
+    "hcp_m15_hits": 8976,
+    "hcp_m15_acc_pct": 70.6,
+    "sets_hits": 5361,
+    "sets_acc_pct": 42.2,
+    "log_loss": 0.5476,
+    "auc": 0.7861,
+    "exact_rps": 0.1628,
+    "confidence_buckets": [
+      {
+        "key": "50_65",
+        "label": "50–65%",
+        "n": 4466,
+        "hits": 2551,
+        "acc_pct": 57.1,
+        "expected_pct": 57.4
+      },
+      {
+        "key": "65_80",
+        "label": "65–80%",
+        "n": 4327,
+        "hits": 3114,
+        "acc_pct": 72.0,
+        "expected_pct": 72.6
+      },
+      {
+        "key": "80_plus",
+        "label": "80%+",
+        "n": 3916,
+        "hits": 3449,
+        "acc_pct": 88.1,
+        "expected_pct": 88.0
+      }
+    ],
+    "per_score": [
+      {
+        "score": "3:0",
+        "predicted": 6064,
+        "actual": 3218,
+        "hits": 2422,
+        "precision_pct": 39.9
+      },
+      {
+        "score": "3:1",
+        "predicted": 2068,
+        "actual": 2574,
+        "hits": 442,
+        "precision_pct": 21.4
+      },
+      {
+        "score": "3:2",
+        "predicted": 0,
+        "actual": 1525,
+        "hits": 0,
+        "precision_pct": null
+      },
+      {
+        "score": "2:3",
+        "predicted": 0,
+        "actual": 1516,
+        "hits": 0,
+        "precision_pct": null
+      },
+      {
+        "score": "1:3",
+        "predicted": 1654,
+        "actual": 1915,
+        "hits": 354,
+        "precision_pct": 21.4
+      },
+      {
+        "score": "0:3",
+        "predicted": 2923,
+        "actual": 1961,
+        "hits": 1061,
+        "precision_pct": 36.3
+      }
+    ]
+  },
+  "holdout": {
+    "label": "Final Holdout",
+    "subtitle": "Jednorazowy test 2023-24 .. 2026-27",
+    "n": 4306,
+    "winner_hits": 3081,
+    "winner_acc_pct": 71.55,
+    "exact_top1_hits": 1395,
+    "exact_top1_pct": 32.4,
+    "exact_top1_expected_pct": 33.5,
+    "exact_top2_hits": 2492,
+    "exact_top2_pct": 57.9,
+    "exact_top3_pct": 71.4,
+    "hcp_m15_hits": 3075,
+    "hcp_m15_acc_pct": 71.4,
+    "sets_hits": 1766,
+    "sets_acc_pct": 41.0,
+    "log_loss": 0.5459,
+    "auc": 0.7876,
+    "exact_rps": 0.1614,
+    "confidence_buckets": [
+      {
+        "key": "50_65",
+        "label": "50–65%",
+        "n": 1524,
+        "hits": 859,
+        "acc_pct": 56.4,
+        "expected_pct": 57.5
+      },
+      {
+        "key": "65_80",
+        "label": "65–80%",
+        "n": 1486,
+        "hits": 1071,
+        "acc_pct": 72.1,
+        "expected_pct": 72.6
+      },
+      {
+        "key": "80_plus",
+        "label": "80%+",
+        "n": 1296,
+        "hits": 1151,
+        "acc_pct": 88.8,
+        "expected_pct": 87.9
+      }
+    ],
+    "per_score": [
+      {
+        "score": "3:0",
+        "predicted": 2105,
+        "actual": 1045,
+        "hits": 803,
+        "precision_pct": 38.1
+      },
+      {
+        "score": "3:1",
+        "predicted": 708,
+        "actual": 897,
+        "hits": 140,
+        "precision_pct": 19.8
+      },
+      {
+        "score": "3:2",
+        "predicted": 0,
+        "actual": 538,
+        "hits": 0,
+        "precision_pct": null
+      },
+      {
+        "score": "2:3",
+        "predicted": 0,
+        "actual": 529,
+        "hits": 0,
+        "precision_pct": null
+      },
+      {
+        "score": "1:3",
+        "predicted": 541,
+        "actual": 630,
+        "hits": 106,
+        "precision_pct": 19.6
+      },
+      {
+        "score": "0:3",
+        "predicted": 952,
+        "actual": 667,
+        "hits": 346,
+        "precision_pct": 36.3
+      }
+    ]
+  }
+}
