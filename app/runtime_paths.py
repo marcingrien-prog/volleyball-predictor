@@ -56,4 +56,13 @@ def ensure_portable_project_root() -> Path:
     predict_upcoming.PROJECT_ROOT = root
     predict_upcoming.STAGE3_OUTPUT_DIR = stage3_dir
     predict_upcoming.STAGE3_LIVE_DIR = live_out
+
+    try:
+        import app.ai_insights_store as ai_store
+
+        ai_store.DATA_LIVE_DIR = data_live
+        ai_store.DEFAULT_AI_INSIGHTS_PATH = data_live / "ai_match_insights_pl_m_2026_27.jsonl"
+        ai_store.DEFAULT_AI_CALIBRATION_STATE_PATH = data_live / "ai_calibration_state.json"
+    except Exception:
+        pass
     return root

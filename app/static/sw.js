@@ -1,10 +1,10 @@
-const CACHE_NAME = "plusliga-oled-v4.3";
+const CACHE_NAME = "plusliga-oled-v5.0";
 const APP_SHELL = [
   "/",
   "/manifest.webmanifest",
-  "/static/styles.css?v=4.3",
-  "/static/app.js?v=4.3",
-  "/static/static_engine.js?v=4.3",
+  "/static/styles.css?v=5.0",
+  "/static/app.js?v=5.0",
+  "/static/static_engine.js?v=5.0",
   "/static/icon.svg",
   "/static/icon-192.png",
   "/static/icon-512.png"

@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.schemas import (
+    AiRefreshRequest,
     ClosingOddsRequest,
     LiveResultRequest,
     LogBetRequest,
@@ -95,6 +96,23 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     @app.get("/api/accuracy")
     def api_accuracy():
         return service.get_model_accuracy()
+
+    @app.get("/api/ai/status")
+    def api_ai_status():
+        return service.get_ai_status()
+
+    @app.post("/api/match/{match_id}/ai-refresh")
+    def api_ai_refresh(
+        match_id: str,
+        req: AiRefreshRequest = AiRefreshRequest(),
+        _: None = Depends(require_pin),
+    ):
+        try:
+            return service.refresh_ai_insight(match_id, req=req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/api/shock")
     def api_shock(req: ShockRequest):

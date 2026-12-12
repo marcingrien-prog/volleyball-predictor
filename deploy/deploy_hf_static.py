@@ -23,6 +23,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.ai_insights_store import build_compact_bundle_insight
 from app.service import VolleyballAppService
 from src.stage2.live_update import load_stage3_production_artifacts
 
@@ -45,14 +46,21 @@ def build_static_bundle(dst: Path) -> None:
     boot = svc.get_bootstrap()
     _, art = load_stage3_production_artifacts(svc.config.stage3_dir)
 
-    # Full match detail snapshots + internal hca_logit & avg_pts_per_set_ewma for exact client-side 1C Shock
+    # Full match detail snapshots + high-precision fields for exact client-side 1C parity
     up_df = svc._sorted_upcoming_df().set_index("match_id")
     matches_detailed = []
+    ai_insights_bundle = {}
     for m in boot["matches"]:
-        det = svc.get_match_detail(m["match_id"])
-        row = up_df.loc[m["match_id"]]
+        mid = m["match_id"]
+        det = svc.get_match_detail(mid)
+        ai_det = det.pop("ai_analysis", None)
+        if ai_det:
+            ai_insights_bundle[mid] = ai_det
+        row = up_df.loc[mid]
         det["core_hca_logit"] = round(float(row["core_hca_logit"]), 6)
         det["avg_pts_per_set_ewma"] = round(float(row["avg_pts_per_set_ewma"]), 4)
+        det["p_home_exact"] = round(float(row["p_home"]), 8)
+        det["rd_rss_exact"] = round(float(row["uncertainty_rd_sum"]), 4)
         matches_detailed.append(det)
 
     # Full pre-season player catalog (PMS <= 2025-26) for instant client-side Shock autocomplete
@@ -62,6 +70,7 @@ def build_static_bundle(dst: Path) -> None:
     bundle = {
         "bootstrap": boot,
         "matches_detailed": matches_detailed,
+        "ai_insights": ai_insights_bundle,
         "players": players_all,
         "artifacts": {
             "set_model_pl_m": art["final_set_models"]["PL_M"],

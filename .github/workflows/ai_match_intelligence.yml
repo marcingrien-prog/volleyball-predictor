@@ -1,0 +1,62 @@
+name: Daily AI Match Intelligence (0 PLN)
+
+on:
+  schedule:
+    # 10:30 UTC (11:30 CET), 12:30 UTC (13:30 CET), 15:00 UTC (16:00 CET) — pre-match Polish news & AI analysis
+    - cron: "30 10,12 * * *"
+    - cron: "0 15 * * 5,6,0,1"
+  workflow_dispatch:
+    inputs:
+      match_id:
+        description: "Opcjonalne ID pojedynczego meczu (np. PL_M_2026-27_1104898)"
+        required: false
+        default: ""
+      force_refresh:
+        description: "Wymus ponowna analize mimo aktywnego cache TTL"
+        required: false
+        default: "false"
+      force_publish:
+        description: "Wymus publikacje Static Space"
+        required: false
+        default: "false"
+
+jobs:
+  ai-analyze-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements-prod.txt"
+
+      - name: Install lightweight runtime dependencies
+        run: pip install --no-cache-dir -r requirements-prod.txt
+
+      - name: Run 100% FREE AI Match Analyzer (Gemini Free Tier + PL RSS) & Publish
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          HF_SPACE_REPO: ${{ vars.HF_SPACE_REPO || 'Stopiszon/plusliga-predictor' }}
+          HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
+        run: |
+          EXTRA_FLAGS=""
+          if [ -n "${{ github.event.inputs.match_id }}" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --match-id ${{ github.event.inputs.match_id }}"
+          fi
+          if [ "${{ github.event.inputs.force_refresh }}" = "true" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --force-refresh"
+          fi
+          if [ "${{ github.event.inputs.force_publish }}" = "true" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --force-publish"
+          fi
+          python deploy/sync_ai_insights.py \
+            --horizon-days 4 \
+            --mode auto \
+            --space-repo "$HF_SPACE_REPO" \
+            --dataset-repo "$HF_DATASET_REPO" \
+            $EXTRA_FLAGS

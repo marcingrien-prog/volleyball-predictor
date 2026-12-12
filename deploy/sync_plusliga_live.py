@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.ai_insights_store import DEFAULT_AI_CALIBRATION_STATE_PATH, DEFAULT_AI_INSIGHTS_PATH
 from app.persistence import LivePersistenceSync
 from app.runtime_paths import ensure_portable_project_root
 
@@ -306,7 +307,9 @@ def main() -> None:
     )
 
     if persistence.is_hf_active and not args.dry_run:
-        sync_info = persistence.pull_on_startup([live_path])
+        sync_info = persistence.pull_on_startup(
+            [live_path, DEFAULT_AI_INSIGHTS_PATH, DEFAULT_AI_CALIBRATION_STATE_PATH]
+        )
         print(f"[SYNC-PULL] HF Dataset pull: {sync_info}")
 
     print("[FETCH] Pobieranie terminarza i wynikow PlusLigi 2026-27 (tour 53)...")

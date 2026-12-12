@@ -3,7 +3,7 @@
    Zero build step, zero external CDNs, 100% wired to FastAPI Stage 3 engine.
    ========================================================================== */
 
-import { StaticVolleyballEngine } from "./static_engine.js?v=4.3";
+import { StaticVolleyballEngine } from "./static_engine.js?v=5.0";
 
 let staticEngine = null;
 
@@ -12,11 +12,12 @@ const state = {
   activeTab: "matches", // matches | ranking | ev | ledger
   detailMatchId: null,
   detailData: null,
+  detailModelMode: "ai", // ai | raw
   detailHistoryTab: "home", // home | away | h2h
   detailOuLine: 180.5,
   detailShock: null, // response from /api/shock
   shockDraft: { home: [], away: [], allowStack: false, side: "home" },
-  matchFilter: "all", // all | next7 | hits | YYYY-MM-DD
+  matchFilter: "all", // all | next7 | hits | ai_shifted | YYYY-MM-DD
   matchSearch: "",
   rankingSubtab: "table", // table | accuracy | add-result
   accuracyScope: "pl_m_2026_27_live", // pl_m_2026_27_live | pl_m_oos | all_oos | holdout
@@ -33,6 +34,7 @@ const state = {
     homeAbsent: [],
     awayAbsent: [],
     allowStack: false,
+    useAi: true,
     result: null,
   },
   ledgerFilter: "all", // all | open | settled
@@ -138,7 +140,7 @@ function showToast(msg, isError = false) {
 
 async function ensureStaticEngine() {
   if (staticEngine) return staticEngine;
-  const res = await fetch("/static/bundle.json?v=4.3", { cache: "no-cache" });
+  const res = await fetch("/static/bundle.json?v=5.0", { cache: "no-cache" });
   if (!res.ok) throw new Error("Brak pliku danych /static/bundle.json");
   const bundle = await res.json();
   staticEngine = new StaticVolleyballEngine(bundle);
@@ -254,6 +256,9 @@ async function openMatchDetail(matchId) {
 
   try {
     state.detailData = await apiFetch(`/api/match/${encodeURIComponent(matchId)}`);
+    const hasAi = Boolean(state.detailData?.ai_analysis && state.detailData.ai_analysis.ai_1c?.p_home != null);
+    const isShadow = state.bootstrap?.health?.ai_calibration_mode === "shadow";
+    state.detailModelMode = hasAi && !isShadow ? "ai" : "raw";
     renderDetailView();
     window.scrollTo({ top: 0, behavior: "instant" });
   } catch (err) {
@@ -328,6 +333,8 @@ function getFilteredMatches() {
     list = list.filter((m) => new Date(m.date + "T00:00:00") <= cutoff);
   } else if (state.matchFilter === "hits") {
     list = list.filter((m) => m.is_hit);
+  } else if (state.matchFilter === "ai_shifted") {
+    list = list.filter((m) => m.ai_badge?.has_material_shift);
   } else if (/^\d{4}-\d{2}-\d{2}$/.test(state.matchFilter)) {
     list = list.filter((m) => m.date === state.matchFilter);
   }
@@ -367,11 +374,13 @@ function renderMatchesView() {
   const all = state.bootstrap.matches || [];
   const uniqueDates = [...new Set(all.map((m) => m.date))].slice(0, 6);
   const hitCount = all.filter((m) => m.is_hit).length;
+  const aiShiftCount = all.filter((m) => m.ai_badge?.has_material_shift).length;
 
   const pills = [
     { key: "all", label: `Wszystkie (${all.length})`, cls: "" },
     { key: "next7", label: "Najbliższe 7 dni", cls: "" },
     { key: "hits", label: `★ Hity (${hitCount})`, cls: "hit-pill" },
+    ...(aiShiftCount > 0 ? [{ key: "ai_shifted", label: `✦ Korekty AI (${aiShiftCount})`, cls: "ai-pill" }] : []),
     ...uniqueDates.map((d) => ({ key: d, label: formatShortDay(d), cls: "" })),
   ];
 
@@ -401,16 +410,34 @@ function renderMatchesView() {
 
   listEl.innerHTML = filtered
     .map((m) => {
-      const homeFav = m.p_home >= m.p_away;
+      const badge = m.ai_badge;
+      const isShadow = state.bootstrap?.health?.ai_calibration_mode === "shadow";
+      const useAiCard = Boolean(badge && badge.has_material_shift && !isShadow);
+      const dispPh = useAiCard && badge.ai_p_home != null ? badge.ai_p_home : m.p_home;
+      const dispPa = useAiCard && badge.ai_p_away != null ? badge.ai_p_away : m.p_away;
+      const dispOddsH = useAiCard && badge.ai_fair_odds_home != null ? badge.ai_fair_odds_home : m.fair_odds_home;
+      const dispOddsA = useAiCard && badge.ai_fair_odds_away != null ? badge.ai_fair_odds_away : m.fair_odds_away;
+      const dispTopScore = useAiCard && badge.ai_top_exact ? badge.ai_top_exact : m.top_exact_score;
+      const dispTopProb = useAiCard && badge.ai_top_exact_prob != null ? badge.ai_top_exact_prob : m.top_exact_prob;
+      const homeFav = dispPh >= dispPa;
       const dateHtml = m.is_hit
         ? `<span class="mc-date hit-label">★ HIT · ${esc(formatDatePL(m.date, m.time))}</span>`
         : `<span class="mc-date">${esc(formatDatePL(m.date, m.time))}</span>`;
+
+      let aiChipHtml = "";
+      if (badge && badge.has_material_shift) {
+        const major = Math.abs(badge.delta_p_home_pp || 0) >= 5.0;
+        const sgn = badge.delta_p_home_pp >= 0 ? "+" : "";
+        aiChipHtml = `<span class="mc-ai-badge ${major ? "major" : ""}">✦ AI ${sgn}${num(badge.delta_p_home_pp, 1)} pp</span>`;
+      } else if (badge) {
+        aiChipHtml = `<span class="mc-ai-ok">✦ AI OK</span>`;
+      }
 
       return `
         <article class="match-card ${m.is_hit ? "is-hit" : ""}" data-match-id="${esc(m.match_id)}">
           <div class="mc-top">
             ${dateHtml}
-            <span class="mc-exact-pill">Typ ${esc(m.top_exact_score)} · ${pct(m.top_exact_prob)}</span>
+            <span class="mc-exact-pill">${useAiCard ? "✦ " : ""}Typ ${esc(dispTopScore)} · ${pct(dispTopProb)}</span>
           </div>
           <div class="mc-teams">
             <div class="mc-team-row">
@@ -420,8 +447,8 @@ function renderMatchesView() {
                 <span class="glicko-mini">${Math.round(m.home_rating)}</span>
               </div>
               <div class="mc-team-right">
-                <span class="prob-home ${homeFav ? "" : "prob-muted"}">${pct(m.p_home)}</span>
-                <span class="odds-chip">${num(m.fair_odds_home)}</span>
+                <span class="prob-home ${homeFav ? "" : "prob-muted"}">${pct(dispPh)}</span>
+                <span class="odds-chip">${num(dispOddsH)}</span>
               </div>
             </div>
             <div class="mc-team-row">
@@ -431,18 +458,18 @@ function renderMatchesView() {
                 <span class="glicko-mini">${Math.round(m.away_rating)}</span>
               </div>
               <div class="mc-team-right">
-                <span class="prob-away ${!homeFav ? "" : "prob-muted"}">${pct(m.p_away)}</span>
-                <span class="odds-chip">${num(m.fair_odds_away)}</span>
+                <span class="prob-away ${!homeFav ? "" : "prob-muted"}">${pct(dispPa)}</span>
+                <span class="odds-chip">${num(dispOddsA)}</span>
               </div>
             </div>
           </div>
           <div class="split-bar">
-            <div class="split-seg-home" style="width:${(m.p_home * 100).toFixed(1)}%"></div>
-            <div class="split-seg-away" style="width:${(m.p_away * 100).toFixed(1)}%"></div>
+            <div class="split-seg-home" style="width:${(dispPh * 100).toFixed(1)}%"></div>
+            <div class="split-seg-away" style="width:${(dispPa * 100).toFixed(1)}%"></div>
           </div>
           <div class="mc-footer">
             <span class="num">Śr. pkt ${num(m.tp.mean, 1)} · RD ${num(m.rd_sum, 0)} · H2H ${m.h2h_summary.home_wins}–${m.h2h_summary.away_wins}</span>
-            <span class="mc-cta">Analiza ›</span>
+            <span style="display:inline-flex; align-items:center; gap:7px;">${aiChipHtml}<span class="mc-cta">Analiza ›</span></span>
           </div>
         </article>
       `;
@@ -475,15 +502,208 @@ function exactTileBg(prob, side, isLeader) {
   return `background:rgba(16, 185, 129, ${a}); border-color:${border};`;
 }
 
+function formatUtcShort(isoStr) {
+  if (!isoStr) return "—";
+  try {
+    const d = new Date(isoStr);
+    const dd = String(d.getDate()).padStart(2, "0");
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mi = String(d.getMinutes()).padStart(2, "0");
+    return `${dd}.${mm} · ${hh}:${mi}`;
+  } catch {
+    return String(isoStr).slice(0, 16);
+  }
+}
+
+function renderAiAnalysisCard(m) {
+  const ai = m.ai_analysis;
+  const isStatic = Boolean(state.bootstrap?.health?.static_mode);
+  const isShadow = state.bootstrap?.health?.ai_calibration_mode === "shadow";
+
+  if (!ai) {
+    return `
+      <section class="card ai-pending-card">
+        <div class="ai-pending-row">
+          <div class="ai-pending-text">
+            <span class="ai-pending-title">✦ Analiza AI · dostępna na ≤ 4 dni przed meczem</span>
+            <span class="muted-xs">Aktywna czysta matematyka 1C · Automatyczny skan doniesień 0 zł w GitHub Actions</span>
+          </div>
+          ${!isStatic ? `<button id="btn-run-ai-now" class="mini-chip">Analizuj teraz</button>` : ""}
+        </div>
+      </section>
+    `;
+  }
+
+  const rawSnap = ai.raw_1c && ai.raw_1c.p_home != null ? ai.raw_1c : m;
+  const aiSnap = ai.ai_1c && ai.ai_1c.p_home != null ? ai.ai_1c : rawSnap;
+  const pRaw = Number(rawSnap.p_home || m.p_home);
+  const pAi = Number(aiSnap.p_home || pRaw);
+  const deltaPp = (pAi - pRaw) * 100.0;
+  const absDelta = Math.abs(deltaPp);
+  const deltaSign = deltaPp >= 0 ? "+" : "";
+  const deltaCls = absDelta < 0.2 ? "flat" : deltaPp > 0 ? "pos" : "neg";
+
+  const factors = ai.factors_accepted || [];
+  const sources = ai.sources || [];
+  const rawTop = rawSnap.top_exact_score || m.top_exact_score;
+  const aiTop = aiSnap.top_exact_score || rawTop;
+  const scoreShifted = rawTop !== aiTop;
+
+  let statusPillCls = "consensus";
+  let statusPillLabel = "Zgodność z 1C";
+  if (isShadow) {
+    statusPillCls = "major";
+    statusPillLabel = "Tryb Shadow (opisowy)";
+  } else if (absDelta >= 5.0 || scoreShifted) {
+    statusPillCls = "major";
+    statusPillLabel = "Istotna korekta";
+  } else if (absDelta >= 1.0) {
+    statusPillCls = "";
+    statusPillLabel = "Lekka korekta AI";
+  }
+
+  // Freshness dot
+  let freshCls = "";
+  let freshSuffix = "";
+  if (ai.generated_at_utc) {
+    const ageH = (Date.now() - new Date(ai.generated_at_utc).getTime()) / 3600000;
+    if (ageH > 36) {
+      freshCls = "stale";
+      freshSuffix = " · starszy raport";
+    } else if (ageH > 12) {
+      freshCls = "aging";
+    }
+  }
+
+  const factorsHtml = factors.length
+    ? `<div class="ai-factors-wrap">
+        ${factors
+          .map((f) => {
+            const sideCls = f.side === "home" ? "home" : "away";
+            const sideLbl = f.side === "home" ? "GOSP" : "GOŚĆ";
+            const imp = Number(f.impact_logit_side || 0);
+            const impCls = imp < 0 ? "neg" : "pos";
+            return `
+              <span class="ai-factor-chip">
+                <span class="tag-side ${sideCls}">${sideLbl}</span>
+                <span>${esc(f.label_pl || f.category)}</span>
+                <span class="ai-logit-val ${impCls}">${imp >= 0 ? "+" : ""}${imp.toFixed(2)}</span>
+              </span>
+            `;
+          })
+          .join("")}
+      </div>`
+    : `<div class="ai-consensus-badge">✓ Brak istotnych potwierdzonych absencji ani czynników pozaligowych · pełna zgodność z matematyką 1C (0.00 logit)</div>`;
+
+  const sourcesListHtml = sources.length
+    ? sources
+        .map(
+          (s) => `
+        <a class="ai-source-link" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">
+          <div style="min-width:0; flex:1;">
+            <div class="ai-source-meta">${esc(s.domain || "źródło")} ${s.published_at_utc ? `· ${esc(formatUtcShort(s.published_at_utc))}` : ""}</div>
+            <div class="ai-source-title">${esc(s.title)}</div>
+          </div>
+          <span style="color:var(--ai-strong); font-weight:700; flex-shrink:0;">↗</span>
+        </a>`
+        )
+        .join("")
+    : `<div class="muted-xs">Brak dodatkowych artykułów z ostatnich 10 dni dla tych klubów.</div>`;
+
+  const modeLabel =
+    ai.grounding_mode === "hybrid_google_search"
+      ? "Gemini + Search"
+      : ai.grounding_mode === "free_rss_gemini"
+      ? "Gemini Free + PL RSS"
+      : "1C + PL RSS (0 zł)";
+
+  return `
+    <section class="card card-ai">
+      <div class="card-header">
+        <h2 class="card-title">✦ Analiza AI</h2>
+        <span class="ai-status-pill ${statusPillCls}">${esc(statusPillLabel)}</span>
+      </div>
+
+      ${
+        !isShadow
+          ? `<div class="segmented-control">
+              <button class="seg-btn ai-mode ${state.detailModelMode === "ai" ? "active" : ""}" data-detail-mode="ai">✦ AI + 1C</button>
+              <button class="seg-btn ${state.detailModelMode === "raw" ? "active" : ""}" data-detail-mode="raw">∑ Surowa 1C</button>
+            </div>`
+          : ""
+      }
+
+      <div class="ai-delta-box">
+        <div class="ai-delta-top">
+          <div class="ai-delta-nums">
+            <span>${esc(shortTeam(m.home_team))}</span>
+            <span>${(pRaw * 100).toFixed(1)}%</span>
+            <span>→</span>
+            <strong>${(pAi * 100).toFixed(1)}%</strong>
+          </div>
+          <span class="ai-delta-pill ${deltaCls}">Δ ${deltaSign}${deltaPp.toFixed(1)} pp</span>
+        </div>
+        <div class="ai-delta-bar">
+          <div class="split-seg-home" style="width:${(pAi * 100).toFixed(1)}%"></div>
+          <div class="split-seg-away" style="width:${((1 - pAi) * 100).toFixed(1)}%"></div>
+          <div class="ai-raw-marker" style="left:${(pRaw * 100).toFixed(1)}%" title="Surowa matematyka 1C"></div>
+        </div>
+        <div class="ai-delta-foot">
+          <span>${scoreShifted ? `<span class="ai-score-shift">Typ: ${esc(rawTop)} → ${esc(aiTop)}</span>` : `Typ wyniku: <strong>${esc(aiTop)}</strong>`}</span>
+          <span>Δ logit: <strong>${Number(ai.effective_delta_logit || 0) >= 0 ? "+" : ""}${Number(ai.effective_delta_logit || 0).toFixed(3)}</strong>${ai.delta_rd > 0 ? ` · +${num(ai.delta_rd, 0)} RD` : ""}</span>
+        </div>
+      </div>
+
+      <div class="ai-narrative">
+        <div>
+          <div class="ai-narr-label">Prognozowany przebieg</div>
+          <p class="ai-narr-text">${esc(ai.match_flow_pl || ai.headline_pl || "Brak opisu przebiegu.")}</p>
+        </div>
+        <div>
+          <div class="ai-narr-label">Dlaczego AI tak uważa</div>
+          <p class="ai-narr-text sub">${esc(ai.reasoning_pl || "")}</p>
+        </div>
+        ${ai.watch_before_whistle_pl ? `<div class="ai-watch-note">⏱ ${esc(ai.watch_before_whistle_pl)}</div>` : ""}
+      </div>
+
+      ${factorsHtml}
+
+      <details class="ai-sources-details">
+        <summary class="ai-sources-summary">
+          <span class="ai-fresh-wrap">
+            <span class="ai-fresh-dot ${freshCls}"></span>
+            <span>${esc(formatUtcShort(ai.generated_at_utc))}${esc(freshSuffix)} · ${esc(modeLabel)}</span>
+          </span>
+          <span class="ai-sources-toggle">Źródła (${sources.length}) ▾</span>
+        </summary>
+        <div class="ai-sources-list">
+          ${sourcesListHtml}
+          ${!isStatic ? `<button id="btn-run-ai-now" class="btn-secondary" style="margin-top:4px; padding:8px 12px; font-size:12px;">Odśwież analizę AI lokalnie</button>` : ""}
+        </div>
+      </details>
+    </section>
+  `;
+}
+
 function renderDetailView() {
   const m = state.detailData;
   if (!m) return;
   updateViewVisibility();
 
-  const cur = state.detailShock || m;
-  const tp = cur.tp;
   const hasShock = Boolean(state.detailShock?.has_shock);
+  const isShadow = state.bootstrap?.health?.ai_calibration_mode === "shadow";
+  const hasAiSnap = Boolean(!isShadow && state.detailModelMode === "ai" && m.ai_analysis?.ai_1c?.p_home != null);
+  const cur = hasShock ? state.detailShock : hasAiSnap ? m.ai_analysis.ai_1c : m;
+  const tp = cur.tp || m.tp;
   const shockCount = state.shockDraft.home.length + state.shockDraft.away.length;
+  const modelMetaLabel = hasShock
+    ? state.detailShock?.ai_applied
+      ? "✦ AI + Shock 1C"
+      : "Po Shock 1C"
+    : hasAiSnap
+    ? "✦ AI + 1C"
+    : "Surowa 1C";
 
   const fabCount = document.getElementById("shock-fab-count");
   fabCount.textContent = String(shockCount);
@@ -639,11 +859,14 @@ function renderDetailView() {
       </div>
     </section>
 
+    <!-- AI Match Analyzer Card -->
+    ${renderAiAnalysisCard(m)}
+
     <!-- Win Probability & Handicap ±1.5 -->
     <section class="card">
       <div class="card-header">
         <h2 class="card-title">Zwycięzca (1/2) i Handicap ±1.5</h2>
-        <span class="card-meta">${hasShock ? "Po Shock 1C" : esc(m.model_mode)}</span>
+        <span class="card-meta">${esc(modelMetaLabel)}</span>
       </div>
       <div class="win-row-top">
         <div class="win-side">
@@ -809,6 +1032,33 @@ function renderDetailView() {
     renderDetailView();
     showToast("Przywrócono bazowe prognozy BASE");
   });
+
+  container.querySelectorAll("[data-detail-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.detailModelMode = btn.dataset.detailMode;
+      renderDetailView();
+    });
+  });
+
+  document.getElementById("btn-run-ai-now")?.addEventListener("click", async (ev) => {
+    const b = ev.currentTarget;
+    b.disabled = true;
+    b.textContent = "Analizowanie...";
+    try {
+      state.detailData = await apiFetch(`/api/match/${encodeURIComponent(m.match_id)}/ai-refresh`, {
+        method: "POST",
+        body: JSON.stringify({ force: true, mode: "auto" }),
+      });
+      state.detailModelMode = "ai";
+      renderDetailView();
+      showToast("Analiza AI zaktualizowana");
+      loadBootstrap(true);
+    } catch (err) {
+      showToast(err.message, true);
+      b.disabled = false;
+      b.textContent = "Analizuj teraz";
+    }
+  });
 }
 
 // ── Shock Bottom Sheet ──────────────────────────────────────────────────────
@@ -940,6 +1190,7 @@ async function applyShockFromSheet() {
         away_absent: state.shockDraft.away,
         allow_top1_opposite_stack: state.shockDraft.allowStack,
         ou_line: state.detailOuLine,
+        ai_mode: state.detailModelMode === "ai" ? "full" : "off",
       }),
     });
     closeModal("modal-shock");
@@ -1285,6 +1536,15 @@ function renderAccuracyPanel() {
                       ? `<span class="hit-pill top2">Top-2</span>`
                       : ""
                   }
+                  ${
+                    m.ai_ab_tag === "gain"
+                      ? `<span class="hit-pill ai-gain">✦ AI ↑</span>`
+                      : m.ai_ab_tag === "drop"
+                      ? `<span class="hit-pill ai-drop">✦ AI ↓</span>`
+                      : m.ai_ab_tag === "eq"
+                      ? `<span class="hit-pill ai-eq">✦ AI =</span>`
+                      : ""
+                  }
                 </span>
               </div>
             </div>`
@@ -1293,6 +1553,84 @@ function renderAccuracyPanel() {
         </div>
       </div>`
       : "";
+
+  const ab = state.bootstrap.model_accuracy?.ai_ab_comparison;
+  const abCardHtml = (() => {
+    if (state.accuracyScope !== "pl_m_2026_27_live" || !ab) return "";
+    const cal = ab.calibration_state || {};
+    const modeTag =
+      cal.mode === "shadow"
+        ? "Kill-Switch: Shadow"
+        : cal.mode === "yellow_alert"
+        ? `Auto-Shrink λ=${cal.active_lambda}`
+        : "Aktywny AI + 1C";
+    if (!ab.n) {
+      return `
+        <div class="card card-ai">
+          <div class="card-header">
+            <h2 class="card-title">✦ Porównanie A/B: Surowa 1C vs AI + 1C</h2>
+            <span class="ai-status-pill">${esc(modeTag)}</span>
+          </div>
+          <div class="summary-strip">
+            Trwa zbieranie sparowanej próby pre-match (0 rozliczonych meczów z zamrożoną analizą AI przed gwizdkiem).
+            Pierwsze obiektywne porównanie Log-Loss i trafności pojawi się automatycznie po zakończeniu najbliższych spotkań.
+          </div>
+        </div>
+      `;
+    }
+    const c = ab.paired_all || {};
+    const nz = ab.paired_nonzero || {};
+    const fmtDelta = (d, lowerBetter = false, suffix = "") => {
+      if (d == null) return `<span class="ab-delta flat">—</span>`;
+      const better = lowerBetter ? d < -1e-4 : d > 0.05;
+      const worse = lowerBetter ? d > 1e-4 : d < -0.05;
+      const cls = better ? "better" : worse ? "worse" : "flat";
+      const sgn = d >= 0 ? "+" : "";
+      return `<span class="ab-delta ${cls}">${sgn}${lowerBetter ? d.toFixed(4) : d.toFixed(1)}${suffix}</span>`;
+    };
+    return `
+      <div class="card card-ai">
+        <div class="card-header">
+          <h2 class="card-title">✦ A/B: Surowa 1C vs AI + 1C</h2>
+          <span class="ai-status-pill">${esc(modeTag)} · n=${ab.n}</span>
+        </div>
+        <div class="ab-table">
+          <div class="ab-row head">
+            <span>Metryka (pre-match)</span><span class="ab-num">1C</span><span class="ab-num">AI+1C</span><span class="ab-delta">Δ</span>
+          </div>
+          <div class="ab-row">
+            <span>Zwycięzca (1/2)</span>
+            <span class="ab-num">${num(c.raw_winner_acc_pct, 1)}%</span>
+            <span class="ab-num ai">${num(c.ai_winner_acc_pct, 1)}%</span>
+            ${fmtDelta(c.ai_winner_acc_pct - c.raw_winner_acc_pct, false, " pp")}
+          </div>
+          <div class="ab-row">
+            <span>Wynik Top-1</span>
+            <span class="ab-num">${num(c.raw_top1_pct, 1)}%</span>
+            <span class="ab-num ai">${num(c.ai_top1_pct, 1)}%</span>
+            ${fmtDelta(c.ai_top1_pct - c.raw_top1_pct, false, " pp")}
+          </div>
+          <div class="ab-row">
+            <span>Log-Loss (↓ lepiej)</span>
+            <span class="ab-num">${num(c.raw_log_loss, 4)}</span>
+            <span class="ab-num ai">${num(c.ai_log_loss, 4)}</span>
+            ${fmtDelta(c.delta_log_loss, true)}
+          </div>
+          <div class="ab-row">
+            <span>Exact RPS (↓ lepiej)</span>
+            <span class="ab-num">${num(c.raw_rps, 4)}</span>
+            <span class="ab-num ai">${num(c.ai_rps, 4)}</span>
+            ${fmtDelta(c.delta_rps, true)}
+          </div>
+        </div>
+        <div class="acc-context-note" style="margin-top:8px;">
+          <span>Mecze z korektą AI (Δ ≠ 0): <strong>n=${nz.n || 0}</strong></span>
+          <span>Poprawa LL: <strong>${nz.ll_improved_count || 0}/${nz.n || 0}</strong></span>
+        </div>
+        ${cal.kill_switch_reason ? `<div class="alert-box warn" style="margin-top:8px;">${esc(cal.kill_switch_reason)}</div>` : ""}
+      </div>
+    `;
+  })();
 
   el.innerHTML = `
     <div class="detail-stack">
@@ -1327,6 +1665,8 @@ function renderAccuracyPanel() {
           <div class="kpi-sub">Exact RPS: <strong>${cur.exact_rps ?? "—"}</strong></div>
         </div>
       </div>
+
+      ${abCardHtml}
 
       <div class="card">
         <div class="card-header">
@@ -1434,7 +1774,34 @@ function renderEvView() {
   }
 
   const hasShock = state.ev.homeAbsent.length > 0 || state.ev.awayAbsent.length > 0;
+  const isShadow = state.bootstrap?.health?.ai_calibration_mode === "shadow";
+  const aiBadge = selected.ai_badge;
+  const canUseAi = Boolean(aiBadge && !isShadow);
   const el = document.getElementById("ev-content");
+
+  const aiEvControlHtml = canUseAi
+    ? `
+      <div class="form-group">
+        <label class="field-label">Źródło prawdopodobieństw 1C</label>
+        <div class="segmented-control">
+          <button class="seg-btn ai-mode ${state.ev.useAi ? "active" : ""}" data-ev-ai="1">
+            ✦ AI + 1C (${aiBadge.delta_p_home_pp >= 0 ? "+" : ""}${num(aiBadge.delta_p_home_pp, 1)} pp)
+          </button>
+          <button class="seg-btn ${!state.ev.useAi ? "active" : ""}" data-ev-ai="0">∑ Surowa 1C</button>
+        </div>
+      </div>
+      ${
+        state.ev.useAi && aiBadge.headline_pl
+          ? `<div class="ai-ev-strip">✦ ${esc(aiBadge.headline_pl)}</div>`
+          : ""
+      }
+      ${
+        state.ev.useAi && hasShock
+          ? `<div class="alert-box warn">Aktywne jednocześnie AI + 1C oraz ręczny Shock — silnik automatycznie deduplikuje nakładające się absencje.</div>`
+          : ""
+      }
+    `
+    : `<div class="muted-xs">Źródło: Surowa matematyka 1C (${isShadow ? "tryb Shadow" : "brak raportu AI dla tego meczu"})</div>`;
 
   el.innerHTML = `
     <!-- Tax Switcher (12% Polish Turnover Tax Default) -->
@@ -1463,6 +1830,8 @@ function renderEvView() {
               .join("")}
           </select>
         </div>
+
+        ${aiEvControlHtml}
 
         ${
           hasShock
@@ -1551,7 +1920,17 @@ function renderEvView() {
     state.ev.awayAbsent = [];
     state.ev.oddsInputs = [];
     state.ev.result = null;
+    const nextM = (state.bootstrap.matches || []).find((x) => x.match_id === state.ev.matchId);
+    state.ev.useAi = Boolean(nextM?.ai_badge);
     renderEvView();
+  });
+
+  el.querySelectorAll("[data-ev-ai]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.ev.useAi = b.dataset.evAi === "1";
+      state.ev.result = null;
+      renderEvView();
+    });
   });
 
   document.getElementById("btn-ev-clear-shock")?.addEventListener("click", () => {
@@ -1628,6 +2007,7 @@ async function runEvCalculation() {
         home_absent: state.ev.homeAbsent,
         away_absent: state.ev.awayAbsent,
         allow_top1_opposite_stack: state.ev.allowStack,
+        ai_mode: state.ev.useAi ? "full" : "off",
       }),
     });
     document.getElementById("ev-results-wrap").innerHTML = renderEvResultsHtml();
@@ -1651,8 +2031,9 @@ function renderEvResultsHtml() {
     <div class="card">
       <div class="card-header">
         <h2 class="card-title">Wynik Wyceny (${esc(r.devig_method.toUpperCase())} · Vig ${r.vig_pct}%)</h2>
-        <span class="card-meta">Podatek ${Math.round(r.tax_rate * 100)}% · Eksp. ${r.existing_match_exposure_pct}% / ${r.per_match_cap_pct}%</span>
+        <span class="ai-src-pill ${r.ai_applied ? "is-ai" : ""}">${r.ai_applied ? "✦ AI + 1C" : "Surowa 1C"}</span>
       </div>
+      <div class="muted-xs" style="margin-bottom:8px;">Podatek ${Math.round(r.tax_rate * 100)}% · RD ${num(r.rd_sum, 0)} · Ekspozycja ${r.existing_match_exposure_pct}% / ${r.per_match_cap_pct}%</div>
 
       ${[...allFlags]
         .map(
@@ -1774,6 +2155,7 @@ async function confirmLogBet() {
         home_absent: b.home_absent,
         away_absent: b.away_absent,
         allow_top1_opposite_stack: b.allow_top1_opposite_stack,
+        ai_mode: state.ev.useAi ? "full" : "off",
       }),
     });
     closeModal("modal-log-bet");
@@ -2039,6 +2421,7 @@ function initEvents() {
       state.ev.homeAbsent = [...state.shockDraft.home];
       state.ev.awayAbsent = [...state.shockDraft.away];
       state.ev.allowStack = state.shockDraft.allowStack;
+      state.ev.useAi = state.detailModelMode === "ai" && Boolean(state.detailData.ai_analysis);
       state.ev.oddsInputs = [];
       state.ev.result = null;
     }

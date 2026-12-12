@@ -22,9 +22,23 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from app.ai_analyzer import MatchAiAnalyzer
+from app.ai_insights_store import (
+    DEFAULT_AI_CALIBRATION_STATE_PATH,
+    DEFAULT_AI_INSIGHTS_PATH,
+    append_ai_insight,
+    build_ai_badge,
+    build_compact_bundle_insight,
+    evaluate_paired_ai_ab,
+    read_ai_insights_latest,
+    read_calibration_state,
+    write_calibration_state,
+)
+from app.coherent_overlay import compute_coherent_overlay
 from app.persistence import LivePersistenceSync
 from app.runtime_paths import ensure_portable_project_root
 from app.schemas import (
+    AiRefreshRequest,
     ClosingOddsRequest,
     LiveResultRequest,
     LogBetRequest,
@@ -153,6 +167,8 @@ class AppConfig:
     live_output_dir: Path = field(default_factory=lambda: LIVE_OUTPUT_DIR)
     live_results_path: Path = field(default_factory=lambda: DEFAULT_LIVE_RESULTS_PATH)
     ledger_path: Path = field(default_factory=lambda: DEFAULT_LEDGER_PATH)
+    ai_insights_path: Path = field(default_factory=lambda: DEFAULT_AI_INSIGHTS_PATH)
+    ai_calibration_state_path: Path = field(default_factory=lambda: DEFAULT_AI_CALIBRATION_STATE_PATH)
     app_pin: Optional[str] = None
     persistence: LivePersistenceSync = field(default_factory=LivePersistenceSync.from_env)
 
@@ -163,11 +179,17 @@ class AppConfig:
         live_output_dir = Path(os.environ.get("APP_LIVE_OUTPUT_DIR", str(LIVE_OUTPUT_DIR)))
         live_results_path = Path(os.environ.get("APP_LIVE_RESULTS_PATH", str(DEFAULT_LIVE_RESULTS_PATH)))
         ledger_path = Path(os.environ.get("APP_LEDGER_PATH", str(DEFAULT_LEDGER_PATH)))
+        ai_insights_path = Path(os.environ.get("APP_AI_INSIGHTS_PATH", str(DEFAULT_AI_INSIGHTS_PATH)))
+        ai_cal_path = Path(
+            os.environ.get("APP_AI_CALIBRATION_STATE_PATH", str(DEFAULT_AI_CALIBRATION_STATE_PATH))
+        )
         return cls(
             stage3_dir=stage3_dir,
             live_output_dir=live_output_dir,
             live_results_path=live_results_path,
             ledger_path=ledger_path,
+            ai_insights_path=ai_insights_path,
+            ai_calibration_state_path=ai_cal_path,
             app_pin=pin,
             persistence=LivePersistenceSync.from_env(),
         )
@@ -193,13 +215,23 @@ class VolleyballAppService:
         self._model_accuracy: Dict[str, Any] = {}
         self._player_catalog: Optional[List[Dict[str, Any]]] = None
         self._startup_sync_info: Dict[str, Any] = {}
+        self._ai_insights: Dict[str, Dict[str, Any]] = {}
+        self._ai_calibration_state: Dict[str, Any] = read_calibration_state(self.config.ai_calibration_state_path)
+        self._ai_analyzer: Optional[MatchAiAnalyzer] = None
 
     def initialize(self) -> None:
         """Startup initialization: pull remote live files if configured, ensure fresh forecasts, warm cache."""
         with self._write_lock:
             self._startup_sync_info = self.config.persistence.pull_on_startup(
-                [self.config.live_results_path, self.config.ledger_path]
+                [
+                    self.config.live_results_path,
+                    self.config.ledger_path,
+                    self.config.ai_insights_path,
+                    self.config.ai_calibration_state_path,
+                ]
             )
+            self._ai_insights = read_ai_insights_latest(self.config.ai_insights_path)
+            self._ai_calibration_state = read_calibration_state(self.config.ai_calibration_state_path)
             cfg, art = load_stage3_production_artifacts(self.config.stage3_dir)
             self._core_cfg = cfg
             self._cal_params = art["pre_season_2026_27_pl_m_cal"]["glicko_cal"]
@@ -329,10 +361,20 @@ class VolleyballAppService:
                 }
             )
 
-        live_acc = self._compute_live_2026_27_accuracy(played)
+        self._ai_insights = read_ai_insights_latest(self.config.ai_insights_path)
+        cur_cal_state = read_calibration_state(self.config.ai_calibration_state_path)
+        ai_ab_report, updated_cal_state, ai_match_tags = evaluate_paired_ai_ab(
+            played, self._ai_insights, cur_cal_state
+        )
+        if updated_cal_state != cur_cal_state and self.config.ai_insights_path.exists():
+            write_calibration_state(updated_cal_state, self.config.ai_calibration_state_path)
+        self._ai_calibration_state = updated_cal_state
+
+        live_acc = self._compute_live_2026_27_accuracy(played, ai_match_tags=ai_match_tags)
         benchmarks = self._load_static_accuracy_benchmarks()
         model_accuracy = {
             "pl_m_2026_27_live": live_acc,
+            "ai_ab_comparison": ai_ab_report,
             **benchmarks,
         }
 
@@ -351,7 +393,11 @@ class VolleyballAppService:
         except Exception:
             return {}
 
-    def _compute_live_2026_27_accuracy(self, played: pd.DataFrame) -> Dict[str, Any]:
+    def _compute_live_2026_27_accuracy(
+        self,
+        played: pd.DataFrame,
+        ai_match_tags: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
         """Compute strictly causal pre-match winner & exact-score accuracy for PL_M 2026-27 (including live results)."""
         if self._core_cfg is None or self._cal_params is None or self._set_model is None:
             return {"n": 0}
@@ -471,6 +517,7 @@ class VolleyballAppService:
             actual_idx = int(y_ex[idx])
             recent_checked.append(
                 {
+                    "match_id": str(r["match_id"]),
                     "date": str(r["date"]),
                     "home_team": str(r["home_team"]),
                     "away_team": str(r["away_team"]),
@@ -484,6 +531,7 @@ class VolleyballAppService:
                     "winner_hit": bool(pred_h[idx] == y_h[idx]),
                     "exact_top1_hit": bool(top1_idx == actual_idx),
                     "exact_top2_hit": bool(actual_idx in (top1_idx, top2_idx)),
+                    "ai_ab_tag": (ai_match_tags or {}).get(str(r["match_id"])),
                 }
             )
 
@@ -638,12 +686,16 @@ class VolleyballAppService:
                 "away_wins": h2h["away_wins"],
             },
         }
+        mid = str(row["match_id"])
+        ai_rec = self._ai_insights.get(mid)
+        payload["ai_badge"] = build_ai_badge(ai_rec)
         if include_details:
             payload["home_profile"] = hr
             payload["away_profile"] = ar
             payload["h2h"] = h2h
+            payload["ai_analysis"] = build_compact_bundle_insight(ai_rec) if ai_rec else None
             payload["open_match_exposure_pct"] = _r(
-                (open_exposure_pct if open_exposure_pct is not None else open_match_exposure_pct(str(row["match_id"]), self.config.ledger_path)) * 100.0,
+                (open_exposure_pct if open_exposure_pct is not None else open_match_exposure_pct(mid, self.config.ledger_path)) * 100.0,
                 2,
             )
         return payload
@@ -670,6 +722,11 @@ class VolleyballAppService:
     def get_health(self) -> Dict[str, Any]:
         self._ensure_ready()
         last_audit = self._read_last_audit_entry()
+        ai_ts = [
+            str(r.get("generated_at_utc", ""))
+            for r in self._ai_insights.values()
+            if r.get("generated_at_utc")
+        ]
         return {
             "status": "ok",
             "storage_backend": self.config.persistence.storage_backend,
@@ -677,9 +734,60 @@ class VolleyballAppService:
             "pin_required": bool(self.config.app_pin),
             "live_file_sha256": file_sha256(self.config.live_results_path),
             "upcoming_count": int(len(self._upcoming_df)) if self._upcoming_df is not None else 0,
+            "ai_insights_count": len(self._ai_insights),
+            "ai_last_generated_utc": max(ai_ts) if ai_ts else None,
+            "ai_calibration_mode": self._ai_calibration_state.get("mode", "active"),
+            "ai_active_lambda": self._ai_calibration_state.get("active_lambda", 1.0),
+            "ai_api_key_configured": bool(
+                (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+            ),
             "last_audit": last_audit,
             "startup_sync": self._startup_sync_info,
         }
+
+    def get_ai_status(self) -> Dict[str, Any]:
+        self._ensure_ready()
+        return {
+            "insights_count": len(self._ai_insights),
+            "calibration_state": _py(self._ai_calibration_state),
+            "api_key_configured": bool(
+                (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+            ),
+            "ab_comparison": _py(self._model_accuracy.get("ai_ab_comparison")),
+        }
+
+    def refresh_ai_insight(
+        self,
+        match_id: str,
+        req: Optional[AiRefreshRequest] = None,
+        analyzer: Optional[MatchAiAnalyzer] = None,
+    ) -> Dict[str, Any]:
+        self._ensure_ready()
+        row = self._get_row(match_id)
+        det = self.get_match_detail(match_id)
+        r = req or AiRefreshRequest()
+        eng = analyzer or self._ai_analyzer or MatchAiAnalyzer()
+        self._ai_analyzer = eng
+
+        cal_state = read_calibration_state(self.config.ai_calibration_state_path)
+        active_lam = 0.0 if cal_state.get("mode") == "shadow" else float(cal_state.get("active_lambda", 1.0))
+
+        rec = eng.analyze_match(
+            row=row,
+            match_detail=det,
+            set_model=self._set_model,
+            tp_model=self._tp_model,
+            mode=r.mode,
+            ai_lambda=active_lam,
+        )
+        with self._write_lock:
+            self.config.persistence.backup_file(self.config.ai_insights_path)
+            saved = append_ai_insight(rec, self.config.ai_insights_path)
+            self._ai_insights = read_ai_insights_latest(self.config.ai_insights_path)
+            self.config.persistence.push_file(
+                self.config.ai_insights_path, f"AI insight {saved['match_id']} ({saved['grounding_mode']})"
+            )
+        return self.get_match_detail(match_id)
 
     def get_bootstrap(self) -> Dict[str, Any]:
         self._ensure_ready()
@@ -797,29 +905,30 @@ class VolleyballAppService:
         home_absent: List[str],
         away_absent: List[str],
         allow_top1_opposite_stack: bool = False,
-    ) -> Tuple[Dict[str, Any], bool]:
-        h_abs = [x.strip() for x in home_absent if x.strip()]
-        a_abs = [x.strip() for x in away_absent if x.strip()]
-        has_shock = bool(h_abs or a_abs)
-        if not has_shock:
-            return row.to_dict(), False
+        ai_mode: str = "off",
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         assert self._set_model is not None
-        snap = apply_shock_to_row(
+        mid = str(row["match_id"])
+        # Respect Kill-Switch: in shadow mode, never apply AI delta to active overlay
+        eff_ai_mode = "off" if self._ai_calibration_state.get("mode") == "shadow" else ai_mode
+        ai_rec = self._ai_insights.get(mid) if eff_ai_mode != "off" else None
+        return compute_coherent_overlay(
             row,
             self._set_model,
-            home_absent=h_abs,
-            away_absent=a_abs,
-            gender="M",
-            tp_model=self._tp_model,
+            self._tp_model,
+            home_absent=home_absent,
+            away_absent=away_absent,
+            ai_insight=ai_rec,
+            ai_mode=eff_ai_mode,
             allow_top1_opposite_stack=allow_top1_opposite_stack,
         )
-        return snap, True
 
     def compute_shock(self, req: ShockRequest) -> Dict[str, Any]:
         row = self._get_row(req.match_id)
-        snap, has_shock = self._compute_snapshot(
-            row, req.home_absent, req.away_absent, req.allow_top1_opposite_stack
+        snap, meta = self._compute_snapshot(
+            row, req.home_absent, req.away_absent, req.allow_top1_opposite_stack, ai_mode=req.ai_mode
         )
+        has_shock = bool(meta["has_manual_shock"] or meta["has_ai_adjustment"])
         p_over, p_under = dynamic_ou_probs(
             float(snap["tp_w3"]),
             float(snap["tp_w4"]),
@@ -887,13 +996,18 @@ class VolleyballAppService:
             },
             "warnings": list(snap.get("warnings", [])),
             "resolved_tags": _py(snap.get("resolved_tags", [])),
+            "prob_source": meta["prob_source"],
+            "ai_applied": bool(meta["has_ai_adjustment"]),
+            "delta_ai_logit": meta["delta_ai_logit"],
+            "rd_sum_eff": _r(snap.get("uncertainty_rd_sum_eff", row["uncertainty_rd_sum"]), 1),
         }
 
     def compute_ou(self, req: OuRequest) -> Dict[str, Any]:
         row = self._get_row(req.match_id)
-        snap, has_shock = self._compute_snapshot(
-            row, req.home_absent, req.away_absent, req.allow_top1_opposite_stack
+        snap, meta = self._compute_snapshot(
+            row, req.home_absent, req.away_absent, req.allow_top1_opposite_stack, ai_mode=req.ai_mode
         )
+        has_shock = bool(meta["has_manual_shock"] or meta["has_ai_adjustment"])
         p_over, p_under = dynamic_ou_probs(
             float(snap["tp_w3"]),
             float(snap["tp_w4"]),
@@ -918,9 +1032,10 @@ class VolleyballAppService:
 
     def compute_price(self, req: PriceRequest) -> Dict[str, Any]:
         row = self._get_row(req.match_id)
-        snap, has_shock = self._compute_snapshot(
-            row, req.home_absent, req.away_absent, req.allow_top1_opposite_stack
+        snap, meta = self._compute_snapshot(
+            row, req.home_absent, req.away_absent, req.allow_top1_opposite_stack, ai_mode=req.ai_mode
         )
+        has_shock = bool(meta["has_manual_shock"] or meta["has_ai_adjustment"])
         mkt = req.market
         if mkt == "ml":
             if len(req.odds) != 2:
@@ -964,12 +1079,13 @@ class VolleyballAppService:
             raise ValueError(f"Nieobsługiwany rynek: {mkt}")
 
         prior_exp = open_match_exposure_pct(str(row["match_id"]), self.config.ledger_path)
+        rd_eff = float(snap.get("uncertainty_rd_sum_eff", row["uncertainty_rd_sum"]))
         priced = price_market(
             probs=probs,
             odds=req.odds,
             labels=labels,
             market=mkt,
-            rd_sum=float(row["uncertainty_rd_sum"]),
+            rd_sum=rd_eff,
             model_mode=str(row.get("model_mode", "Core_MatchOnly")),
             has_shock=has_shock,
             devig_method=req.devig,
@@ -978,11 +1094,19 @@ class VolleyballAppService:
             bankroll=req.bankroll,
             existing_match_exposure_pct=prior_exp,
         )
+        if meta["has_ai_adjustment"]:
+            for sel in priced.get("selections", []):
+                sel.setdefault("flags", []).append("AI_ADJUSTED")
         priced["match_id"] = str(row["match_id"])
         priced["home_team"] = str(row["home_team"])
         priced["away_team"] = str(row["away_team"])
         priced["has_shock"] = has_shock
-        priced["rd_sum"] = _r(row["uncertainty_rd_sum"], 1)
+        priced["prob_source"] = meta["prob_source"]
+        priced["ai_applied"] = bool(meta["has_ai_adjustment"])
+        priced["ai_mode"] = req.ai_mode
+        priced["ai_delta_logit"] = meta["delta_ai_logit"]
+        priced["rd_sum"] = _r(rd_eff, 1)
+        priced["rd_sum_base"] = _r(row["uncertainty_rd_sum"], 1)
         priced["existing_match_exposure_pct"] = round(prior_exp * 100.0, 2)
         priced["per_match_cap_pct"] = round(DEFAULT_PER_MATCH_CAP * 100.0, 2)
         priced["shock_warnings"] = list(snap.get("warnings", []))
@@ -1116,9 +1240,10 @@ class VolleyballAppService:
 
     def log_bet(self, req: LogBetRequest) -> Dict[str, Any]:
         row = self._get_row(req.match_id)
-        snap, has_shock = self._compute_snapshot(
-            row, req.home_absent, req.away_absent, req.allow_top1_opposite_stack
+        snap, meta = self._compute_snapshot(
+            row, req.home_absent, req.away_absent, req.allow_top1_opposite_stack, ai_mode=req.ai_mode
         )
+        has_shock = bool(meta["has_manual_shock"] or meta["has_ai_adjustment"])
         p_model = (
             float(req.p_model)
             if req.p_model is not None
@@ -1127,6 +1252,8 @@ class VolleyballAppService:
         shock_tags = req.shock_tags
         if not shock_tags and has_shock:
             parts = []
+            if meta["has_ai_adjustment"]:
+                parts.append(f"AI[{req.ai_mode}]:d={meta['delta_ai_logit']:+.3f}")
             if req.home_absent:
                 parts.append("H:" + ",".join(req.home_absent))
             if req.away_absent:

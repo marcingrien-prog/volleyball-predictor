@@ -1,10 +1,12 @@
-"""Pydantic v2 request schemas for the Stage 4 FastAPI backend."""
+"""Pydantic v2 request and AI insight schemas for the Stage 4/5 FastAPI backend."""
 
 from __future__ import annotations
 
-from typing import List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
+
+AiMode = Literal["off", "full", "context_only"]
 
 
 class ShockRequest(BaseModel):
@@ -13,6 +15,7 @@ class ShockRequest(BaseModel):
     away_absent: List[str] = Field(default_factory=list)
     allow_top1_opposite_stack: bool = False
     ou_line: float = Field(default=180.5, ge=100.5, le=260.5)
+    ai_mode: AiMode = "off"
 
 
 class OuRequest(BaseModel):
@@ -21,6 +24,7 @@ class OuRequest(BaseModel):
     home_absent: List[str] = Field(default_factory=list)
     away_absent: List[str] = Field(default_factory=list)
     allow_top1_opposite_stack: bool = False
+    ai_mode: AiMode = "off"
 
 
 class PriceRequest(BaseModel):
@@ -36,6 +40,7 @@ class PriceRequest(BaseModel):
     home_absent: List[str] = Field(default_factory=list)
     away_absent: List[str] = Field(default_factory=list)
     allow_top1_opposite_stack: bool = False
+    ai_mode: AiMode = "off"
 
     @field_validator("odds")
     @classmethod
@@ -81,6 +86,7 @@ class LogBetRequest(BaseModel):
     home_absent: List[str] = Field(default_factory=list)
     away_absent: List[str] = Field(default_factory=list)
     allow_top1_opposite_stack: bool = False
+    ai_mode: AiMode = "off"
 
 
 class ClosingOddsRequest(BaseModel):
@@ -95,3 +101,119 @@ class ClosingOddsRequest(BaseModel):
             if v <= 1.0:
                 raise ValueError(f"Wszystkie kursy zamknięcia muszą być > 1.0 (otrzymano {v}).")
         return vals
+
+
+class AiRefreshRequest(BaseModel):
+    force: bool = False
+    mode: Literal["auto", "rss_only", "hybrid"] = "auto"
+
+
+class AiExtractedFactor(BaseModel):
+    """Structured evidence factor extracted by LLM (LLM NEVER sets raw probabilities)."""
+
+    category: Literal[
+        "injury_absence",
+        "returning_player",
+        "rotation_tanking",
+        "european_cup_fatigue",
+        "venue_hca_change",
+        "midseason_transfer",
+        "coach_change",
+        "org_crisis",
+        "other_non_model",
+        # Explicitly recognized noise/double-counting categories (deterministically zeroed)
+        "recent_form",
+        "standings",
+        "h2h",
+        "home_advantage",
+        "morale_rumor",
+    ]
+    side: Literal["home", "away"]
+    player_name: Optional[str] = None
+    role_preset: Optional[
+        Literal[
+            "top1",
+            "top1_dominant",
+            "top1_balanced",
+            "top2",
+            "setter",
+            "opposite",
+            "oh",
+            "mb",
+            "starter",
+            "libero",
+        ]
+    ] = None
+    severity: Literal["low", "medium", "high"] = "medium"
+    confirmation_status: Literal["confirmed", "doubtful", "rumor"] = "rumor"
+    contradicting_sources: bool = False
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    published_at_utc: Optional[str] = None
+    season_mentioned: Optional[str] = None
+    missed_recent_matches: int = Field(default=0, ge=0, le=50)
+    source_ids: List[str] = Field(default_factory=list)
+    evidence_urls: List[str] = Field(default_factory=list)
+    evidence_quote: str = Field(default="", max_length=400)
+    label_pl: str = Field(default="", max_length=120)
+    direction_hint: Literal["negative_for_side", "positive_for_side", "neutral"] = "neutral"
+
+
+class AiSourceItem(BaseModel):
+    id: str
+    title: str = Field(..., max_length=180)
+    url: str = Field(..., max_length=500)
+    domain: str = Field(..., max_length=120)
+    published_at_utc: Optional[str] = None
+    source_tier: Literal["tier1", "tier2", "banned"] = "tier2"
+    retrieved_via: str = "rss"
+    snippet: str = Field(default="", max_length=500)
+
+
+class AiLlmExtractionPayload(BaseModel):
+    """Strict structured JSON contract returned by Gemini Stage 2."""
+
+    factors: List[AiExtractedFactor] = Field(default_factory=list)
+    headline_pl: str = Field(default="", max_length=180)
+    match_flow_pl: str = Field(default="", max_length=600)
+    reasoning_pl: str = Field(default="", max_length=650)
+    watch_before_whistle_pl: str = Field(default="", max_length=240)
+    overall_confidence: Literal["low", "medium", "high"] = "medium"
+
+
+class AiMatchInsightRecord(BaseModel):
+    """Validated, 1C-coherent AI match analysis record persisted to JSONL and exported to bundle.json."""
+
+    schema_version: int = 1
+    match_id: str
+    match_date: str
+    match_time: str = ""
+    home_team: str
+    away_team: str
+    generated_at_utc: str
+    kickoff_utc: str
+    pre_match_locked_at_utc: Optional[str] = None
+    eligible_for_ab: bool = False
+    status: Literal["ok", "no_news", "fallback", "error"] = "ok"
+    grounding_mode: str = "rss_only"
+    model_name: str = "deterministic_fallback"
+    confidence: Literal["low", "medium", "high"] = "medium"
+    ai_lambda_applied: float = 1.0
+    raw_delta_logit: float = 0.0
+    effective_delta_logit: float = 0.0
+    delta_hca_logit: float = 0.0
+    delta_rd: float = 0.0
+    home_absent_tags: List[str] = Field(default_factory=list)
+    away_absent_tags: List[str] = Field(default_factory=list)
+    context_delta_logit: float = 0.0
+    headline_pl: str = ""
+    match_flow_pl: str = ""
+    reasoning_pl: str = ""
+    watch_before_whistle_pl: str = ""
+    factors_accepted: List[Dict[str, Any]] = Field(default_factory=list)
+    factors_rejected: List[Dict[str, Any]] = Field(default_factory=list)
+    sources: List[Dict[str, Any]] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
+    raw_1c: Dict[str, Any] = Field(default_factory=dict)
+    ai_1c: Dict[str, Any] = Field(default_factory=dict)
+    shadow_ai_1c: Optional[Dict[str, Any]] = None
+

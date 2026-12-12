@@ -100,7 +100,7 @@ function predictBo5SetModel(pHome, hcaMatchLogit, rdRss, cfg) {
 
   const rdSq = Number.isFinite(rdRss) ? (rdRss / 100.0) ** 2 : RD_REF_SQ;
   const sig = Math.sqrt(Math.max(sigmaU * sigmaU + cRd * Math.max(0, rdSq - RD_REF_SQ), 0));
-  const hcaSet = 0.52 * (Number.isFinite(hcaMatchLogit) ? hcaMatchLogit : 0.0);
+  const hcaSet = 0.62 * (Number.isFinite(hcaMatchLogit) ? hcaMatchLogit : 0.0);
   const target = clip(pHome, 1e-6, 1.0 - 1e-6);
 
   function probsFromEta(eta) {
@@ -281,6 +281,7 @@ export class StaticVolleyballEngine {
       this.presetMap.set(p.key, p.shock_logit);
     }
     this.players = bundle.players || [];
+    this.aiInsights = bundle.ai_insights || {};
   }
 
   _readLocalLedger() {
@@ -354,8 +355,12 @@ export class StaticVolleyballEngine {
   getMatchDetail(matchId) {
     const m = this.matchesById.get(matchId);
     if (!m) throw new Error(`Nie znaleziono meczu ${matchId}`);
+    const copy = structuredClone(m);
+    if (!copy.ai_analysis && this.aiInsights[matchId]) {
+      copy.ai_analysis = structuredClone(this.aiInsights[matchId]);
+    }
     return {
-      ...structuredClone(m),
+      ...copy,
       open_match_exposure_pct: Number((this._openExposurePct(matchId) * 100.0).toFixed(2)),
     };
   }
@@ -419,15 +424,84 @@ export class StaticVolleyballEngine {
     return { penalty: Math.max(total, -0.85), warnings, resolved };
   }
 
+  _dedupeWarnings(aiTags, manTags, allowStack) {
+    const warnings = [];
+    const manClean = (manTags || []).map((x) => String(x).trim()).filter(Boolean);
+    const aiClean = (aiTags || []).map((x) => String(x).trim()).filter(Boolean);
+    if (!manClean.length || !aiClean.length) return warnings;
+    const toToks = (t) => {
+      const s = normQuery(t.toLowerCase().startsWith("player:") ? t.slice(7) : t);
+      return new Set(s.split(" ").filter((w) => w.length >= 2));
+    };
+    const manLower = new Set(manClean.map((x) => x.toLowerCase()));
+    const manTokSets = manClean.map(toToks);
+    const manHasTop1 = ["top1", "top1_dominant", "top1_balanced"].some((t) => manLower.has(t));
+    const manHasOpp = manLower.has("opposite");
+    const manHasNamed = [...manLower].some((t) => t.startsWith("player:") || t.includes(" "));
+    for (const tag of aiClean) {
+      const tl = tag.toLowerCase();
+      const aiToks = toToks(tag);
+      const tokenMatch = tl.startsWith("player:") && manTokSets.some((mt) => {
+        if (!mt.size) return false;
+        let overlap = 0;
+        for (const w of mt) if (aiToks.has(w)) overlap++;
+        return overlap >= 2 || overlap === mt.size || overlap === aiToks.size;
+      });
+      if (manLower.has(tl)) {
+        warnings.push(`Deduplikacja AI+Shock: pominięto duplikat '${tag}' (już wybrany ręcznie).`);
+      } else if (tokenMatch) {
+        warnings.push(`Deduplikacja AI+Shock: pominięto '${tag}' (dopasowano do ręcznego wpisu).`);
+      } else if (!allowStack) {
+        if (["top1", "top1_dominant", "top1_balanced"].includes(tl) && (manHasOpp || manHasNamed)) {
+          warnings.push(`Guard AI+Shock: pominięto preset '${tag}' (nakłada się z ręcznym Shockiem).`);
+        } else if (tl === "opposite" && manHasTop1) {
+          warnings.push("Guard AI+Shock: pominięto preset 'opposite' (wybrano już ręczne 'top1*').");
+        }
+      }
+    }
+    return warnings;
+  }
+
   computeShock(req) {
     const m = this.matchesById.get(req.match_id);
     if (!m) throw new Error(`Nie znaleziono meczu ${req.match_id}`);
     const hRes = this._resolveTeamPenalty(req.home_absent, req.allow_top1_opposite_stack);
     const aRes = this._resolveTeamPenalty(req.away_absent, req.allow_top1_opposite_stack);
-    const deltaLogit = hRes.penalty - aRes.penalty;
-    const adjP = sigmoid(clip(logit(m.p_home) + deltaLogit, -10.0, 10.0));
+    const hasManual = (req.home_absent?.length || 0) + (req.away_absent?.length || 0) > 0;
+    const manualDelta = hRes.penalty - aRes.penalty;
 
-    const setRes = predictBo5SetModel(adjP, m.core_hca_logit, m.rd_sum, this.bundle.artifacts.set_model_pl_m);
+    const calMode = this.bundle.bootstrap?.health?.ai_calibration_mode || "active";
+    const aiMode = calMode === "shadow" ? "off" : (req.ai_mode || "off");
+    const aiRec = aiMode !== "off" ? (m.ai_analysis || this.aiInsights[req.match_id] || null) : null;
+    const aiActive = Boolean(aiRec && ["ok", "no_news"].includes(aiRec.status));
+
+    const extraWarnings = [];
+    let usedAiDelta = aiActive ? Number(aiRec.effective_delta_logit || 0.0) : 0.0;
+    const aiHcaDelta = aiActive ? Number(aiRec.delta_hca_logit || 0.0) : 0.0;
+    const aiRdDelta = aiActive ? Math.max(0.0, Number(aiRec.delta_rd || 0.0)) : 0.0;
+
+    if (aiActive && hasManual) {
+      if (aiMode === "context_only") {
+        usedAiDelta = Number(aiRec.context_delta_logit || 0.0);
+      } else {
+        const dwH = this._dedupeWarnings(aiRec.home_absent_tags, req.home_absent, req.allow_top1_opposite_stack);
+        const dwA = this._dedupeWarnings(aiRec.away_absent_tags, req.away_absent, req.allow_top1_opposite_stack);
+        if (dwH.length || dwA.length) {
+          extraWarnings.push(...dwH, ...dwA);
+          usedAiDelta = Number(aiRec.context_delta_logit || 0.0);
+        }
+      }
+    }
+
+    const deltaLogit = clip(manualDelta + usedAiDelta, -0.85, 0.85);
+    const pBase = Number.isFinite(m.p_home_exact) ? m.p_home_exact : m.p_home;
+    const rdBase = Number.isFinite(m.rd_rss_exact) ? m.rd_rss_exact : m.rd_sum;
+    const rdEff = Math.max(60.0, rdBase + aiRdDelta);
+    const hcaBase = Number(m.core_hca_logit || 0.0);
+    const hcaEff = hcaBase >= 0.0 ? Math.max(0.0, hcaBase + aiHcaDelta) : hcaBase + aiHcaDelta;
+    const adjP = sigmoid(clip(logit(pBase) + deltaLogit, -10.0, 10.0));
+
+    const setRes = predictBo5SetModel(adjP, hcaEff, rdEff, this.bundle.artifacts.set_model_pl_m);
     const tp = predictTotalPoints(
       setRes.p_home,
       m.avg_pts_per_set_ewma,
@@ -446,12 +520,24 @@ export class StaticVolleyballEngine {
     const ouLine = Number(req.ou_line || 180.5);
     const pUnder = clip(mixtureCdf(ouLine, [tp.w3, tp.w4, tp.w5], [tp.mu3, tp.mu4, tp.mu5], [tp.sd3, tp.sd4, tp.sd5]), 1e-6, 1 - 1e-6);
     const pOver = 1.0 - pUnder;
+    const hasAiApplied = Boolean(aiActive && (Math.abs(usedAiDelta) >= 1e-6 || aiRdDelta > 0.0));
+    const probSource = hasManual && hasAiApplied
+      ? "ai_plus_manual_1c"
+      : hasManual
+      ? "manual_shock_1c"
+      : hasAiApplied
+      ? "ai_1c"
+      : "raw_1c";
 
     return {
       match_id: req.match_id,
-      has_shock: (req.home_absent?.length || 0) + (req.away_absent?.length || 0) > 0,
+      has_shock: hasManual || hasAiApplied,
+      has_manual_shock: hasManual,
+      ai_applied: hasAiApplied,
+      prob_source: probSource,
       delta_shock_logit: Number(deltaLogit.toFixed(4)),
-      delta_p_home_pp: Number(((setRes.p_home - m.p_home) * 100.0).toFixed(2)),
+      delta_ai_logit: Number(usedAiDelta.toFixed(4)),
+      delta_p_home_pp: Number(((setRes.p_home - pBase) * 100.0).toFixed(2)),
       p_home: Number(setRes.p_home.toFixed(4)),
       p_away: Number(setRes.p_away.toFixed(4)),
       fair_odds_home: Number((1.0 / setRes.p_home).toFixed(2)),
@@ -468,6 +554,7 @@ export class StaticVolleyballEngine {
       p_3sets: Number(setRes.p_3sets.toFixed(4)),
       p_4sets: Number(setRes.p_4sets.toFixed(4)),
       p_5sets: Number(setRes.p_5sets.toFixed(4)),
+      rd_sum_eff: Number(rdEff.toFixed(1)),
       tp,
       ou: {
         line: ouLine,
@@ -476,7 +563,7 @@ export class StaticVolleyballEngine {
         fair_odds_over: Number((1.0 / pOver).toFixed(2)),
         fair_odds_under: Number((1.0 / pUnder).toFixed(2)),
       },
-      warnings: [...hRes.warnings, ...aRes.warnings],
+      warnings: [...hRes.warnings, ...aRes.warnings, ...extraWarnings],
       resolved_tags: [...hRes.resolved, ...aRes.resolved],
     };
   }
@@ -484,8 +571,14 @@ export class StaticVolleyballEngine {
   computePrice(req) {
     const m = this.matchesById.get(req.match_id);
     if (!m) throw new Error(`Nie znaleziono meczu ${req.match_id}`);
-    const hasShock = (req.home_absent?.length || 0) + (req.away_absent?.length || 0) > 0;
-    const snap = hasShock ? this.computeShock({ ...req, ou_line: req.line || 180.5 }) : m;
+    const hasManual = (req.home_absent?.length || 0) + (req.away_absent?.length || 0) > 0;
+    const aiMode = req.ai_mode || "off";
+    const needOverlay = hasManual || aiMode !== "off";
+    const snap = needOverlay ? this.computeShock({ ...req, ou_line: req.line || 180.5 }) : m;
+    const hasShock = Boolean(needOverlay ? snap.has_shock : false);
+    const aiApplied = Boolean(needOverlay ? snap.ai_applied : false);
+    const probSource = needOverlay ? snap.prob_source : "raw_1c";
+    const rdEff = Number(needOverlay && snap.rd_sum_eff ? snap.rd_sum_eff : m.rd_sum);
 
     let probs, labels;
     const mkt = req.market;
@@ -518,7 +611,7 @@ export class StaticVolleyballEngine {
     const bankroll = Number(req.bankroll ?? 100.0);
     const priorExp = this._openExposurePct(m.match_id);
 
-    const mRd = rdKellyMultiplier(m.rd_sum);
+    const mRd = rdKellyMultiplier(rdEff);
     const mMode = m.model_mode === "Core_MatchOnly" ? 0.85 : 1.0;
     const mMkt = MARKET_KELLY_MULT[mkt];
     const mShock = hasShock ? 0.8 : 1.0;
@@ -537,6 +630,7 @@ export class StaticVolleyballEngine {
       const flags = [];
       if (ev > DEFAULT_EV_ANOMALY_THRESHOLD) flags.push("WARNING: EV>25% CHECK_LINEUPS");
       if (priorExp > 0) flags.push(`CORRELATED_MATCH_EXPOSURE(${(priorExp * 100).toFixed(2)}%)`);
+      if (aiApplied) flags.push("AI_ADJUSTED");
       let fStake = 0.0;
       let action = "PASS";
       if (ev >= minEv && fFull > 0) {
@@ -572,9 +666,15 @@ export class StaticVolleyballEngine {
       tax_rate: taxRate,
       kelly_frac: kellyFrac,
       has_shock: hasShock,
-      rd_sum: m.rd_sum,
+      prob_source: probSource,
+      ai_applied: aiApplied,
+      ai_mode: aiMode,
+      ai_delta_logit: needOverlay ? snap.delta_ai_logit || 0.0 : 0.0,
+      rd_sum: rdEff,
+      rd_sum_base: m.rd_sum,
       existing_match_exposure_pct: Number((priorExp * 100.0).toFixed(2)),
       per_match_cap_pct: 3.0,
+      shock_warnings: needOverlay ? snap.warnings || [] : [],
       line: req.line ?? null,
       selections,
     };
@@ -604,6 +704,8 @@ export class StaticVolleyballEngine {
       line: req.line ?? null,
       bookmaker: req.bookmaker || "PL_Book",
       model_mode: m.model_mode,
+      prob_source: req.ai_mode && req.ai_mode !== "off" ? "ai_1c" : "raw_1c",
+      shock_tags: req.shock_tags || (req.ai_mode && req.ai_mode !== "off" ? `AI[${req.ai_mode}]` : null),
       p_model: Number(pModel.toFixed(5)),
       fair_odds: Number((1.0 / Math.max(pModel, 1e-6)).toFixed(4)),
       odds_taken: Number(req.odds_taken),

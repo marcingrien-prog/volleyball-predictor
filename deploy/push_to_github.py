@@ -26,6 +26,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 EXPLICIT_FILES = [
     ".gitignore",
     ".github/workflows/daily_plusliga_sync.yml",
+    ".github/workflows/ai_match_intelligence.yml",
     "requirements-prod.txt",
     "DEPLOY_ANDROID_GUIDE.md",
     "data_clean/matches_clean.parquet",
