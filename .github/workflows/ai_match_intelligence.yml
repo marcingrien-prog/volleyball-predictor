@@ -35,7 +35,7 @@ jobs:
           cache-dependency-path: "requirements-prod.txt"
 
       - name: Install lightweight runtime dependencies
-        run: pip install --no-cache-dir -r requirements-prod.txt
+        run: pip install -r requirements-prod.txt
 
       - name: Run 100% FREE AI Match Analyzer (Gemini Free Tier + PL RSS) & Publish
         env:

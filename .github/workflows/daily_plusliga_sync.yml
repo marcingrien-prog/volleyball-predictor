@@ -26,7 +26,7 @@ jobs:
           cache-dependency-path: "requirements-prod.txt"
 
       - name: Install lightweight runtime dependencies
-        run: pip install --no-cache-dir -r requirements-prod.txt
+        run: pip install -r requirements-prod.txt
 
       - name: Sync PlusLiga results, re-run Glicko-2 (1C), and publish Static Space
         env:
