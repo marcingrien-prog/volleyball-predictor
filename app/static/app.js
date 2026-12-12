@@ -3,7 +3,7 @@
    Zero build step, zero external CDNs, 100% wired to FastAPI Stage 3 engine.
    ========================================================================== */
 
-import { StaticVolleyballEngine } from "./static_engine.js?v=5.0";
+import { StaticVolleyballEngine } from "./static_engine.js?v=5.1";
 
 let staticEngine = null;
 
@@ -140,7 +140,7 @@ function showToast(msg, isError = false) {
 
 async function ensureStaticEngine() {
   if (staticEngine) return staticEngine;
-  const res = await fetch("/static/bundle.json?v=5.0", { cache: "no-cache" });
+  const res = await fetch("/static/bundle.json?v=5.1", { cache: "no-cache" });
   if (!res.ok) throw new Error("Brak pliku danych /static/bundle.json");
   const bundle = await res.json();
   staticEngine = new StaticVolleyballEngine(bundle);
