@@ -1,13 +1,28 @@
-const CACHE_NAME = "plusliga-oled-v6.0";
+const CACHE_NAME = "plusliga-oled-v7.0";
 const APP_SHELL = [
   "/",
-  "/manifest.webmanifest?v=6.0",
-  "/static/styles.css?v=6.0",
-  "/static/app.js?v=6.0",
-  "/static/static_engine.js?v=6.0",
-  "/static/icon.svg?v=6.0",
-  "/static/icon-192.png?v=6.0",
-  "/static/icon-512.png?v=6.0"
+  "/manifest.webmanifest?v=7.0",
+  "/static/styles.css?v=7.0",
+  "/static/app.js?v=7.0",
+  "/static/ui_components.js?v=7.0",
+  "/static/static_engine.js?v=7.0",
+  "/static/icon.svg?v=7.0",
+  "/static/icon-192.png?v=7.0",
+  "/static/icon-512.png?v=7.0",
+  "/static/logos/pl_m_luk_lublin.png?v=7.0",
+  "/static/logos/pl_m_warta_zawiercie.png?v=7.0",
+  "/static/logos/pl_m_projekt_warszawa.png?v=7.0",
+  "/static/logos/pl_m_asseco_resovia_rzeszow.png?v=7.0",
+  "/static/logos/pl_m_zaksa_kedzierzyn_kozle.png?v=7.0",
+  "/static/logos/pl_m_skra_belchatow.png?v=7.0",
+  "/static/logos/pl_m_trefl_gdansk.png?v=7.0",
+  "/static/logos/pl_m_slepsk_suwalki.png?v=7.0",
+  "/static/logos/pl_m_azs_olsztyn.png?v=7.0",
+  "/static/logos/pl_m_barkom_kazany_lwow.png?v=7.0",
+  "/static/logos/pl_m_norwid_czestochowa.png?v=7.0",
+  "/static/logos/pl_m_chks_chelm.png?v=7.0",
+  "/static/logos/pl_m_cuprum_stilon_gorzow.png?v=7.0",
+  "/static/logos/pl_m_gks_katowice.png?v=7.0"
 ];
 
 self.addEventListener("install", (event) => {
@@ -31,7 +46,7 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  if (url.pathname.startsWith("/static/icon")) {
+  if (url.pathname.startsWith("/static/icon") || url.pathname.startsWith("/static/logos/")) {
     event.respondWith(
       caches.match(req).then((cached) => cached || fetch(req).then((res) => {
         if (res.ok) {
