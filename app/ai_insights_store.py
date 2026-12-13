@@ -322,6 +322,8 @@ def evaluate_paired_ai_ab(
         row_eval = {
             "match_id": mid,
             "date": str(r.date),
+            "p_raw": p_raw,
+            "y_home": y_h,
             "raw_win_hit": (p_raw >= 0.5) == bool(y_h),
             "ai_win_hit": (p_ai >= 0.5) == bool(y_h),
             "raw_top1_hit": ord_raw[0] == y_ex,
@@ -425,6 +427,50 @@ def evaluate_paired_ai_ab(
         "paired_nonzero": sum_nz,
         "paired_hard": sum_hard,
         "paired_soft": sum_soft,
+        "map_telemetry": estimate_map_ai_lambdas(paired_hard, paired_soft),
         "calibration_state": state,
     }
     return ab_report, state, per_match_tag
+
+
+def estimate_map_ai_lambdas(
+    paired_hard: List[Dict[str, Any]],
+    paired_soft: List[Dict[str, Any]],
+    *,
+    prior_n: float = 25.0,
+    prior_hard: float = 0.85,
+    prior_soft: float = 0.35,
+) -> Dict[str, Any]:
+    """
+    Continuous Empirical-Bayes MAP calibration for AI overlay weights (lambda_hard, lambda_soft).
+    Avoids noisy step-function jumps on small samples by shrinking toward domain priors (`prior_n=25`).
+    """
+    def _fit_one(rows: List[Dict[str, Any]], prior: float) -> float:
+        if not rows:
+            return round(float(prior), 3)
+        z_raw = np.array(
+            [math.log(max(1e-6, min(1 - 1e-6, r["p_raw"])) / (1.0 - max(1e-6, min(1 - 1e-6, r["p_raw"])))) for r in rows],
+            dtype=np.float64,
+        )
+        d_raw = np.array([float(r.get("delta_logit", 0.0)) for r in rows], dtype=np.float64)
+        y = np.array([float(r.get("y_home", 0.0)) for r in rows], dtype=np.float64)
+        # 1D grid search over [0.0, 1.2] in 0.025 increments (strictly convex, zero extra deps)
+        best_lam = float(prior)
+        best_loss = float("inf")
+        for lam in np.linspace(0.0, 1.2, 49):
+            z = z_raw + lam * d_raw
+            nll = float(np.sum(np.logaddexp(0.0, z) - y * z))
+            pen = 0.5 * float(prior_n) * ((lam - float(prior)) ** 2) * 0.25
+            loss = nll + pen
+            if loss < best_loss:
+                best_loss = loss
+                best_lam = float(lam)
+        return round(best_lam, 3)
+
+    return {
+        "n_hard": len(paired_hard),
+        "n_soft": len(paired_soft),
+        "prior_n": float(prior_n),
+        "map_lambda_hard": _fit_one(paired_hard, prior_hard),
+        "map_lambda_soft": _fit_one(paired_soft, prior_soft),
+    }

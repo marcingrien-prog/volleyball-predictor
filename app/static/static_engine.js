@@ -91,6 +91,26 @@ export const AKO_PROMO_PRESETS = {
   },
 };
 
+export function ouLineDensity(tp, line) {
+  if (!tp) return null;
+  const wSum = Math.max((tp.w3 || 0) + (tp.w4 || 0) + (tp.w5 || 0), 1e-12);
+  const ws = [(tp.w3 || 0) / wSum, (tp.w4 || 0) / wSum, (tp.w5 || 0) / wSum];
+  const mus = [Number(tp.mu3 || 136), Number(tp.mu4 || 184), Number(tp.mu5 || 212)];
+  const sds = [Math.max(Number(tp.sd3 || 8), 1), Math.max(Number(tp.sd4 || 8.8), 1), Math.max(Number(tp.sd5 || 10), 1)];
+  const invS2p = 1.0 / Math.sqrt(2.0 * Math.PI);
+  let pdf = 0.0;
+  for (let i = 0; i < 3; i++) {
+    const z = (Number(line) - mus[i]) / sds[i];
+    pdf += ws[i] * (invS2p / sds[i]) * Math.exp(-0.5 * z * z);
+  }
+  const zone = pdf < 0.0085 ? "valley" : pdf > 0.0185 ? "steep_slope" : "normal";
+  return {
+    density: Number(pdf.toFixed(5)),
+    zone,
+    kelly_mult: zone === "steep_slope" ? 0.85 : 1.0,
+  };
+}
+
 export function bayesianShrinkProbs(pModel, qMkt, rdSum = 102.0, vigPct = 5.0) {
   const rdEff = Number.isFinite(rdSum) ? rdSum : 102.0;
   const varModel = (Math.max(rdEff, 60.0) / 100.0) ** 2;
@@ -847,6 +867,8 @@ export class StaticVolleyballEngine {
 
       let fStake = 0.0;
       let action = "PASS";
+      const ouDens = mkt === "ou" ? ouLineDensity(snap.tp, Number(req.line || 180.5)) : null;
+      const favTrapCtx = Boolean(m.context_guards?.favorite_trap_risk);
       if (ev > DEFAULT_EV_HOLD_THRESHOLD) {
         fStake = 0.0;
         action = "HOLD_CHECK_LINEUPS";
@@ -855,8 +877,21 @@ export class StaticVolleyballEngine {
         fStake = 0.0;
         action = "PASS";
       } else if (ev >= minEv && fFull > 0) {
-        const fAdj = kellyFrac * mRd * mMode * mMkt * mShock * fFull;
-        fStake = Math.min(fAdj, maxSingle, remCap);
+        let mTrap = 1.0;
+        if (["ml", "hcp_m15", "hcp_m25"].includes(mkt) && p >= 0.76) {
+          const mktDivTrap = edgeMkt !== null && edgeMkt > 0.05;
+          if (favTrapCtx || rdEff > 110.0 || mktDivTrap) {
+            mTrap = 0.5;
+            flags.push("FAVORITE_TRAP_GUARD(sprawdź +2.5/+1.5 seta lub O 3.5s)");
+          }
+        }
+        let mSlope = 1.0;
+        if (mkt === "ou" && ouDens && ouDens.zone === "steep_slope") {
+          mSlope = ouDens.kelly_mult;
+          flags.push(`OU_STEEP_SLOPE(f=${ouDens.density})`);
+        }
+        const fAdj = kellyFrac * mRd * mMode * mMkt * mShock * mTrap * mSlope * fFull;
+        fStake = Math.min(fAdj, maxSingle * mTrap, remCap);
         action = fStake > 1e-5 ? "BET" : "CAP_REACHED";
       }
       const stakeUnits = Number((fStake * bankroll).toFixed(2));

@@ -39,9 +39,12 @@ from app.coherent_overlay import compute_coherent_overlay
 from app.external_data_store import (
     DEFAULT_EXTERNAL_CUPS_PATH,
     DEFAULT_PREMATCH_LINEUPS_PATH,
+    DEFAULT_TEAM_STATS_PATH,
     all_external_live_paths,
+    compute_deterministic_cup_fatigue,
     read_external_cups_latest,
     read_prematch_lineups_latest,
+    read_team_stats_latest,
 )
 from app.persistence import LivePersistenceSync
 from app.runtime_paths import ensure_portable_project_root
@@ -77,6 +80,7 @@ from src.stage2.betting_math import (
     bayesian_shrink_probs,
     devig_odds,
     dynamic_ou_probs,
+    ou_line_density,
     price_ako,
     price_market,
 )
@@ -233,6 +237,7 @@ class VolleyballAppService:
         self._ai_analyzer: Optional[MatchAiAnalyzer] = None
         self._prematch_lineups: Dict[str, Dict[str, Any]] = {}
         self._external_cups: Dict[str, Dict[str, Any]] = {}
+        self._team_box_stats: Dict[str, Dict[str, Any]] = {}
         self._settled_results_2026_27: Dict[str, Dict[str, Any]] = {}
 
     def initialize(self) -> None:
@@ -251,6 +256,7 @@ class VolleyballAppService:
             self._ai_calibration_state = read_calibration_state(self.config.ai_calibration_state_path)
             self._prematch_lineups = read_prematch_lineups_latest(DEFAULT_PREMATCH_LINEUPS_PATH)
             self._external_cups = read_external_cups_latest(DEFAULT_EXTERNAL_CUPS_PATH)
+            self._team_box_stats = read_team_stats_latest(DEFAULT_TEAM_STATS_PATH)
             cfg, art = load_stage3_production_artifacts(self.config.stage3_dir)
             self._core_cfg = cfg
             self._cal_params = art["pre_season_2026_27_pl_m_cal"]["glicko_cal"]
@@ -538,13 +544,42 @@ class VolleyballAppService:
                 }
             )
 
-        # Log-Loss, AUC, Exact RPS
+        # Log-Loss, Brier, AUC, Exact RPS
         ll = float(-np.mean(y_h * np.log(p_h) + (1.0 - y_h) * np.log(1.0 - p_h)))
+        brier = float(np.mean((p_h - y_h) ** 2))
         cdf_p = np.cumsum(p_ex, axis=1)[:, :-1]
         y_oh = np.zeros_like(p_ex)
         y_oh[np.arange(n), y_ex] = 1.0
         cdf_y = np.cumsum(y_oh, axis=1)[:, :-1]
         rps = float(np.mean(np.sum((cdf_p - cdf_y) ** 2, axis=1) / 5.0))
+
+        # Live 2026-27 O/U Total Points Audit on real set_scores
+        ou_audit: Dict[str, Any] = {"n": 0}
+        if self._tp_model is not None and "set_scores_valid" in p26.columns:
+            ou_mask = p26["set_scores_valid"].fillna(False).astype(bool).to_numpy(copy=True)
+            y_pts_all = pd.to_numeric(p26["total_points_true"], errors="coerce").to_numpy(dtype=np.float64)
+            ou_mask = ou_mask & np.isfinite(y_pts_all) & (y_pts_all >= 75.0)
+            n_ou = int(ou_mask.sum())
+            if n_ou > 0:
+                tp_out = self._tp_model.predict_params(
+                    p26.loc[ou_mask],
+                    p_h[ou_mask],
+                    p_sets[ou_mask, 0],
+                    p_sets[ou_mask, 1],
+                    p_sets[ou_mask, 2],
+                )
+                y_ou = y_pts_all[ou_mask]
+                mu_ou = tp_out["tp_mean"]
+                p_o180 = tp_out["p_over_180_5"]
+                y_o180 = (y_ou > 180.5).astype(np.int64)
+                ou_audit = {
+                    "n": n_ou,
+                    "mae_pts": round(float(np.mean(np.abs(y_ou - mu_ou))), 2),
+                    "bias_pts": round(float(np.mean(mu_ou - y_ou)), 2),
+                    "ou_180_5_acc_pct": round(100.0 * float(np.mean((p_o180 >= 0.5).astype(np.int64) == y_o180)), 1),
+                    "ou_180_5_brier": round(float(np.mean((p_o180 - y_o180) ** 2)), 4),
+                    "include_proxy_pl": bool(getattr(self._tp_model, "include_proxy", False)),
+                }
 
         # Exact ROC AUC without extra heavy imports
         auc_val: Optional[float] = None
@@ -602,8 +637,11 @@ class VolleyballAppService:
             "sets_hits": sets_hits,
             "sets_acc_pct": round(100.0 * sets_hits / n, 1),
             "log_loss": round(ll, 4),
+            "brier": round(brier, 4),
             "auc": auc_val,
             "exact_rps": round(rps, 4),
+            "tail_alpha_active": round(float(self._cal_params.get("tail_alpha", 0.0)), 4),
+            "ou_live_audit": ou_audit,
             "confidence_buckets": buckets,
             "per_score": per_score,
             "recent_checked": recent_checked,
@@ -643,6 +681,7 @@ class VolleyballAppService:
                 "away_record": extra.get("away_record", "0-0"),
                 "form": extra.get("form", []),
                 "last5": extra.get("last5", []),
+                "box_stats": self._team_box_stats.get(cid),
             }
         return out
 
@@ -758,6 +797,57 @@ class VolleyballAppService:
             }
         else:
             payload["lineup_info"] = None
+
+        # Deterministic Wave 3 Context Guards: CEV Sandwich / 96h Fatigue, Standings Motivation, Play-Off Return Leg
+        m_date_str = str(row["date"])[:10]
+        cev_h = compute_deterministic_cup_fatigue(club_id=hc, match_date=m_date_str, cups_by_key=self._external_cups)
+        cev_a = compute_deterministic_cup_fatigue(club_id=ac, match_date=m_date_str, cups_by_key=self._external_cups)
+        fav_side = "home" if eff_p_h >= 0.5 else "away"
+        fav_p = max(eff_p_h, 1.0 - eff_p_h)
+        fav_cev = cev_h if fav_side == "home" else cev_a
+        fav_trap_risk = bool(fav_p >= 0.76 and (fav_cev.get("has_fatigue") or rd_sum > 110.0))
+
+        # Standings motivation asymmetry in late regular season (rounds 20-26 of 26)
+        motivation_flags: List[str] = []
+        pts_sorted = sorted([int(v.get("league_points", 0)) for v in ratings_map.values()], reverse=True)
+        cut_top8 = pts_sorted[7] if len(pts_sorted) >= 8 else 0
+        cut_rel = pts_sorted[12] if len(pts_sorted) >= 13 else 0
+        h_rem = max(0, 26 - int(hr.get("played", 0)))
+        a_rem = max(0, 26 - int(ar.get("played", 0)))
+        if 1 <= min(h_rem, a_rem) <= 7 and "_PO_" not in mid:
+            h_pts = int(hr.get("league_points", 0))
+            a_pts = int(ar.get("league_points", 0))
+            h_fight = abs(h_pts - cut_top8) <= 4 or abs(h_pts - cut_rel) <= 4
+            a_fight = abs(a_pts - cut_top8) <= 4 or abs(a_pts - cut_rel) <= 4
+            h_locked = (h_pts - cut_top8 > 3 * h_rem) and (h_rank <= 2)
+            a_locked = (a_pts - cut_top8 > 3 * a_rem) and (a_rank <= 2)
+            if h_fight and a_locked:
+                motivation_flags.append("MOTIVATION_EDGE_HOME(walka vs pewny awans)")
+            elif a_fight and h_locked:
+                motivation_flags.append("MOTIVATION_EDGE_AWAY(walka vs pewny awans)")
+
+        # Play-Off return-leg 2-set clinch guard (same clubs played within 10 days in PO)
+        playoff_return_leg = False
+        if "_PO_" in mid:
+            for prev_m in h2h.get("recent", []):
+                try:
+                    d_prev = datetime.strptime(str(prev_m["date"])[:10], "%Y-%m-%d").date()
+                    d_cur = datetime.strptime(m_date_str, "%Y-%m-%d").date()
+                    if 1 <= (d_cur - d_prev).days <= 10:
+                        playoff_return_leg = True
+                        break
+                except Exception:
+                    continue
+
+        context_guards = {
+            "favorite_trap_risk": fav_trap_risk,
+            "cev_home": cev_h.get("summary_pl") if cev_h.get("has_fatigue") else None,
+            "cev_away": cev_a.get("summary_pl") if cev_a.get("has_fatigue") else None,
+            "sandwich_risk": bool(cev_h.get("sandwich_rotation_risk") or cev_a.get("sandwich_rotation_risk")),
+            "motivation_flags": motivation_flags,
+            "playoff_return_leg_guard": playoff_return_leg,
+        }
+        payload["context_guards"] = context_guards
 
         if include_details:
             payload["home_profile"] = hr
@@ -1244,6 +1334,27 @@ class VolleyballAppService:
 
         prior_exp = open_match_exposure_pct(str(row["match_id"]), self.config.ledger_path)
         tb_probs = (float(snap["p_3_2"]), float(snap["p_2_3"]))
+        ou_dens_info = (
+            ou_line_density(
+                float(snap["tp_w3"]),
+                float(snap["tp_w4"]),
+                float(snap["tp_w5"]),
+                float(snap["tp_mu3"]),
+                float(snap["tp_mu4"]),
+                float(snap["tp_mu5"]),
+                float(snap["tp_sd3"]),
+                float(snap["tp_sd4"]),
+                float(snap["tp_sd5"]),
+                float(req.line),
+            )
+            if (mkt == "ou" and req.line is not None)
+            else None
+        )
+        m_dt_s = str(row["date"])[:10]
+        fav_cid = str(row["home_club_id"]) if float(snap["p_home"]) >= 0.5 else str(row["away_club_id"])
+        fav_cev_fat = compute_deterministic_cup_fatigue(
+            club_id=fav_cid, match_date=m_dt_s, cups_by_key=self._external_cups
+        )
         priced = price_market(
             probs=probs,
             odds=req.odds,
@@ -1260,6 +1371,8 @@ class VolleyballAppService:
             shrink_mode="raw" if market_anchored else req.shrink_mode,
             super_przewaga=req.super_przewaga,
             exact_tiebreak_probs=tb_probs,
+            favorite_trap_risk=bool(fav_cev_fat.get("has_fatigue")),
+            ou_density_info=ou_dens_info,
         )
         if meta["has_ai_adjustment"]:
             for sel in priced.get("selections", []):

@@ -43,9 +43,11 @@ from app.external_data_store import (
     DEFAULT_LIVE_PMS_PATH,
     DEFAULT_PREMATCH_LINEUPS_PATH,
     DEFAULT_SET_SCORES_BACKFILL_PATH,
+    DEFAULT_TEAM_STATS_PATH,
     all_external_live_paths,
     append_live_pms_records,
     append_set_scores_backfill,
+    append_team_stats_records,
     read_set_scores_backfill,
 )
 from app.persistence import LivePersistenceSync
@@ -72,6 +74,7 @@ MATCH_PAGE_URL = "https://www.plusliga.pl/games/action/show/id/{gid}.html"
 PLAYER_PAGE_URL = "https://www.plusliga.pl/players/id/{pid}.html"
 TEAMS_TOUR_URL = "https://www.plusliga.pl/teams/tour/53.html"
 STATS_PLAYERS_URL = "https://www.plusliga.pl/statsPlayers.html"
+STATS_TEAMS_URL = "https://www.plusliga.pl/statsTeams/type/teamsTable.html"
 
 PL_MONTHS = {
     "sty": "01", "lut": "02", "mar": "03", "kwi": "04",
@@ -927,6 +930,84 @@ def sync_live_2026_27_rosters_and_pms(
     return 0
 
 
+def _pl_float(s: str) -> Optional[float]:
+    try:
+        return float(str(s).strip().replace(",", ".").replace("%", ""))
+    except Exception:
+        return None
+
+
+def parse_team_stats_html(html: str, club_map: Dict[str, str]) -> List[Dict[str, Any]]:
+    """Parse official `plusliga.pl/statsTeams/type/teamsTable.html` (HTTP 200, 14 clubs, 21 cols)."""
+    parser = _SimpleTableParser()
+    parser.feed(html)
+    if not parser.tables:
+        return []
+    tbl = parser.tables[0]
+    out: List[Dict[str, Any]] = []
+    for row in tbl[2:]:
+        if len(row) < 21:
+            continue
+        team_name = row[0].strip()
+        if not team_name:
+            continue
+        cid: Optional[str] = None
+        try:
+            cid = resolve_pl_m_club(team_name, club_map)
+        except ValueError:
+            nt = _norm_ascii(team_name)
+            for k_cid, cname in club_map.items():
+                nc = _norm_ascii(cname)
+                if nc in nt or nt in nc:
+                    cid = k_cid
+                    break
+        if not cid:
+            continue
+        matches = int(_pl_float(row[1]) or 0)
+        sets = int(_pl_float(row[2]) or 0)
+        serve_sum = int(_pl_float(row[4]) or 0)
+        serve_err = int(_pl_float(row[6]) or 0)
+        out.append(
+            {
+                "club_id": cid,
+                "team": club_map[cid],
+                "matches": matches,
+                "sets": sets,
+                "points": int(_pl_float(row[3]) or 0),
+                "aces_per_set": _pl_float(row[7]),
+                "serve_err_pct": round(100.0 * serve_err / max(serve_sum, 1), 1),
+                "rec_pos_pct": _pl_float(row[12]),
+                "rec_perf_pct": _pl_float(row[13]),
+                "att_perf_pct": _pl_float(row[18]),
+                "blk_per_set": _pl_float(row[20]),
+                "season": "2026-27",
+                "source": "plusliga.pl/statsTeams",
+            }
+        )
+    return out
+
+
+def sync_live_team_stats_2026_27(
+    live_path: Path = DEFAULT_LIVE_RESULTS_PATH,
+    stats_path: Path = DEFAULT_TEAM_STATS_PATH,
+) -> int:
+    """Fetch official 2026-27 team boxscore stats (serve/receive/attack/block) in 1 request (0 PLN)."""
+    _, _, overlay_info = load_pl_m_with_live_overlay(live_path)
+    club_map: Dict[str, str] = overlay_info["club_map"]
+    html = fetch_html(STATS_TEAMS_URL, timeout=18)
+    recs = parse_team_stats_html(html, club_map)
+    if not recs:
+        return 0
+    stats_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_p = stats_path.with_suffix(".jsonl.tmp")
+    if tmp_p.exists():
+        tmp_p.unlink()
+    written = append_team_stats_records(sorted(recs, key=lambda r: r["club_id"]), tmp_p)
+    tmp_p.replace(stats_path)
+    print(f"[STATS-TEAMS] Zaktualizowano statystyki zespołowe 2026-27: {written} klubów -> {stats_path.name}")
+    return written
+
+
 def fetch_tour_html_with_fallback() -> str:
     last_err: Optional[Exception] = None
     for url in TOUR_URLS:
@@ -1039,9 +1120,17 @@ def main() -> None:
                 pms_path=DEFAULT_LIVE_PMS_PATH,
             )
 
+    if new_records or args.force_publish or not DEFAULT_TEAM_STATS_PATH.exists():
+        try:
+            sync_live_team_stats_2026_27(live_path=live_path, stats_path=DEFAULT_TEAM_STATS_PATH)
+        except Exception as exc_ts:
+            print(f"[STATS-TEAMS] Ostrzezenie: {exc_ts}")
+
     if persistence.is_hf_active:
         if (new_records or args.force_publish) and live_path.exists():
             persistence.push_file(live_path, f"Sync PlusLiga live results ({len(new_records)} new)")
+        if DEFAULT_TEAM_STATS_PATH.exists():
+            persistence.push_file(DEFAULT_TEAM_STATS_PATH, "Sync live 2026-27 team boxscore stats")
         if (backfill_added > 0 or args.force_publish) and DEFAULT_SET_SCORES_BACKFILL_PATH.exists():
             persistence.push_file(
                 DEFAULT_SET_SCORES_BACKFILL_PATH,

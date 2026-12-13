@@ -16,7 +16,7 @@ All supplemental 2026-27 datasets live cleanly in `data_live/` and sync with the
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -27,6 +27,7 @@ DEFAULT_SET_SCORES_BACKFILL_PATH = DATA_LIVE_DIR / "live_set_scores_backfill_202
 DEFAULT_LIVE_PMS_PATH = DATA_LIVE_DIR / "live_pms_pl_m_2026_27.jsonl"
 DEFAULT_PREMATCH_LINEUPS_PATH = DATA_LIVE_DIR / "prematch_lineups_pl_m_2026_27.jsonl"
 DEFAULT_EXTERNAL_CUPS_PATH = DATA_LIVE_DIR / "external_cups_pl_m_2026_27.jsonl"
+DEFAULT_TEAM_STATS_PATH = DATA_LIVE_DIR / "live_team_stats_2026_27.jsonl"
 
 
 def _read_jsonl_keyed(path: Path, key_field: str) -> Dict[str, Dict[str, Any]]:
@@ -118,10 +119,125 @@ def append_external_cup_records(
     return _append_jsonl_records(path, records)
 
 
+def read_team_stats_latest(
+    path: Path = DEFAULT_TEAM_STATS_PATH,
+) -> Dict[str, Dict[str, Any]]:
+    """Return latest live 2026-27 team boxscore stats per `club_id`."""
+    return _read_jsonl_keyed(path, "club_id")
+
+
+def append_team_stats_records(
+    records: Iterable[Dict[str, Any]],
+    path: Path = DEFAULT_TEAM_STATS_PATH,
+) -> int:
+    return _append_jsonl_records(path, records)
+
+
+def compute_deterministic_cup_fatigue(
+    *,
+    club_id: str,
+    match_date: str,
+    cups_by_key: Dict[str, Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    Deterministically compute CEV / Puchar Polski fatigue metrics for `club_id` before `match_date`.
+    Strictly causal: only uses cup matches with `cup_date < match_date` (or known scheduled upcoming CEV
+    within +3 days for sandwich rotation-risk warning).
+    """
+    try:
+        m_dt = date.fromisoformat(str(match_date)[:10])
+    except ValueError:
+        return {"has_fatigue": False, "severity": None, "summary_pl": ""}
+
+    sets_last_7d = 0
+    played_5set_last_72h = False
+    intl_away_last_72h = False
+    played_5set_last_96h = False
+    intl_away_last_96h = False
+    played_cup_last_72h = False
+    upcoming_cev_in_72h = False
+    upcoming_cev_is_away = False
+    last_cup_rec: Optional[Dict[str, Any]] = None
+    next_cup_rec: Optional[Dict[str, Any]] = None
+
+    for rec in cups_by_key.values():
+        if rec.get("club_id") != club_id:
+            continue
+        try:
+            c_dt = date.fromisoformat(str(rec["date"])[:10])
+        except ValueError:
+            continue
+        delta_days = (m_dt - c_dt).days
+
+        if 1 <= delta_days <= 7:
+            tot_s = int(rec.get("total_sets") or 4)
+            sets_last_7d += tot_s
+            if last_cup_rec is None or str(rec["date"]) > str(last_cup_rec["date"]):
+                last_cup_rec = rec
+            if delta_days <= 3:
+                played_cup_last_72h = True
+                if tot_s >= 5:
+                    played_5set_last_72h = True
+                if bool(rec.get("is_away")) and bool(rec.get("is_international")):
+                    intl_away_last_72h = True
+            if delta_days <= 4:
+                if tot_s >= 5:
+                    played_5set_last_96h = True
+                if bool(rec.get("is_away")) and bool(rec.get("is_international")):
+                    intl_away_last_96h = True
+        elif -3 <= delta_days <= -1 and rec.get("competition") != "PUCHAR_POLSKI":
+            upcoming_cev_in_72h = True
+            if bool(rec.get("is_away")):
+                upcoming_cev_is_away = True
+            if next_cup_rec is None or str(rec["date"]) < str(next_cup_rec["date"]):
+                next_cup_rec = rec
+
+    severity: Optional[str] = None
+    reasons: List[str] = []
+    if intl_away_last_72h and played_5set_last_72h:
+        severity = "high"
+        reasons.append("5-setowy wyjazdowy mecz CEV w ostatnich 72h")
+    elif intl_away_last_96h and played_5set_last_96h:
+        severity = "medium"
+        reasons.append("5-setowy wyjazdowy mecz CEV w ostatnich 96h")
+    elif intl_away_last_72h or (played_5set_last_72h and sets_last_7d >= 5):
+        severity = "medium"
+        if intl_away_last_72h:
+            reasons.append("wyjazdowy mecz w europejskich pucharach CEV w ostatnich 72h")
+        if played_5set_last_72h:
+            reasons.append("5-setowy mecz pucharowy w ostatnich 72h")
+    elif intl_away_last_96h or played_cup_last_72h or sets_last_7d >= 6:
+        severity = "low"
+        reasons.append(f"mecz pucharowy CEV/PP ({sets_last_7d} setów w ostatnich 7 dniach)")
+
+    if upcoming_cev_in_72h and next_cup_rec:
+        reasons.append(f"nadchodzący mecz pucharowy CEV ({next_cup_rec['date']} vs {next_cup_rec['opponent']})")
+        if severity is None:
+            severity = "low"
+        elif severity == "low" and upcoming_cev_is_away:
+            severity = "medium"
+
+    return {
+        "has_fatigue": severity is not None,
+        "severity": severity,
+        "sets_last_7d": sets_last_7d,
+        "played_5set_last_72h": played_5set_last_72h,
+        "intl_away_last_72h": intl_away_last_72h,
+        "played_5set_last_96h": played_5set_last_96h,
+        "intl_away_last_96h": intl_away_last_96h,
+        "upcoming_cev_in_72h": upcoming_cev_in_72h,
+        "sandwich_rotation_risk": bool(upcoming_cev_in_72h),
+        "last_cup_match": last_cup_rec or next_cup_rec,
+        "next_cup_match": next_cup_rec,
+        "summary_pl": "; ".join(reasons),
+    }
+
+
 def all_external_live_paths() -> List[Path]:
     return [
         DEFAULT_SET_SCORES_BACKFILL_PATH,
         DEFAULT_LIVE_PMS_PATH,
         DEFAULT_PREMATCH_LINEUPS_PATH,
         DEFAULT_EXTERNAL_CUPS_PATH,
+        DEFAULT_TEAM_STATS_PATH,
     ]

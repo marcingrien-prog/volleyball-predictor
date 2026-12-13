@@ -130,6 +130,7 @@ class ThreeModalTotalPointsModel:
     extra_mode: str = "none"
     models: Dict[int, Optional[Ridge]] = field(default_factory=lambda: {3: None, 4: None, 5: None})
     stds: Dict[Tuple[str, int], float] = field(default_factory=lambda: dict(DEFAULT_SD))
+    proxy_offsets: Dict[int, float] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         reg_dict: Dict[str, Any] = {}
@@ -149,6 +150,7 @@ class ThreeModalTotalPointsModel:
             "extra_mode": str(self.extra_mode),
             "models": reg_dict,
             "stds": {f"{g}_{k}": round(float(v), 6) for (g, k), v in self.stds.items()},
+            "proxy_offsets": {str(k): round(float(v), 6) for k, v in self.proxy_offsets.items()},
         }
 
     @classmethod
@@ -193,6 +195,12 @@ class ThreeModalTotalPointsModel:
         tot_sets = pd.to_numeric(df["total_sets"], errors="coerce").to_numpy(dtype=np.float64)
         genders = df["gender"].astype(str).to_numpy()
         X_all = build_tp_design_matrix(df, p_home, avg_pps=avg_pps, extra_mode=self.extra_mode)
+        is_proxy_col = (
+            (df["points_source"].astype(str) == "serve_total_proxy").to_numpy(dtype=np.float64)
+            if (self.include_proxy and "points_source" in df.columns)
+            else None
+        )
+        n_base_cols = X_all.shape[1]
 
         base_mask = pts_ok.to_numpy(dtype=bool) & np.isfinite(y_pts) & (y_pts >= 75.0) & (y_pts <= 280.0)
 
@@ -213,12 +221,23 @@ class ThreeModalTotalPointsModel:
             Xk = X_all[mk]
             yk = y_pts[mk]
             wk = sw_all[mk]
-            # Normalize sample weights to mean 1 so ridge_alpha has consistent effective scale
             wk_norm = wk / max(float(np.mean(wk)), 1e-12)
-            reg = Ridge(alpha=self.ridge_alpha)
-            reg.fit(Xk, yk, sample_weight=wk_norm)
-            self.models[k] = reg
-            resid = yk - reg.predict(Xk)
+            if is_proxy_col is not None and np.any(is_proxy_col[mk] > 0.5):
+                # Absorb serve_total_proxy offset during fit while keeping exact 9 inference features (is_proxy=0)
+                Xk_fit = np.column_stack([Xk, is_proxy_col[mk]])
+                reg_fit = Ridge(alpha=self.ridge_alpha)
+                reg_fit.fit(Xk_fit, yk, sample_weight=wk_norm)
+                resid = yk - reg_fit.predict(Xk_fit)
+                self.proxy_offsets[k] = float(reg_fit.coef_[-1])
+                reg = Ridge(alpha=self.ridge_alpha)
+                reg.coef_ = np.asarray(reg_fit.coef_[:n_base_cols], dtype=np.float64)
+                reg.intercept_ = float(reg_fit.intercept_)
+                self.models[k] = reg
+            else:
+                reg = Ridge(alpha=self.ridge_alpha)
+                reg.fit(Xk, yk, sample_weight=wk_norm)
+                self.models[k] = reg
+                resid = yk - reg.predict(Xk)
             # Weighted degrees-of-freedom adjusted std per gender
             for g in ("M", "W"):
                 mg = genders[mk] == g

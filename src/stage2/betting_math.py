@@ -243,6 +243,48 @@ def dynamic_ou_probs(
     return p_over, p_under
 
 
+def ou_line_density(
+    tp_w3: float,
+    tp_w4: float,
+    tp_w5: float,
+    tp_mu3: float,
+    tp_mu4: float,
+    tp_mu5: float,
+    tp_sd3: float,
+    tp_sd4: float,
+    tp_sd5: float,
+    line: float,
+) -> Dict[str, Any]:
+    """
+    Evaluate 3-modal Gaussian mixture density f(L) at bookmaker line L.
+    Low density (<0.0085) = inter-modal valley (stable line governed by set count);
+    High density (>0.0185) = steep slope (sensitive to 1-2 pt mean shift -> Kelly caution).
+    """
+    w_sum = max(float(tp_w3) + float(tp_w4) + float(tp_w5), 1e-12)
+    ws = (float(tp_w3) / w_sum, float(tp_w4) / w_sum, float(tp_w5) / w_sum)
+    mus = (float(tp_mu3), float(tp_mu4), float(tp_mu5))
+    sds = (max(float(tp_sd3), 1.0), max(float(tp_sd4), 1.0), max(float(tp_sd5), 1.0))
+    inv_s2p = 1.0 / math.sqrt(2.0 * math.pi)
+    pdf = 0.0
+    for w_i, mu_i, sd_i in zip(ws, mus, sds):
+        z = (float(line) - mu_i) / sd_i
+        pdf += w_i * (inv_s2p / sd_i) * math.exp(-0.5 * z * z)
+    if pdf < 0.0085:
+        zone = "valley"
+        kelly_mult = 1.00
+    elif pdf > 0.0185:
+        zone = "steep_slope"
+        kelly_mult = 0.85
+    else:
+        zone = "normal"
+        kelly_mult = 1.00
+    return {
+        "density": round(pdf, 5),
+        "zone": zone,
+        "kelly_mult": kelly_mult,
+    }
+
+
 def bayesian_shrink_probs(
     p_model: Sequence[float],
     q_mkt: Sequence[float],
@@ -300,6 +342,8 @@ def price_market(
     shrink_mode: str = "raw",
     super_przewaga: bool = False,
     exact_tiebreak_probs: Optional[Tuple[float, float]] = None,
+    favorite_trap_risk: bool = False,
+    ou_density_info: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Evaluate EV, raw edge, devigged edge, Bayesian-shrunk EV, Super Przewaga 2:0 comparison,
@@ -393,8 +437,18 @@ def price_market(
             f_stake = 0.0
             action = "PASS"
         elif ev >= min_ev and f_full > 0.0:
-            f_adj = float(kelly_frac) * m_rd * m_mode * m_mkt * m_shock * f_full
-            f_stake = min(f_adj, max_single, rem_match_cap)
+            m_trap = 1.0
+            if mkt in ("ml", "hcp_m15", "hcp_m25") and p_ev >= 0.76:
+                mkt_div_trap = edge_vs_mkt is not None and edge_vs_mkt > 0.05
+                if favorite_trap_risk or rd_sum > 110.0 or mkt_div_trap:
+                    m_trap = 0.50
+                    flags.append("FAVORITE_TRAP_GUARD(sprawdź +2.5/+1.5 seta lub O 3.5s)")
+            m_slope = 1.0
+            if mkt == "ou" and ou_density_info and ou_density_info.get("zone") == "steep_slope":
+                m_slope = float(ou_density_info.get("kelly_mult", 0.85))
+                flags.append(f"OU_STEEP_SLOPE(f={ou_density_info.get('density')})")
+            f_adj = float(kelly_frac) * m_rd * m_mode * m_mkt * m_shock * m_trap * m_slope * f_full
+            f_stake = min(f_adj, max_single * m_trap, rem_match_cap)
             action = "BET" if f_stake > 1e-5 else "CAP_REACHED"
         else:
             f_stake = 0.0
@@ -452,6 +506,7 @@ def price_market(
         "shrink_mode": shrink_m,
         "model_weight": model_weight,
         "super_przewaga": sp_active,
+        "ou_density": ou_density_info,
         "multipliers": {
             "m_rd": round(m_rd, 4),
             "m_mode": round(m_mode, 4),

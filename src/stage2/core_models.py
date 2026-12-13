@@ -964,6 +964,41 @@ def _fit_logistic_calibrator(
     return {"a": a_opt, "c": c_opt, "b": b_opt, "n": int(len(y))}
 
 
+def fit_causal_tail_alpha(
+    cal_logit: np.ndarray,
+    y_home: np.ndarray,
+    *,
+    tail_thr: float = 1.3862943611198906,
+    prior_alpha: float = 0.06,
+    reg: float = 0.008,
+    min_samples: int = 350,
+    max_alpha: float = 0.22,
+) -> float:
+    """
+    Strictly causal walk-forward fitter for 80%+ tail overconfidence compression (`tail_alpha`).
+    Minimizes L2-regularized NLL on historical `< S` calibrated logits while leaving `|z| <= tail_thr` untouched.
+    """
+    z = np.asarray(cal_logit, dtype=np.float64)
+    y = np.asarray(y_home, dtype=np.float64)
+    valid = np.isfinite(z) & np.isfinite(y)
+    z, y = z[valid], y[valid]
+    if len(y) < min_samples or int(np.sum(np.abs(z) > tail_thr)) < 50:
+        return float(prior_alpha)
+
+    az = np.abs(z)
+    sgn = np.sign(z)
+    exc_pow = np.power(np.maximum(0.0, az - float(tail_thr)), 1.35)
+
+    def _obj(params: np.ndarray) -> float:
+        a = float(params[0])
+        zc = sgn * (az - a * exc_pow)
+        nll = float(np.mean(np.logaddexp(0.0, zc) - y * zc))
+        return nll + float(reg) * ((a - float(prior_alpha)) ** 2)
+
+    res = minimize(_obj, x0=np.array([float(prior_alpha)]), bounds=[(0.0, float(max_alpha))], method="L-BFGS-B")
+    return round(float(res.x[0]) if np.isfinite(res.x[0]) else float(prior_alpha), 4)
+
+
 def _apply_calibrator(
     diff_logit: np.ndarray,
     hca_logit: np.ndarray,

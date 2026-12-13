@@ -8,7 +8,8 @@ import {
   AKO_PROMO_PRESETS,
   minPlayableOdds,
   holdAnomalyOdds,
-} from "./static_engine.js?v=7.3";
+  ouLineDensity,
+} from "./static_engine.js?v=7.4";
 import {
   getClubMeta,
   shortClubName,
@@ -18,9 +19,9 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.3";
+} from "./ui_components.js?v=7.4";
 
-const BUNDLE_VERSION = "7.3";
+const BUNDLE_VERSION = "7.4";
 let staticEngine = null;
 
 function _loadSavedTaxRate() {
@@ -1066,6 +1067,29 @@ function renderDetailView() {
   const pO45s = Math.max(1e-6, cur.p_5sets ?? 0.22);
   const pU45s = Math.max(1e-6, 1.0 - pO45s);
 
+  const cg = m.context_guards || {};
+  const ctxLines = [];
+  if (cg.playoff_return_leg_guard) {
+    ctxLines.push("🏆 REWANŻ PLAY-OFF / ZŁOTY SET: uwaga na zdjęcie szóstki przez faworyta po wygraniu 2 setów!");
+  }
+  if (cg.favorite_trap_risk) {
+    ctxLines.push("⚠️ PUŁAPKA FAWORYTA (CEV/RD): ogranicz stawkę na faworyta (-1.5/ML), sprawdź +2.5/+1.5 seta lub O 3.5s.");
+  }
+  if (cg.cev_home) ctxLines.push(`✈️ CEV ${hShort}: ${cg.cev_home}`);
+  if (cg.cev_away) ctxLines.push(`✈️ CEV ${aShort}: ${cg.cev_away}`);
+  (cg.motivation_flags || []).forEach((mf) => ctxLines.push(`🎯 ${mf}`));
+  const contextGuardHtml = ctxLines.length
+    ? `<div class="alert-box warn">${ctxLines.map((l) => `<div>${esc(l)}</div>`).join("")}</div>`
+    : "";
+  const ouDens = ouLineDensity(tp, state.detailOuLine);
+  const ouZoneText = ouDens
+    ? ouDens.zone === "valley"
+      ? `🟢 Dolina 3-modalna (f=${ouDens.density}) — linia bardzo stabilna (decyduje liczba setów)`
+      : ouDens.zone === "steep_slope"
+      ? `🟠 Strome zbocze (f=${ouDens.density}) — wysoka wrażliwość na 1–2 pkt (Kelly ×0.85)`
+      : `Strefa standardowa (f=${ouDens.density})`
+    : "";
+
   const container = document.getElementById("detail-content");
   container.innerHTML = `
     ${shockBannerHtml}
@@ -1119,6 +1143,7 @@ function renderDetailView() {
 
     <!-- PANEL 1: PRZEGLĄD & AI -->
     <div id="dpanel-overview" class="detail-stack ${state.detailSubtab !== "overview" ? "hidden" : ""}">
+      ${contextGuardHtml}
       ${renderAiAnalysisCard(m)}
 
       <section class="card">
@@ -1230,6 +1255,7 @@ function renderDetailView() {
           <span>Średnia: <strong>${num(tp.mean, 1)}</strong> pkt</span>
           <span>Mediana: <strong>${num(tp.median, 1)}</strong> · IQR ${Math.round(tp.iqr_low)}–${Math.round(tp.iqr_high)}</span>
         </div>
+        <div id="ou-zone-note" class="muted-xs" style="margin-top:4px;">${esc(ouZoneText)}</div>
       </section>
     </div>
 
@@ -1266,6 +1292,16 @@ function renderDetailView() {
           ${renderMirrorRow("Bilans W–P", `${hp.wins ?? 0}–${hp.losses ?? 0}`, `${ap.wins ?? 0}–${ap.losses ?? 0}`, hp.wins ?? 0, ap.wins ?? 0)}
           ${renderMirrorRow("Dom vs Wyjazd", `Dom ${hp.home_record || "0-0"}`, `Wyj ${ap.away_record || "0-0"}`, parseRecWins(hp.home_record), parseRecWins(ap.away_record))}
           ${renderMirrorRow("Punkty w tabeli", `${hp.league_points ?? 0} pkt`, `${ap.league_points ?? 0} pkt`, hp.league_points ?? 0, ap.league_points ?? 0)}
+          ${
+            hp.box_stats && ap.box_stats
+              ? `
+                ${renderMirrorRow("Atak Perf %", `${num(hp.box_stats.att_perf_pct, 1)}%`, `${num(ap.box_stats.att_perf_pct, 1)}%`, hp.box_stats.att_perf_pct ?? 0, ap.box_stats.att_perf_pct ?? 0)}
+                ${renderMirrorRow("Przyjęcie Poz %", `${num(hp.box_stats.rec_pos_pct, 1)}%`, `${num(ap.box_stats.rec_pos_pct, 1)}%`, hp.box_stats.rec_pos_pct ?? 0, ap.box_stats.rec_pos_pct ?? 0)}
+                ${renderMirrorRow("Asy / set", `${num(hp.box_stats.aces_per_set, 2)}`, `${num(ap.box_stats.aces_per_set, 2)}`, hp.box_stats.aces_per_set ?? 0, ap.box_stats.aces_per_set ?? 0)}
+                ${renderMirrorRow("Blok / set", `${num(hp.box_stats.blk_per_set, 2)}`, `${num(ap.box_stats.blk_per_set, 2)}`, hp.box_stats.blk_per_set ?? 0, ap.box_stats.blk_per_set ?? 0)}
+              `
+              : ""
+          }
         </div>
       </section>
 
@@ -1314,6 +1350,16 @@ function renderDetailView() {
     const minUnderEl = document.getElementById("ou-min-under");
     if (minOverEl) minOverEl.textContent = `Graj (${txLbl}) od @${num(minPlayableOdds(dyn.p_over, "ou", tx))}`;
     if (minUnderEl) minUnderEl.textContent = `Graj (${txLbl}) od @${num(minPlayableOdds(dyn.p_under, "ou", tx))}`;
+    const zEl = document.getElementById("ou-zone-note");
+    if (zEl) {
+      const dInfo = ouLineDensity(tp, line);
+      zEl.textContent =
+        dInfo?.zone === "valley"
+          ? `🟢 Dolina 3-modalna (f=${dInfo.density}) — linia bardzo stabilna (decyduje liczba setów)`
+          : dInfo?.zone === "steep_slope"
+          ? `🟠 Strome zbocze (f=${dInfo.density}) — wysoka wrażliwość na 1–2 pkt (Kelly ×0.85)`
+          : `Strefa standardowa (f=${dInfo?.density ?? "—"})`;
+    }
     document.getElementById("ou-box-over").classList.toggle("fav", dyn.p_over >= dyn.p_under);
     document.getElementById("ou-box-under").classList.toggle("fav", dyn.p_under > dyn.p_over);
     document.querySelectorAll("[data-ou-preset]").forEach((b) => {
@@ -1987,6 +2033,43 @@ function renderAccuracyPanel() {
       </div>
 
       ${abCardHtml}
+
+      ${
+        state.accuracyScope === "pl_m_2026_27_live" && (cur.ou_live_audit?.n > 0 || cur.brier != null)
+          ? `<div class="card">
+              <div class="card-header">
+                <h2 class="card-title">Shadow Calibration & Audyt O/U 2026-27</h2>
+                <span class="card-meta">tail_α=${cur.tail_alpha_active ?? "—"} · PL O/U=${cur.ou_live_audit?.include_proxy_pl ? "ON" : "IT"}</span>
+              </div>
+              <div class="ev-metrics-grid">
+                <div class="ev-m-cell">
+                  <div class="ev-m-lbl">Brier Score (↓)</div>
+                  <div class="ev-m-val">${cur.brier != null ? num(cur.brier, 4) : "—"}</div>
+                </div>
+                <div class="ev-m-cell">
+                  <div class="ev-m-lbl">O/U MAE (n=${cur.ou_live_audit?.n || 0})</div>
+                  <div class="ev-m-val">${cur.ou_live_audit?.mae_pts != null ? `${num(cur.ou_live_audit.mae_pts, 1)} pkt` : "—"}</div>
+                </div>
+                <div class="ev-m-cell">
+                  <div class="ev-m-lbl">O/U 180.5 Trafność</div>
+                  <div class="ev-m-val">${cur.ou_live_audit?.ou_180_5_acc_pct != null ? `${num(cur.ou_live_audit.ou_180_5_acc_pct, 1)}%` : "—"}</div>
+                </div>
+                <div class="ev-m-cell">
+                  <div class="ev-m-lbl">O/U Bias</div>
+                  <div class="ev-m-val">${cur.ou_live_audit?.bias_pts != null ? `${cur.ou_live_audit.bias_pts >= 0 ? "+" : ""}${num(cur.ou_live_audit.bias_pts, 1)}` : "—"}</div>
+                </div>
+                <div class="ev-m-cell">
+                  <div class="ev-m-lbl">MAP λ_hard</div>
+                  <div class="ev-m-val">${ab?.map_telemetry?.map_lambda_hard ?? "0.85"}</div>
+                </div>
+                <div class="ev-m-cell">
+                  <div class="ev-m-lbl">MAP λ_soft</div>
+                  <div class="ev-m-val">${ab?.map_telemetry?.map_lambda_soft ?? "0.35"}</div>
+                </div>
+              </div>
+            </div>`
+          : ""
+      }
 
       <div class="card">
         <div class="card-header">
