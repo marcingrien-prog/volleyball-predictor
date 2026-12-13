@@ -1,26 +1,15 @@
 r"""
-100% FREE Automated AI Match Intelligence Sync & Static PWA Publisher for PlusLiga 2026-27.
+100% FREE Automated AI Match Intelligence + Pre-Whistle Lineup Diff + Deterministic CEV Fatigue
+Sync & Static PWA Publisher for PlusLiga 2026-27.
 
-Runs strictly within a smart pre-match horizon (`T - 4 days .. T - 1.5h`) with adaptive TTL:
+Smart Pre-Match Horizon (`T - 4 days .. T - 20 min`) with adaptive TTL:
   - > 4 days out: skipped (0 API calls wasted on distant matches!)
   - 24h .. 96h out: refreshed every 36h
   - 8h .. 24h out: refreshed every 16h
-  - 1.5h .. 8h out (Matchday Final): refreshed every 2.5h
-  - < 1.5h out or started: frozen (protects clean pre-match A/B evaluation!)
-
-100% FREE by default:
-  - Uses multi-source Polish volleyball web collector (Polsat Sport RSS, PlusLiga.pl, Google News PL RSS)
-  - Uses Gemini Free Tier (`GEMINI_API_KEY`) when configured (0 PLN, no credit card!)
-  - Gracefully falls back to deterministic 1C + Polish RSS links when `GEMINI_API_KEY` is absent (0 PLN)
-
-Usage:
-  # Preview which matches are due for analysis (no writes, no upload):
-  .\.venv\Scripts\python.exe deploy\sync_ai_insights.py --dry-run
-
-  # Full sync + HF Dataset backup + HF Static Space publish:
-  .\.venv\Scripts\python.exe deploy\sync_ai_insights.py `
-      --space-repo Stopiszon/plusliga-predictor `
-      --dataset-repo Stopiszon/plusliga-live-data
+  - 1.5h .. 8h out (Matchday): refreshed every 2.5h
+  - 0.33h .. 1.5h out (Pre-Whistle Final Protocol, T-90..T-20 min): refreshed every 0.45h
+    with official `plusliga.pl` 14-player protocol diff (`sync_prematch_lineups.py`)!
+  - < 20 min out or started: frozen (strictly before `PRE_MATCH_LOCK_MINUTES = 15` for clean A/B!)
 """
 
 from __future__ import annotations
@@ -32,7 +21,7 @@ import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -50,15 +39,30 @@ from app.ai_insights_store import (
     read_ai_insights_latest,
     read_calibration_state,
 )
+from app.external_data_store import (
+    DEFAULT_EXTERNAL_CUPS_PATH,
+    DEFAULT_LIVE_PMS_PATH,
+    DEFAULT_PREMATCH_LINEUPS_PATH,
+    all_external_live_paths,
+    append_prematch_lineup,
+    read_external_cups_latest,
+    read_live_pms_latest,
+    read_prematch_lineups_latest,
+)
 from app.persistence import LivePersistenceSync
+from app.schemas import AiExtractedFactor, AiSourceItem
 from app.service import AppConfig, VolleyballAppService
 from deploy.deploy_hf_static import build_static_bundle
+from deploy.sync_external_cups import compute_deterministic_cup_fatigue, sync_external_cups
+from deploy.sync_prematch_lineups import check_match_prematch_lineup
 from src.stage2.live_store import DEFAULT_LIVE_RESULTS_PATH
 
 
 def _ttl_hours_for_horizon(hours_to_kickoff: float) -> Optional[float]:
-    if hours_to_kickoff < 1.5:
-        return None  # Frozen before kickoff (prevents leakage)
+    if hours_to_kickoff < 0.33:
+        return None  # Frozen 20 min before kickoff (safely ahead of 15-min A/B lock)
+    if hours_to_kickoff <= 1.5:
+        return 0.45  # Pre-whistle official 14-player protocol window
     if hours_to_kickoff <= 8.0:
         return 2.5
     if hours_to_kickoff <= 24.0:
@@ -113,6 +117,176 @@ def select_due_matches(
     return due
 
 
+def _build_roster_context(
+    home_cid: str,
+    home_team: str,
+    away_cid: str,
+    away_team: str,
+    live_pms: Dict[str, Dict[str, Any]],
+) -> str:
+    if not live_pms:
+        return ""
+    lines: List[str] = []
+    for cid, tname in ((home_cid, home_team), (away_cid, away_team)):
+        players = [r for r in live_pms.values() if r.get("club_id") == cid]
+        if not players:
+            continue
+        players.sort(key=lambda x: min(x.get("score_rank") or 999, x.get("mvp_rank") or 999))
+        top_str = ", ".join(
+            f"{p['player_name']} ({p.get('position_pl') or 'gracz'}"
+            + (f", #{p['score_rank']} pkt" if p.get("score_rank") else "")
+            + ")"
+            for p in players[:8]
+        )
+        lines.append(f"- {tname}: {top_str}")
+    return "\n".join(lines)
+
+
+def _build_deterministic_inputs_for_match(
+    *,
+    match_id: str,
+    home_cid: str,
+    home_team: str,
+    away_cid: str,
+    away_team: str,
+    match_date: str,
+    match_time: str,
+    hours_left: float,
+    live_pms: Dict[str, Dict[str, Any]],
+    cups_by_key: Dict[str, Dict[str, Any]],
+    lineups_by_id: Dict[str, Dict[str, Any]],
+    now_utc: datetime,
+    dry_run: bool = False,
+) -> Tuple[List[AiExtractedFactor], List[AiSourceItem], str]:
+    """
+    Build verified deterministic Python factors (pre-whistle 14-player protocol diff + CEV/PP fatigue)
+    with zero LLM hallucination risk, plus readable context string for Gemini prose explanation.
+    """
+    det_factors: List[AiExtractedFactor] = []
+    det_sources: List[AiSourceItem] = []
+    ctx_lines: List[str] = []
+    now_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # 1. Pre-whistle official protocol check (only when T-90..T-18 min or already cached)
+    lp_rec = lineups_by_id.get(match_id)
+    if 0.30 <= hours_left <= 1.60 and not dry_run:
+        fresh_lp = check_match_prematch_lineup(
+            match_id=match_id,
+            home_club_id=home_cid,
+            away_club_id=away_cid,
+            match_date=match_date,
+            match_time=match_time,
+            live_pms_by_key=live_pms,
+            now_utc=now_utc,
+        )
+        if fresh_lp:
+            append_prematch_lineup(fresh_lp, DEFAULT_PREMATCH_LINEUPS_PATH)
+            lineups_by_id[match_id] = fresh_lp
+            lp_rec = fresh_lp
+
+    if lp_rec:
+        lp_sid = "S_PROT"
+        det_sources.append(
+            AiSourceItem(
+                id=lp_sid,
+                title=f"Oficjalny protokół meczowy PlusLiga.pl ({home_team} vs {away_team})",
+                url=str(lp_rec.get("source_url") or "https://www.plusliga.pl/games/tour/53.html"),
+                domain="plusliga.pl",
+                published_at_utc=str(lp_rec.get("checked_at_utc") or now_iso),
+                source_tier="tier1",
+                retrieved_via="official_lineup_diff",
+                snippet=(
+                    f"{home_team} ({lp_rec.get('home_protocol_status')}, {lp_rec.get('home_protocol_size')} os.) vs "
+                    f"{away_team} ({lp_rec.get('away_protocol_status')}, {lp_rec.get('away_protocol_size')} os.)"
+                ),
+            )
+        )
+        for side, tname, miss_list in (
+            ("home", home_team, lp_rec.get("home_missing_key_players") or []),
+            ("away", away_team, lp_rec.get("away_missing_key_players") or []),
+        ):
+            for mp in miss_list:
+                pname = str(mp.get("player_name") or "").strip()
+                if not pname:
+                    continue
+                det_factors.append(
+                    AiExtractedFactor(
+                        category="injury_absence",
+                        side=side,
+                        player_name=pname,
+                        severity="high",
+                        confirmation_status="confirmed",
+                        confidence=0.98,
+                        published_at_utc=str(lp_rec.get("checked_at_utc") or now_iso),
+                        season_mentioned="2026-27",
+                        missed_recent_matches=0,
+                        source_ids=[lp_sid],
+                        evidence_quote=f"Brak {pname} w oficjalnym protokole meczowym {tname} na plusliga.pl",
+                        label_pl=f"Protokół meczowy: brak {pname} ({tname})",
+                        direction_hint="negative_for_side",
+                    )
+                )
+                ctx_lines.append(f"- Oficjalny protokół PlusLiga.pl: brak {pname} w składzie {tname}.")
+        if lp_rec.get("is_displaced_venue") and lp_rec.get("venue_city"):
+            det_factors.append(
+                AiExtractedFactor(
+                    category="venue_hca_change",
+                    side="home",
+                    severity="medium",
+                    confirmation_status="confirmed",
+                    confidence=0.95,
+                    published_at_utc=str(lp_rec.get("checked_at_utc") or now_iso),
+                    season_mentioned="2026-27",
+                    source_ids=[lp_sid],
+                    evidence_quote=f"Mecz {home_team} rozgrywany w zastępczej hali: {lp_rec.get('venue_name')} ({lp_rec.get('venue_city')})",
+                    label_pl=f"Zastępcza hala ({lp_rec.get('venue_city')})",
+                    direction_hint="negative_for_side",
+                )
+            )
+            ctx_lines.append(f"- Hala zastępcza dla {home_team}: {lp_rec.get('venue_name')} ({lp_rec.get('venue_city')}).")
+
+    # 2. Deterministic CEV / Puchar Polski fatigue
+    for side, cid, tname in (("home", home_cid, home_team), ("away", away_cid, away_team)):
+        fat = compute_deterministic_cup_fatigue(
+            club_id=cid,
+            match_date=match_date,
+            cups_by_key=cups_by_key,
+        )
+        if fat.get("has_fatigue") and fat.get("severity"):
+            last_c = fat.get("last_cup_match") or {}
+            c_sid = f"S_CUP_{side.upper()}"
+            det_sources.append(
+                AiSourceItem(
+                    id=c_sid,
+                    title=f"Terminarz pucharowy CEV/PP ({tname}): {fat['summary_pl']}"[:170],
+                    url=str(last_c.get("source_url") or "https://siatka.org/wyniki/europejskie-puchary/"),
+                    domain="siatka.org",
+                    published_at_utc=now_iso,
+                    source_tier="tier1",
+                    retrieved_via="official_cup_schedule",
+                    snippet=f"{tname}: {fat['summary_pl']}",
+                )
+            )
+            det_factors.append(
+                AiExtractedFactor(
+                    category="european_cup_fatigue",
+                    side=side,
+                    severity=str(fat["severity"]),
+                    confirmation_status="confirmed",
+                    confidence=0.95,
+                    published_at_utc=now_iso,
+                    season_mentioned="2026-27",
+                    source_ids=[c_sid],
+                    evidence_quote=f"{tname}: {fat['summary_pl']}",
+                    label_pl=f"Zmęczenie pucharowe ({tname}): {fat['summary_pl'][:75]}",
+                    direction_hint="negative_for_side",
+                )
+            )
+            ctx_lines.append(f"- Zmęczenie CEV/PP dla {tname}: {fat['summary_pl']}.")
+
+    return det_factors, det_sources, "\n".join(ctx_lines)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="100% FREE AI Match Analyzer sync for PlusLiga 2026-27")
     parser.add_argument("--horizon-days", type=int, default=4, help="Analyze matches within next N days (default: 4)")
@@ -124,6 +298,7 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--force-refresh", action="store_true")
     parser.add_argument("--force-publish", action="store_true")
+    parser.add_argument("--enable-decision-gate", action="store_true", help="Enable 100% FREE gemini-decision-1 4-question verification gate")
     args = parser.parse_args()
 
     token = (args.token or "").strip().strip('"').strip("'")
@@ -142,9 +317,21 @@ def main() -> None:
 
     if persistence.is_hf_active and not args.dry_run:
         sync_info = persistence.pull_on_startup(
-            [DEFAULT_LIVE_RESULTS_PATH, DEFAULT_AI_INSIGHTS_PATH, DEFAULT_AI_CALIBRATION_STATE_PATH]
+            [
+                DEFAULT_LIVE_RESULTS_PATH,
+                DEFAULT_AI_INSIGHTS_PATH,
+                DEFAULT_AI_CALIBRATION_STATE_PATH,
+                *all_external_live_paths(),
+            ]
         )
         print(f"[SYNC-PULL] HF Dataset pull: {sync_info}")
+
+    # Refresh 0-PLN CEV / Puchar Polski schedule before analyzing
+    if not args.dry_run:
+        try:
+            sync_external_cups(DEFAULT_EXTERNAL_CUPS_PATH, DEFAULT_LIVE_RESULTS_PATH, dry_run=False)
+        except Exception as exc:
+            print(f"[CUPS] Ostrzezenie: pominieto sync pucharow ({exc})")
 
     cfg = AppConfig(persistence=LivePersistenceSync(storage_backend="local", enable_backups=True))
     svc = VolleyballAppService(config=cfg)
@@ -153,17 +340,29 @@ def main() -> None:
     existing = read_ai_insights_latest(DEFAULT_AI_INSIGHTS_PATH)
     cal_state = read_calibration_state(DEFAULT_AI_CALIBRATION_STATE_PATH)
     active_lam = 0.0 if cal_state.get("mode") == "shadow" else float(cal_state.get("active_lambda", 1.0))
+    active_lam_hard = (
+        0.0
+        if cal_state.get("mode") == "shadow" or cal_state.get("mode_hard") == "shadow"
+        else float(cal_state.get("active_lambda_hard", active_lam))
+    )
+    active_lam_soft = (
+        0.0
+        if cal_state.get("mode") == "shadow" or cal_state.get("mode_soft") == "shadow"
+        else float(cal_state.get("active_lambda_soft", active_lam))
+    )
 
+    now = datetime.now(timezone.utc)
     due_ids = select_due_matches(
         svc,
         existing_insights=existing,
         horizon_days=args.horizon_days,
         only_match_id=(args.match_id.strip() or None),
         force_refresh=args.force_refresh,
+        now_utc=now,
     )
     print(
         f"[AI-SYNC] Kandydaci w oknie {args.horizon_days}d: {len(due_ids)} meczow "
-        f"(tryb={args.mode}, cal={cal_state.get('mode')}, lambda={active_lam}, "
+        f"(tryb={args.mode}, cal={cal_state.get('mode')}, lam_H={active_lam_hard}, lam_S={active_lam_soft}, "
         f"api_key={'SET' if (os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY')) else 'FREE_FALLBACK'})"
     )
     for mid in due_ids:
@@ -178,13 +377,46 @@ def main() -> None:
         print("[NOOP] Brak meczow wymagajacych odswiezenia analizy AI.")
         return
 
+    live_pms = read_live_pms_latest(DEFAULT_LIVE_PMS_PATH)
+    cups_by_key = read_external_cups_latest(DEFAULT_EXTERNAL_CUPS_PATH)
+    lineups_by_id = read_prematch_lineups_latest(DEFAULT_PREMATCH_LINEUPS_PATH)
+
     analyzer = MatchAiAnalyzer()
     up_by_id = svc._sorted_upcoming_df().set_index("match_id", drop=False)
     updated = 0
+    use_dec = bool(args.enable_decision_gate or os.environ.get("AI_ENABLE_DECISION_GATE", "1") == "1")
 
     for mid in due_ids:
         row = up_by_id.loc[mid]
         det = svc.get_match_detail(mid)
+        t_raw = row.get("time", "")
+        t_str = "" if (t_raw is None or str(t_raw).lower() == "nan") else str(t_raw).strip()
+        kickoff_utc, _ = compute_kickoff_utc(str(row["date"]), t_str)
+        hours_left = (kickoff_utc - now).total_seconds() / 3600.0
+
+        det_factors, det_sources, det_ctx = _build_deterministic_inputs_for_match(
+            match_id=mid,
+            home_cid=str(row["home_club_id"]),
+            home_team=str(row["home_team"]),
+            away_cid=str(row["away_club_id"]),
+            away_team=str(row["away_team"]),
+            match_date=str(row["date"]),
+            match_time=t_str,
+            hours_left=hours_left,
+            live_pms=live_pms,
+            cups_by_key=cups_by_key,
+            lineups_by_id=lineups_by_id,
+            now_utc=now,
+            dry_run=args.dry_run,
+        )
+        roster_ctx = _build_roster_context(
+            str(row["home_club_id"]),
+            str(row["home_team"]),
+            str(row["away_club_id"]),
+            str(row["away_team"]),
+            live_pms,
+        )
+
         rec = analyzer.analyze_match(
             row=row,
             match_detail=det,
@@ -192,6 +424,14 @@ def main() -> None:
             tp_model=svc._tp_model,
             mode=args.mode,
             ai_lambda=active_lam,
+            ai_lambda_hard=active_lam_hard,
+            ai_lambda_soft=active_lam_soft,
+            now_utc=now,
+            deterministic_factors=det_factors,
+            deterministic_sources=det_sources,
+            roster_context=roster_ctx,
+            deterministic_context=det_ctx,
+            use_decision_gate=use_dec,
         )
         persistence.backup_file(DEFAULT_AI_INSIGHTS_PATH)
         saved = append_ai_insight(rec, DEFAULT_AI_INSIGHTS_PATH)
@@ -202,8 +442,13 @@ def main() -> None:
             f"factors={len(saved['factors_accepted'])} | sources={len(saved['sources'])}"
         )
 
-    if updated > 0 and persistence.is_hf_active and DEFAULT_AI_INSIGHTS_PATH.exists():
-        persistence.push_file(DEFAULT_AI_INSIGHTS_PATH, f"AI Match Insights sync ({updated} matches)")
+    if persistence.is_hf_active:
+        if updated > 0 and DEFAULT_AI_INSIGHTS_PATH.exists():
+            persistence.push_file(DEFAULT_AI_INSIGHTS_PATH, f"AI Match Insights sync ({updated} matches)")
+        if DEFAULT_PREMATCH_LINEUPS_PATH.exists():
+            persistence.push_file(DEFAULT_PREMATCH_LINEUPS_PATH, "Sync pre-whistle lineups")
+        if DEFAULT_EXTERNAL_CUPS_PATH.exists():
+            persistence.push_file(DEFAULT_EXTERNAL_CUPS_PATH, "Sync CEV/PP cups")
         print(f"[SYNC-PUSH] Zaktualizowano prywatny Dataset: {args.dataset_repo}")
 
     if args.space_repo and (updated > 0 or args.force_publish):

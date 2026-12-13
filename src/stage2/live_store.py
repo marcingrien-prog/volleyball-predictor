@@ -29,6 +29,7 @@ from src.stage2.metrics import EXACT_SCORE_TO_IDX
 
 DATA_LIVE_DIR = PROJECT_ROOT / "data_live"
 DEFAULT_LIVE_RESULTS_PATH = DATA_LIVE_DIR / "live_results_pl_m_2026_27.jsonl"
+DEFAULT_SET_SCORES_BACKFILL_PATH = DATA_LIVE_DIR / "live_set_scores_backfill_2026_27.jsonl"
 
 _SET_PAIR_RE = re.compile(r"^\s*(\d{1,2})\s*[:\-]\s*(\d{1,2})\s*$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -73,8 +74,9 @@ PL_M_2026_27_ALIASES: Dict[str, str] = {
 
 
 def _norm_ascii(text: str) -> str:
+    s = str(text).replace("ł", "l").replace("Ł", "L")
     return (
-        unicodedata.normalize("NFKD", str(text))
+        unicodedata.normalize("NFKD", s)
         .encode("ascii", "ignore")
         .decode("ascii")
         .lower()
@@ -282,6 +284,15 @@ def file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 
+def combined_live_sha256(live_path: Path) -> str:
+    """Combined SHA of live_results + optional set_scores backfill (backward-compatible when no backfill)."""
+    h_live = file_sha256(live_path)
+    bf_path = live_path.parent / "live_set_scores_backfill_2026_27.jsonl"
+    if not bf_path.exists():
+        return h_live
+    return f"{h_live}:{file_sha256(bf_path)}"
+
+
 def validate_live_record(
     rec: Dict[str, Any],
     sched_ids: set[str],
@@ -292,8 +303,10 @@ def validate_live_record(
     if not mid:
         raise ValueError("match_id is required.")
     status = str(rec.get("status", "played")).strip().lower()
-    if status not in ("played", "walkover", "rescheduled"):
-        raise ValueError(f"Invalid status {status!r}. Expected 'played', 'walkover', or 'rescheduled'.")
+    if status not in ("played", "walkover", "rescheduled", "scheduled"):
+        raise ValueError(
+            f"Invalid status {status!r}. Expected 'played', 'walkover', 'rescheduled', or 'scheduled'."
+        )
 
     is_known_sched = mid in sched_ids
     is_playoff_new = mid.startswith("PL_M_2026-27_PO_")
@@ -360,15 +373,51 @@ def append_live_result(
 
 def load_pl_m_with_live_overlay(
     live_path: Path = DEFAULT_LIVE_RESULTS_PATH,
+    backfill_path: Optional[Path] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, Dict[str, Any]]:
     """
-    Load PL_M played & scheduled frames with immutable live JSONL overlay applied in memory.
+    Load PL_M played & scheduled frames with immutable live JSONL overlays applied in memory.
+    - `live_set_scores_backfill_2026_27.jsonl` overlays missing `set_scores` onto already-played
+      2026-27 matches (recomputing `home_point_share` & `total_points_true` without touching parquet).
     - `status == 'played'` rows move from `scheduled` -> `played` (or are appended if PO).
     - `status == 'walkover'` rows are removed from `scheduled` and EXCLUDED from `played`
       so Glicko-2 ratings are never poisoned by artificial 3:0 / 75:0 walkovers.
-    - `status == 'rescheduled'` updates fixture date in `scheduled`.
+    - `status == 'rescheduled'` updates fixture `date` and/or kickoff `time` in `scheduled`.
+    - `status == 'scheduled'` appends newly announced spring Play-Off 2027 fixtures (`PL_M_2026-27_PO_*`).
     """
     played, sched, club_map = load_pl_m_base_frames()
+
+    # 0. Apply immutable set_scores backfill overlay for 2026-27 played matches (never mutates parquet!)
+    bf_path = backfill_path if backfill_path is not None else (live_path.parent / "live_set_scores_backfill_2026_27.jsonl")
+    backfill_applied = 0
+    if bf_path.exists():
+        bf_records = read_live_records(bf_path)
+        if bf_records:
+            bf_by_id = {str(r["match_id"]): r for r in bf_records}
+            p_mids = played["match_id"].astype(str)
+            mask_26 = (played["season"] == "2026-27") & p_mids.isin(bf_by_id.keys())
+            for idx in played.index[mask_26]:
+                mid = str(played.at[idx, "match_id"])
+                rec_bf = bf_by_id.get(mid)
+                if not rec_bf or not rec_bf.get("set_scores"):
+                    continue
+                if bool(played.at[idx, "set_scores_valid"]):
+                    continue
+                try:
+                    hs = int(played.at[idx, "home_sets"])
+                    as_ = int(played.at[idx, "away_sets"])
+                    parsed_bf = parse_and_validate_bo5_sets(hs, as_, rec_bf["set_scores"])
+                except Exception:
+                    continue
+                if parsed_bf["set_scores_valid"]:
+                    played.at[idx, "set_scores_valid"] = True
+                    played.at[idx, "home_points_est"] = parsed_bf["home_points_est"]
+                    played.at[idx, "away_points_est"] = parsed_bf["away_points_est"]
+                    played.at[idx, "home_point_share"] = parsed_bf["home_point_share"]
+                    played.at[idx, "total_points_true"] = parsed_bf["total_points_true"]
+                    played.at[idx, "points_source"] = "set_scores"
+                    backfill_applied += 1
+
     records = read_live_records(live_path)
     if not records:
         return played, sched, {
@@ -376,6 +425,7 @@ def load_pl_m_with_live_overlay(
             "played_added": 0,
             "walkovers_excluded": 0,
             "rescheduled": 0,
+            "backfill_set_scores_applied": backfill_applied,
             "club_map": club_map,
         }
 
@@ -383,8 +433,10 @@ def load_pl_m_with_live_overlay(
     sched_idx = sched.set_index("match_id", drop=False)
 
     new_played_rows: List[Dict[str, Any]] = []
+    new_sched_rows: List[Dict[str, Any]] = []
     drop_from_sched: set[str] = set()
     reschedule_map: Dict[str, str] = {}
+    time_update_map: Dict[str, str] = {}
     n_walkover = 0
 
     for raw_rec in records:
@@ -393,9 +445,51 @@ def load_pl_m_with_live_overlay(
         status = rec["status"]
 
         if status == "rescheduled":
-            new_dt = str(rec.get("rescheduled_date") or rec.get("date"))
+            new_dt = rec.get("rescheduled_date") or rec.get("date")
+            new_tm = rec.get("time")
             if mid in sched_ids:
-                reschedule_map[mid] = new_dt
+                if new_dt:
+                    reschedule_map[mid] = str(new_dt)
+                if new_tm:
+                    time_update_map[mid] = str(new_tm).strip()
+            continue
+
+        if status == "scheduled":
+            if mid not in sched_ids:
+                h_cid = str(rec["home_club_id"])
+                a_cid = str(rec["away_club_id"])
+                h_name = club_map[h_cid]
+                a_name = club_map[a_cid]
+                is_neu = bool(rec.get("is_neutral_venue", False))
+                new_sched_rows.append(
+                    {
+                        "match_id": mid,
+                        "country": "PL",
+                        "gender": "M",
+                        "season": "2026-27",
+                        "season_start_year": 2026,
+                        "segment": "PL_M",
+                        "league": "PlusLiga",
+                        "division_tier": 1,
+                        "phase": str(rec.get("phase", "Play-Off")),
+                        "round": rec.get("round"),
+                        "date": str(rec["date"]),
+                        "time": rec.get("time"),
+                        "home_club_id": h_cid,
+                        "home_club_name": h_name,
+                        "home_team": h_name,
+                        "away_club_id": a_cid,
+                        "away_club_name": a_name,
+                        "away_team": a_name,
+                        "is_neutral_or_cup": is_neu,
+                        "is_neutral_venue": is_neu,
+                        "is_home_cup": False,
+                        "is_covid_empty_arena": False,
+                        "is_post_covid": True,
+                        "is_playoff": True,
+                        "match_format": "scheduled",
+                    }
+                )
             continue
 
         if status == "walkover":
@@ -493,10 +587,21 @@ def load_pl_m_with_live_overlay(
         played = played.drop_duplicates(subset=["match_id"], keep="last")
         played = played.sort_values(["date", "match_id"], kind="mergesort").reset_index(drop=True)
 
+    if new_sched_rows:
+        add_s = pd.DataFrame(new_sched_rows)
+        for col in sched.columns:
+            if col not in add_s.columns:
+                add_s[col] = np.nan
+        add_s = add_s[sched.columns]
+        sched = pd.concat([sched, add_s], ignore_index=True)
+        sched = sched.drop_duplicates(subset=["match_id"], keep="last")
+
     if drop_from_sched:
         sched = sched.loc[~sched["match_id"].isin(drop_from_sched)].copy()
     if reschedule_map:
         sched["date"] = sched["match_id"].map(lambda m: reschedule_map.get(m, None)).fillna(sched["date"])
+    if time_update_map:
+        sched["time"] = sched["match_id"].map(lambda m: time_update_map.get(m, None)).fillna(sched["time"])
     sched = sched.sort_values(["date", "match_id"], kind="mergesort").reset_index(drop=True)
 
     return played, sched, {
@@ -504,5 +609,8 @@ def load_pl_m_with_live_overlay(
         "played_added": len(new_played_rows),
         "walkovers_excluded": n_walkover,
         "rescheduled": len(reschedule_map),
+        "time_updated": len(time_update_map),
+        "playoff_scheduled_added": len(new_sched_rows),
+        "backfill_set_scores_applied": backfill_applied,
         "club_map": club_map,
     }

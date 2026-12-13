@@ -26,7 +26,9 @@ const MARKET_KELLY_MULT = { ml: 1.0, hcp_m15: 0.85, ou: 0.75, exact: 0.4 };
 const MARKET_MIN_EV = { ml: 0.025, hcp_m15: 0.03, ou: 0.035, exact: 0.05 };
 const MARKET_MAX_BET_PCT = { ml: 0.02, hcp_m15: 0.02, ou: 0.02, exact: 0.01 };
 const DEFAULT_PER_MATCH_CAP = 0.03;
+const DEFAULT_EV_HOLD_THRESHOLD = 0.15;
 const DEFAULT_EV_ANOMALY_THRESHOLD = 0.25;
+const MIN_EFF_ODDS_FOR_BET = 1.25;
 const LEDGER_STORAGE_KEY = "pl_static_bet_ledger_v1";
 
 function clip(x, lo, hi) {
@@ -80,6 +82,8 @@ function mixtureQuantile(q, w, mu, sd) {
 
 function normQuery(str) {
   return String(str || "")
+    .replace(/ł/g, "l")
+    .replace(/Ł/g, "L")
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
@@ -629,11 +633,19 @@ export class StaticVolleyballEngine {
       const fFull = ev > 0 && oEff > 1.001 ? ev / (oEff - 1.0) : 0.0;
       const flags = [];
       if (ev > DEFAULT_EV_ANOMALY_THRESHOLD) flags.push("WARNING: EV>25% CHECK_LINEUPS");
+      if (ev > DEFAULT_EV_HOLD_THRESHOLD) flags.push("HOLD_CHECK_LINEUPS");
       if (priorExp > 0) flags.push(`CORRELATED_MATCH_EXPOSURE(${(priorExp * 100).toFixed(2)}%)`);
       if (aiApplied) flags.push("AI_ADJUSTED");
       let fStake = 0.0;
       let action = "PASS";
-      if (ev >= minEv && fFull > 0) {
+      if (ev > DEFAULT_EV_HOLD_THRESHOLD) {
+        fStake = 0.0;
+        action = "HOLD_CHECK_LINEUPS";
+      } else if (ev >= minEv && oEff < MIN_EFF_ODDS_FOR_BET) {
+        flags.push("MIN_ODDS_GUARD(<1.25)");
+        fStake = 0.0;
+        action = "PASS";
+      } else if (ev >= minEv && fFull > 0) {
         const fAdj = kellyFrac * mRd * mMode * mMkt * mShock * fFull;
         fStake = Math.min(fAdj, maxSingle, remCap);
         action = fStake > 1e-5 ? "BET" : "CAP_REACHED";

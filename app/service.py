@@ -35,6 +35,13 @@ from app.ai_insights_store import (
     write_calibration_state,
 )
 from app.coherent_overlay import compute_coherent_overlay
+from app.external_data_store import (
+    DEFAULT_EXTERNAL_CUPS_PATH,
+    DEFAULT_PREMATCH_LINEUPS_PATH,
+    all_external_live_paths,
+    read_external_cups_latest,
+    read_prematch_lineups_latest,
+)
 from app.persistence import LivePersistenceSync
 from app.runtime_paths import ensure_portable_project_root
 from app.schemas import (
@@ -82,6 +89,7 @@ from src.stage2.coldstart_shock import (
 from src.stage2.live_store import (
     DEFAULT_LIVE_RESULTS_PATH,
     append_live_result,
+    combined_live_sha256,
     file_sha256,
     load_pl_m_with_live_overlay,
     read_live_records,
@@ -218,6 +226,8 @@ class VolleyballAppService:
         self._ai_insights: Dict[str, Dict[str, Any]] = {}
         self._ai_calibration_state: Dict[str, Any] = read_calibration_state(self.config.ai_calibration_state_path)
         self._ai_analyzer: Optional[MatchAiAnalyzer] = None
+        self._prematch_lineups: Dict[str, Dict[str, Any]] = {}
+        self._external_cups: Dict[str, Dict[str, Any]] = {}
 
     def initialize(self) -> None:
         """Startup initialization: pull remote live files if configured, ensure fresh forecasts, warm cache."""
@@ -228,10 +238,13 @@ class VolleyballAppService:
                     self.config.ledger_path,
                     self.config.ai_insights_path,
                     self.config.ai_calibration_state_path,
+                    *all_external_live_paths(),
                 ]
             )
             self._ai_insights = read_ai_insights_latest(self.config.ai_insights_path)
             self._ai_calibration_state = read_calibration_state(self.config.ai_calibration_state_path)
+            self._prematch_lineups = read_prematch_lineups_latest(DEFAULT_PREMATCH_LINEUPS_PATH)
+            self._external_cups = read_external_cups_latest(DEFAULT_EXTERNAL_CUPS_PATH)
             cfg, art = load_stage3_production_artifacts(self.config.stage3_dir)
             self._core_cfg = cfg
             self._cal_params = art["pre_season_2026_27_pl_m_cal"]["glicko_cal"]
@@ -245,7 +258,7 @@ class VolleyballAppService:
 
             if not needs_rerun:
                 last_audit = self._read_last_audit_entry()
-                cur_sha = file_sha256(self.config.live_results_path)
+                cur_sha = combined_live_sha256(self.config.live_results_path)
                 if last_audit is None or last_audit.get("live_file_sha256") != cur_sha:
                     needs_rerun = True
 
@@ -688,7 +701,27 @@ class VolleyballAppService:
         }
         mid = str(row["match_id"])
         ai_rec = self._ai_insights.get(mid)
-        payload["ai_badge"] = build_ai_badge(ai_rec)
+        ai_badge = build_ai_badge(ai_rec)
+        payload["ai_badge"] = ai_badge
+        eff_p_h = float(ai_badge["ai_p_home"]) if (ai_badge and ai_badge.get("has_material_shift") and ai_badge.get("ai_p_home") is not None) else p_home
+        payload["is_premium_zone"] = bool(max(eff_p_h, 1.0 - eff_p_h) >= 0.65 and rd_sum <= 112.0)
+
+        lp_rec = self._prematch_lineups.get(mid)
+        if lp_rec:
+            h_ps = lp_rec.get("home_protocol_status")
+            a_ps = lp_rec.get("away_protocol_status")
+            payload["lineup_info"] = {
+                "status": "protocol_14" if (h_ps == "protocol_14" or a_ps == "protocol_14") else "pre_cut",
+                "checked_at_utc": lp_rec.get("checked_at_utc"),
+                "venue_name": lp_rec.get("venue_name", ""),
+                "venue_city": lp_rec.get("venue_city", ""),
+                "is_displaced_venue": bool(lp_rec.get("is_displaced_venue", False)),
+                "home_missing": [x.get("player_name") for x in (lp_rec.get("home_missing_key_players") or [])],
+                "away_missing": [x.get("player_name") for x in (lp_rec.get("away_missing_key_players") or [])],
+            }
+        else:
+            payload["lineup_info"] = None
+
         if include_details:
             payload["home_profile"] = hr
             payload["away_profile"] = ar
@@ -771,6 +804,8 @@ class VolleyballAppService:
 
         cal_state = read_calibration_state(self.config.ai_calibration_state_path)
         active_lam = 0.0 if cal_state.get("mode") == "shadow" else float(cal_state.get("active_lambda", 1.0))
+        active_lam_h = 0.0 if (cal_state.get("mode") == "shadow" or cal_state.get("mode_hard") == "shadow") else float(cal_state.get("active_lambda_hard", active_lam))
+        active_lam_s = 0.0 if (cal_state.get("mode") == "shadow" or cal_state.get("mode_soft") == "shadow") else float(cal_state.get("active_lambda_soft", active_lam))
 
         rec = eng.analyze_match(
             row=row,
@@ -779,6 +814,8 @@ class VolleyballAppService:
             tp_model=self._tp_model,
             mode=r.mode,
             ai_lambda=active_lam,
+            ai_lambda_hard=active_lam_h,
+            ai_lambda_soft=active_lam_s,
         )
         with self._write_lock:
             self.config.persistence.backup_file(self.config.ai_insights_path)

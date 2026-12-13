@@ -10,6 +10,10 @@ on:
         description: "Wymus publikacje nawet przy braku nowych wynikow"
         required: false
         default: "false"
+      backfill_2026_27:
+        description: "Uzupelnij brakujace set_scores i kadry/rankingi 2026-27"
+        required: false
+        default: "false"
 
 jobs:
   sync-and-publish:
@@ -28,6 +32,13 @@ jobs:
       - name: Install lightweight runtime dependencies
         run: pip install -r requirements-prod.txt
 
+      - name: Sync CEV / Puchar Polski external schedule (0 PLN)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
+        run: |
+          python deploy/sync_external_cups.py --dataset-repo "$HF_DATASET_REPO" || true
+
       - name: Sync PlusLiga results, re-run Glicko-2 (1C), and publish Static Space
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -36,7 +47,10 @@ jobs:
         run: |
           EXTRA_FLAG=""
           if [ "${{ github.event.inputs.force_publish }}" = "true" ]; then
-            EXTRA_FLAG="--force-publish"
+            EXTRA_FLAG="$EXTRA_FLAG --force-publish"
+          fi
+          if [ "${{ github.event.inputs.backfill_2026_27 }}" = "true" ]; then
+            EXTRA_FLAG="$EXTRA_FLAG --backfill-2026-27"
           fi
           python deploy/sync_plusliga_live.py \
             --space-repo "$HF_SPACE_REPO" \

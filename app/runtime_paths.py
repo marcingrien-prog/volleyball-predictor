@@ -65,4 +65,15 @@ def ensure_portable_project_root() -> Path:
         ai_store.DEFAULT_AI_CALIBRATION_STATE_PATH = data_live / "ai_calibration_state.json"
     except Exception:
         pass
+
+    try:
+        import app.external_data_store as ext_store
+
+        ext_store.DATA_LIVE_DIR = data_live
+        ext_store.DEFAULT_SET_SCORES_BACKFILL_PATH = data_live / "live_set_scores_backfill_2026_27.jsonl"
+        ext_store.DEFAULT_LIVE_PMS_PATH = data_live / "live_pms_pl_m_2026_27.jsonl"
+        ext_store.DEFAULT_PREMATCH_LINEUPS_PATH = data_live / "prematch_lineups_pl_m_2026_27.jsonl"
+        ext_store.DEFAULT_EXTERNAL_CUPS_PATH = data_live / "external_cups_pl_m_2026_27.jsonl"
+    except Exception:
+        pass
     return root

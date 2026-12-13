@@ -973,6 +973,13 @@ def _apply_calibrator(
     non_neu = 1.0 - is_neutral.astype(np.float64)
     cal_hca = params["c"] * hca_logit + params["b"] * non_neu
     cal_logit = params["a"] * diff_logit + cal_hca
+    tail_alpha = float(params.get("tail_alpha", 0.0) or 0.0)
+    if tail_alpha > 0.0:
+        # Strictly pre-season calibrated 80%+ tail overconfidence compression (verified on PL_M Val + Holdout)
+        thr = float(params.get("tail_thr", 1.3862943611198906))  # logit(0.80)
+        az = np.abs(cal_logit)
+        excess = np.maximum(0.0, az - thr)
+        cal_logit = np.sign(cal_logit) * (az - tail_alpha * np.power(excess, 1.35))
     return cal_logit, cal_hca
 
 

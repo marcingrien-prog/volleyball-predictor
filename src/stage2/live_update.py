@@ -37,6 +37,7 @@ from src.stage2.core_models import (
 from src.stage2.data_loader import PROJECT_ROOT
 from src.stage2.live_store import (
     DEFAULT_LIVE_RESULTS_PATH,
+    combined_live_sha256,
     file_sha256,
     load_pl_m_with_live_overlay,
 )
@@ -323,11 +324,12 @@ def run_pl_m_live_update(
     elapsed_s = round(time.perf_counter() - t0, 3)
     audit_entry = {
         "updated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "live_file_sha256": file_sha256(live_path),
+        "live_file_sha256": combined_live_sha256(live_path),
         "live_records_applied": overlay_info["live_records_applied"],
         "played_added": overlay_info["played_added"],
         "walkovers_excluded": overlay_info["walkovers_excluded"],
         "rescheduled": overlay_info["rescheduled"],
+        "backfill_set_scores_applied": overlay_info.get("backfill_set_scores_applied", 0),
         "pl_m_2026_27_played_total": int(len(s26_played)),
         "pl_m_2026_27_upcoming_total": int(len(upcoming_df)),
         "latest_played_date": str(s26_played["date"].max()) if len(s26_played) > 0 else None,

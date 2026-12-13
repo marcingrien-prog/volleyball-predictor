@@ -29,6 +29,10 @@ DEFAULT_AI_CALIBRATION_STATE_PATH = DATA_LIVE_DIR / "ai_calibration_state.json"
 DEFAULT_CALIBRATION_STATE: Dict[str, Any] = {
     "mode": "active",  # active | yellow_alert | shadow
     "active_lambda": 1.0,
+    "active_lambda_hard": 1.0,
+    "active_lambda_soft": 1.0,
+    "mode_hard": "active",
+    "mode_soft": "active",
     "kill_switch_triggered": False,
     "kill_switch_reason": None,
     "updated_at_utc": None,
@@ -279,6 +283,8 @@ def evaluate_paired_ai_ab(
     p26 = played_df.loc[played_df["season"] == "2026-27"].sort_values(["date", "match_id"])
     paired_all: List[Dict[str, Any]] = []
     paired_nonzero: List[Dict[str, Any]] = []
+    paired_hard: List[Dict[str, Any]] = []
+    paired_soft: List[Dict[str, Any]] = []
     per_match_tag: Dict[str, str] = {}
 
     for r in p26.itertuples(index=False):
@@ -341,11 +347,19 @@ def evaluate_paired_ai_ab(
 
         if abs(row_eval["delta_logit"]) > 1e-6 or abs(p_ai - p_raw) > 1e-4:
             paired_nonzero.append(row_eval)
+            facs = rec.get("factors_accepted") or []
+            has_hard = any(f.get("category") in ("injury_absence", "venue_hca_change") for f in facs)
+            if has_hard:
+                paired_hard.append(row_eval)
+            else:
+                paired_soft.append(row_eval)
 
     sum_all = _summarize_cohort(paired_all)
     sum_nz = _summarize_cohort(paired_nonzero)
+    sum_hard = _summarize_cohort(paired_hard)
+    sum_soft = _summarize_cohort(paired_soft)
 
-    # Evaluate Kill-Switch / Auto-Shrink on paired_nonzero
+    # Evaluate Kill-Switch / Auto-Shrink on paired_nonzero AND separately on Hard vs Soft buckets
     n_nz = sum_nz["n"]
     d_ll = sum_nz["delta_log_loss"]
     d_br = sum_nz["delta_brier"]
@@ -355,6 +369,27 @@ def evaluate_paired_ai_ab(
     state["last_ab_n_nonzero"] = n_nz
     state["last_ab_delta_ll"] = d_ll
 
+    # Separate bucket guardrails (prevents soft news noise from disabling confirmed injury/lineup shocks)
+    for bucket_name, b_sum, lam_key, mode_key in (
+        ("hard", sum_hard, "active_lambda_hard", "mode_hard"),
+        ("soft", sum_soft, "active_lambda_soft", "mode_soft"),
+    ):
+        bn = b_sum["n"]
+        bd_ll = b_sum["delta_log_loss"]
+        b_ci = b_sum["ci90_low"]
+        b_cat = b_sum["catastrophic_misses"]
+        if state.get(mode_key) != "shadow":
+            if bn >= 12 and (
+                (bd_ll is not None and bd_ll > 0.012)
+                or (b_ci is not None and b_ci > 0.0)
+                or b_cat >= 2
+            ):
+                state[mode_key] = "shadow"
+                state[lam_key] = 0.0
+            elif bn >= 8 and (bd_ll is not None and bd_ll > 0.006):
+                state[mode_key] = "yellow_alert"
+                state[lam_key] = max(0.25, round(float(state.get(lam_key, 1.0)) * 0.5, 2))
+
     if state.get("mode") != "shadow":
         if n_nz >= 15 and (
             (d_ll is not None and d_ll > 0.010)
@@ -363,6 +398,10 @@ def evaluate_paired_ai_ab(
         ):
             state["mode"] = "shadow"
             state["active_lambda"] = 0.0
+            state["active_lambda_hard"] = 0.0
+            state["active_lambda_soft"] = 0.0
+            state["mode_hard"] = "shadow"
+            state["mode_soft"] = "shadow"
             state["kill_switch_triggered"] = True
             state["kill_switch_reason"] = (
                 f"RED ALERT Kill-Switch (n={n_nz}, ΔLL={d_ll:+.4f}, katast.={cat_misses}): "
@@ -384,6 +423,8 @@ def evaluate_paired_ai_ab(
         "n_shifted": sum_nz["n"],
         "paired_all": sum_all,
         "paired_nonzero": sum_nz,
+        "paired_hard": sum_hard,
+        "paired_soft": sum_soft,
         "calibration_state": state,
     }
     return ab_report, state, per_match_tag

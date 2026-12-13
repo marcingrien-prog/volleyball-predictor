@@ -116,6 +116,8 @@ BANNED_DOMAIN_SUBSTRINGS = (
     "reddit.com",
     "wykop.pl",
     "facebook.com/groups",
+    "mecze24.pl",
+    "meczyki.pl",
 )
 
 OLD_SEASON_RE = re.compile(
@@ -130,8 +132,9 @@ ROLE_PRESET_LOGIT_PL_M: Dict[str, float] = {
 
 
 def norm_ascii(text: str) -> str:
+    s = str(text or "").replace("ł", "l").replace("Ł", "L")
     return (
-        unicodedata.normalize("NFKD", str(text or ""))
+        unicodedata.normalize("NFKD", s)
         .encode("ascii", "ignore")
         .decode("ascii")
         .lower()
@@ -217,6 +220,9 @@ def build_club_aliases(club_id: str, team_name: str) -> List[str]:
     for alias, cid in PL_M_2026_27_ALIASES.items():
         if cid == club_id:
             aliases.add(alias)
+    # Prevent Jastrzebski Wegiel articles from binding to Barkom Kazany Lwow
+    if club_id == "pl_m_barkom_kazany_lwow":
+        aliases.discard("jastrzebie")
     return sorted(aliases)
 
 
@@ -228,28 +234,96 @@ def freshness_decay(missed_recent_matches: int) -> float:
     return round(max(0.0, 1.0 - 0.30 * m), 4)
 
 
+def _rank_to_live_shock_logit(rec: Dict[str, Any]) -> float:
+    """Calibrated Bayesian fallback shock from live 2026-27 statsPlayers.html rankings."""
+    pos = norm_ascii(str(rec.get("position_pl") or ""))
+    if "libero" in pos:
+        return -0.10
+    if "rozgrywajacy" in pos:
+        mvp_r = rec.get("mvp_rank")
+        if isinstance(mvp_r, int) and mvp_r <= 25:
+            return -0.22
+        return -0.175
+    sc = rec.get("score_rank")
+    mvp = rec.get("mvp_rank")
+    best_r = min([x for x in (sc, mvp) if isinstance(x, int) and x > 0], default=999)
+    if best_r <= 10:
+        return -0.30
+    if best_r <= 25:
+        return -0.24
+    if best_r <= 50:
+        return -0.18
+    if best_r <= 90:
+        return -0.14
+    if "srodkowy" in pos:
+        return -0.125
+    return -0.11
+
+
+def _lookup_live_2026_27_player(q: str) -> Optional[Dict[str, Any]]:
+    try:
+        from app.external_data_store import DEFAULT_LIVE_PMS_PATH, read_live_pms_latest
+
+        live_map = read_live_pms_latest(DEFAULT_LIVE_PMS_PATH)
+    except Exception:
+        return None
+    if not live_map:
+        return None
+    q_tokens = set(q.split())
+    matches: List[Dict[str, Any]] = []
+    for rec in live_map.values():
+        pn = _normalize_player_query(rec.get("player_name") or rec.get("player_norm") or "")
+        if not pn:
+            continue
+        if q == pn or q_tokens.issubset(set(pn.split())) or (len(q) >= 5 and q in pn):
+            matches.append(rec)
+    if len(matches) == 1:
+        r = matches[0]
+        return {
+            "player_name": _normalize_player_query(r.get("player_name") or ""),
+            "shock_logit": _rank_to_live_shock_logit(r),
+            "season": "2026-27",
+            "source": "live_2026_27_pms",
+            "club_id": r.get("club_id", ""),
+        }
+    return None
+
+
 def _lookup_player_shock(player_name: Optional[str]) -> Optional[Dict[str, Any]]:
     if not player_name or not str(player_name).strip():
         return None
     q = _normalize_player_query(player_name)
     if not q:
         return None
+
+    prior_hit: Optional[Dict[str, Any]] = None
     idx = _load_prior_season_player_shock_index("M", "2025-26")
     if q in idx:
-        return idx[q]
-    tk = " ".join(sorted(q.split()))
-    if tk in idx:
-        return idx[tk]
-    # Deduplicated token-subset / substring match (idx has 2 keys per player: canonical & token_key)
-    q_tokens = set(q.split())
-    uniq: Dict[str, Dict[str, Any]] = {}
-    for k, v in idx.items():
-        if q in k or q_tokens.issubset(set(str(v.get("token_key", k)).split())):
-            vtk = str(v.get("token_key", v["player_name"]))
-            if vtk not in uniq or str(v.get("season", "")) >= str(uniq[vtk].get("season", "")):
-                uniq[vtk] = v
-    if len(uniq) == 1:
-        return next(iter(uniq.values()))
+        prior_hit = idx[q]
+    else:
+        tk = " ".join(sorted(q.split()))
+        if tk in idx:
+            prior_hit = idx[tk]
+        else:
+            q_tokens = set(q.split())
+            uniq: Dict[str, Dict[str, Any]] = {}
+            for k, v in idx.items():
+                if q in k or q_tokens.issubset(set(str(v.get("token_key", k)).split())):
+                    vtk = str(v.get("token_key", v["player_name"]))
+                    if vtk not in uniq or str(v.get("season", "")) >= str(uniq[vtk].get("season", "")):
+                        uniq[vtk] = v
+            if len(uniq) == 1:
+                prior_hit = next(iter(uniq.values()))
+
+    live_hit = _lookup_live_2026_27_player(q)
+    if prior_hit is not None and live_hit is not None:
+        # Bayesian blend: 70% multi-season empirical PMS shock + 30% live 2026-27 usage rank
+        blended = 0.70 * float(prior_hit["shock_logit"]) + 0.30 * float(live_hit["shock_logit"])
+        return {**prior_hit, "shock_logit": round(blended, 4)}
+    if prior_hit is not None:
+        return prior_hit
+    if live_hit is not None:
+        return live_hit
     return None
 
 
@@ -337,6 +411,8 @@ def evaluate_factors_with_guardrails(
     match_time: str = "",
     now_utc: Optional[datetime] = None,
     ai_lambda: float = 1.0,
+    ai_lambda_hard: Optional[float] = None,
+    ai_lambda_soft: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Run all 3 deterministic validation gates (Temporal/Lock, Evidence/Entity, Quant/Calibration)
@@ -549,24 +625,50 @@ def evaluate_factors_with_guardrails(
             }
         )
 
-    # Gate 3b: Subadditive combination per team + two-tier shrinkage
+    # Gate 3b: Subadditive combination per team + two-tier shrinkage (separate Hard vs Soft lambdas)
     def _combine_subadditive(vals: List[float]) -> float:
         if not vals:
             return 0.0
         ordered = sorted(vals, key=lambda x: abs(x), reverse=True)
         return sum(v * (0.80**i) for i, v in enumerate(ordered))
 
-    team_deltas: Dict[str, float] = {}
+    eff_lam_global = max(0.0, min(1.0, float(ai_lambda)))
+    lam_hard_mult = (
+        max(0.0, min(1.0, float(ai_lambda_hard)))
+        if ai_lambda_hard is not None
+        else eff_lam_global
+    )
+    lam_soft_mult = (
+        max(0.0, min(1.0, float(ai_lambda_soft)))
+        if ai_lambda_soft is not None
+        else eff_lam_global
+    )
+
+    team_hard_raw: Dict[str, float] = {}
+    team_soft_raw: Dict[str, float] = {}
+    team_deltas_shadow: Dict[str, float] = {}
+    team_deltas_eff: Dict[str, float] = {}
+
     for side in ("home", "away"):
         d_hard = LAMBDA_HARD * _combine_subadditive(side_hard[side])
         d_soft = max(-MAX_ABS_SOFT_TEAM, min(MAX_ABS_SOFT_TEAM, LAMBDA_SOFT * _combine_subadditive(side_soft[side])))
-        team_deltas[side] = max(-MAX_ABS_AI_TEAM, min(MAX_ABS_AI_TEAM, d_hard + d_soft))
+        team_hard_raw[side] = d_hard
+        team_soft_raw[side] = d_soft
+        team_deltas_shadow[side] = max(-MAX_ABS_AI_TEAM, min(MAX_ABS_AI_TEAM, d_hard + d_soft))
+        team_deltas_eff[side] = max(
+            -MAX_ABS_AI_TEAM,
+            min(MAX_ABS_AI_TEAM, d_hard * lam_hard_mult + d_soft * lam_soft_mult),
+        )
 
-    raw_net_delta = team_deltas["home"] - team_deltas["away"]
+    raw_net_delta = team_deltas_shadow["home"] - team_deltas_shadow["away"]
+    eff_pre_cap_delta = team_deltas_eff["home"] - team_deltas_eff["away"]
+    hard_net_delta = team_hard_raw["home"] - team_hard_raw["away"]
+    soft_net_delta = team_soft_raw["home"] - team_soft_raw["away"]
 
     # Gate 3c: Pre-match Lock & Global Shrinkage & Hard Caps
     hard_cap = HARD_MAX_ABS_DELTA_LEADER_TIER1 if has_leader_2x_tier1 else HARD_MAX_ABS_DELTA_STANDARD
-    clipped_raw_delta = max(-hard_cap, min(hard_cap, raw_net_delta))
+    clipped_shadow_delta = max(-hard_cap, min(hard_cap, raw_net_delta))
+    clipped_eff_delta = max(-hard_cap, min(hard_cap, eff_pre_cap_delta))
 
     # Tail Guard: protect heavy favorites from overconfident Log-Loss blowups
     def _apply_tail_guard(delta: float, p_h: float) -> float:
@@ -580,28 +682,41 @@ def evaluate_factors_with_guardrails(
             return delta * ((p_h - 0.12) / 0.08)
         return delta
 
-    tail_guarded_delta = _apply_tail_guard(clipped_raw_delta, base_p_home)
-    shadow_delta_logit = round(tail_guarded_delta, 4)
+    tail_guarded_shadow = _apply_tail_guard(clipped_shadow_delta, base_p_home)
+    tail_guarded_eff = _apply_tail_guard(clipped_eff_delta, base_p_home)
+    shadow_delta_logit = round(tail_guarded_shadow, 4)
 
-    eff_lambda = max(0.0, min(1.0, float(ai_lambda)))
     if not eligible_for_ab:
         effective_delta = 0.0
+        context_delta_logit = 0.0
     else:
-        effective_delta = round(tail_guarded_delta * eff_lambda, 4)
+        effective_delta = round(tail_guarded_eff, 4)
+        # Properly shrunk + subadditive non-absence context delta (venue HCA + soft factors)
+        ctx_home_only = (
+            LAMBDA_HARD * delta_hca_home * lam_hard_mult
+            + team_soft_raw["home"] * lam_soft_mult
+        )
+        ctx_away_only = team_soft_raw["away"] * lam_soft_mult
+        ctx_net = max(-0.30, min(0.30, ctx_home_only - ctx_away_only))
+        context_delta_logit = round(_apply_tail_guard(ctx_net, base_p_home), 4)
 
     rd_delta = 0.0
-    if rd_contribs and eligible_for_ab and eff_lambda > 0.0:
+    eff_rd_lam = max(lam_hard_mult, lam_soft_mult)
+    if rd_contribs and eligible_for_ab and eff_rd_lam > 0.0:
         quad = math.sqrt(sum(u * u for u in rd_contribs))
-        rd_delta = round(min(MAX_DELTA_RD, quad * 0.35 * eff_lambda), 2)
+        rd_delta = round(min(MAX_DELTA_RD, quad * 0.35 * eff_rd_lam), 2)
 
     return {
         "kickoff_utc": kickoff_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "pre_match_locked_at_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ") if eligible_for_ab else None,
         "eligible_for_ab": eligible_for_ab,
         "raw_delta_logit": round(raw_net_delta, 4),
+        "hard_delta_logit": round(hard_net_delta * lam_hard_mult, 4) if eligible_for_ab else 0.0,
+        "soft_delta_logit": round(soft_net_delta * lam_soft_mult, 4) if eligible_for_ab else 0.0,
+        "context_delta_logit": context_delta_logit,
         "shadow_delta_logit": shadow_delta_logit,
         "effective_delta_logit": effective_delta,
-        "delta_hca_logit": round(delta_hca_home * eff_lambda, 4) if eligible_for_ab else 0.0,
+        "delta_hca_logit": round(delta_hca_home * lam_hard_mult, 4) if eligible_for_ab else 0.0,
         "delta_rd": rd_delta,
         "home_absent_tags": home_absent_tags,
         "away_absent_tags": away_absent_tags,

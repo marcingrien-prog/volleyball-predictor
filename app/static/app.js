@@ -3,7 +3,7 @@
    Zero build step, zero external CDNs, 100% wired to FastAPI Stage 3 engine.
    ========================================================================== */
 
-import { StaticVolleyballEngine } from "./static_engine.js?v=5.1";
+import { StaticVolleyballEngine } from "./static_engine.js?v=6.0";
 
 let staticEngine = null;
 
@@ -140,7 +140,7 @@ function showToast(msg, isError = false) {
 
 async function ensureStaticEngine() {
   if (staticEngine) return staticEngine;
-  const res = await fetch("/static/bundle.json?v=5.1", { cache: "no-cache" });
+  const res = await fetch("/static/bundle.json?v=6.0", { cache: "no-cache" });
   if (!res.ok) throw new Error("Brak pliku danych /static/bundle.json");
   const bundle = await res.json();
   staticEngine = new StaticVolleyballEngine(bundle);
@@ -333,6 +333,8 @@ function getFilteredMatches() {
     list = list.filter((m) => new Date(m.date + "T00:00:00") <= cutoff);
   } else if (state.matchFilter === "hits") {
     list = list.filter((m) => m.is_hit);
+  } else if (state.matchFilter === "premium") {
+    list = list.filter((m) => m.is_premium_zone);
   } else if (state.matchFilter === "ai_shifted") {
     list = list.filter((m) => m.ai_badge?.has_material_shift);
   } else if (/^\d{4}-\d{2}-\d{2}$/.test(state.matchFilter)) {
@@ -374,11 +376,13 @@ function renderMatchesView() {
   const all = state.bootstrap.matches || [];
   const uniqueDates = [...new Set(all.map((m) => m.date))].slice(0, 6);
   const hitCount = all.filter((m) => m.is_hit).length;
+  const premiumCount = all.filter((m) => m.is_premium_zone).length;
   const aiShiftCount = all.filter((m) => m.ai_badge?.has_material_shift).length;
 
   const pills = [
     { key: "all", label: `Wszystkie (${all.length})`, cls: "" },
     { key: "next7", label: "Najbliższe 7 dni", cls: "" },
+    { key: "premium", label: `🎯 Pewne 65%+ (${premiumCount})`, cls: "premium-pill" },
     { key: "hits", label: `★ Hity (${hitCount})`, cls: "hit-pill" },
     ...(aiShiftCount > 0 ? [{ key: "ai_shifted", label: `✦ Korekty AI (${aiShiftCount})`, cls: "ai-pill" }] : []),
     ...uniqueDates.map((d) => ({ key: d, label: formatShortDay(d), cls: "" })),
@@ -433,6 +437,9 @@ function renderMatchesView() {
         aiChipHtml = `<span class="mc-ai-ok">✦ AI OK</span>`;
       }
 
+      const premChipHtml = m.is_premium_zone ? `<span class="mc-premium-badge" title="Strefa Pewna ≥65% & RD≤112 (~81% trafień PL OOS)">🎯 PEWNY</span>` : "";
+      const protChipHtml = m.lineup_info?.status === "protocol_14" ? `<span class="mc-prot-badge">📋 14</span>` : "";
+
       return `
         <article class="match-card ${m.is_hit ? "is-hit" : ""}" data-match-id="${esc(m.match_id)}">
           <div class="mc-top">
@@ -469,7 +476,7 @@ function renderMatchesView() {
           </div>
           <div class="mc-footer">
             <span class="num">Śr. pkt ${num(m.tp.mean, 1)} · RD ${num(m.rd_sum, 0)} · H2H ${m.h2h_summary.home_wins}–${m.h2h_summary.away_wins}</span>
-            <span style="display:inline-flex; align-items:center; gap:7px;">${aiChipHtml}<span class="mc-cta">Analiza ›</span></span>
+            <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end;">${premChipHtml}${protChipHtml}${aiChipHtml}<span class="mc-cta">Analiza ›</span></span>
           </div>
         </article>
       `;
@@ -1624,9 +1631,14 @@ function renderAccuracyPanel() {
           </div>
         </div>
         <div class="acc-context-note" style="margin-top:8px;">
-          <span>Mecze z korektą AI (Δ ≠ 0): <strong>n=${nz.n || 0}</strong></span>
+          <span>Mecze z korektą AI (Δ ≠ 0): <strong>n=${nz.n || 0}</strong> (Hard: ${ab.paired_hard?.n || 0} · Soft: ${ab.paired_soft?.n || 0})</span>
           <span>Poprawa LL: <strong>${nz.ll_improved_count || 0}/${nz.n || 0}</strong></span>
         </div>
+        ${
+          cal.active_lambda_hard != null || cal.active_lambda_soft != null
+            ? `<div class="muted-xs" style="margin-top:4px;">Shrinkage rozdzielony: λ_hard=${cal.active_lambda_hard ?? cal.active_lambda ?? 1.0} (${esc(cal.mode_hard || "active")}) · λ_soft=${cal.active_lambda_soft ?? cal.active_lambda ?? 1.0} (${esc(cal.mode_soft || "active")})</div>`
+            : ""
+        }
         ${cal.kill_switch_reason ? `<div class="alert-box warn" style="margin-top:8px;">${esc(cal.kill_switch_reason)}</div>` : ""}
       </div>
     `;
@@ -2038,7 +2050,11 @@ function renderEvResultsHtml() {
       ${[...allFlags]
         .map(
           (f) =>
-            `<div class="alert-box ${f.includes("EV>25%") ? "danger" : "warn"}" style="margin-bottom:8px;">⚠️ ${esc(f)}</div>`
+            `<div class="alert-box ${f.includes("EV>25%") || f.includes("HOLD_CHECK_LINEUPS") ? "danger" : "warn"}" style="margin-bottom:8px;">⚠️ ${
+              f === "HOLD_CHECK_LINEUPS"
+                ? "HOLD: EV > 15% — sprawdź wyjściowe szóstki/absencje zanim zagrasz (stawka wstrzymana dla bezpieczeństwa)"
+                : esc(f)
+            }</div>`
         )
         .join("")}
 

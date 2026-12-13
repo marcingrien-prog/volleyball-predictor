@@ -2,9 +2,12 @@ name: Daily AI Match Intelligence (0 PLN)
 
 on:
   schedule:
-    # 10:30 UTC (11:30 CET), 12:30 UTC (13:30 CET), 15:00 UTC (16:00 CET) — pre-match Polish news & AI analysis
+    # Daily morning/midday pre-match Polish news & AI analysis (11:30 & 13:30 CET)
     - cron: "30 10,12 * * *"
-    - cron: "0 15 * * 5,6,0,1"
+    # Matchday pre-whistle protocol checks (Fri-Mon: 14:15, 17:00, 19:55 CET -> fast 5s NOOP if no match in T-90..T-20m)
+    - cron: "15 13 * * 5,6,0,1"
+    - cron: "0 16 * * 5,6,0,1"
+    - cron: "55 18 * * 5,6,0,1"
   workflow_dispatch:
     inputs:
       match_id:
@@ -37,10 +40,11 @@ jobs:
       - name: Install lightweight runtime dependencies
         run: pip install -r requirements-prod.txt
 
-      - name: Run 100% FREE AI Match Analyzer (Gemini Free Tier + PL RSS) & Publish
+      - name: Run 100% FREE AI Match Analyzer + Pre-Whistle Protocol Diff & Publish
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AI_ENABLE_DECISION_GATE: "1"
           HF_SPACE_REPO: ${{ vars.HF_SPACE_REPO || 'Stopiszon/plusliga-predictor' }}
           HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
         run: |
@@ -57,6 +61,7 @@ jobs:
           python deploy/sync_ai_insights.py \
             --horizon-days 4 \
             --mode auto \
+            --enable-decision-gate \
             --space-repo "$HF_SPACE_REPO" \
             --dataset-repo "$HF_DATASET_REPO" \
             $EXTRA_FLAGS

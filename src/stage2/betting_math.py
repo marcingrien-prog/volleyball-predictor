@@ -18,7 +18,9 @@ from src.stage2.metrics import gaussian_mixture_cdf
 DEFAULT_TAX_RATE: float = 0.12
 DEFAULT_KELLY_FRAC: float = 0.25
 DEFAULT_PER_MATCH_CAP: float = 0.030  # 3.0% bankroll correlated exposure cap per match_id
+DEFAULT_EV_HOLD_THRESHOLD: float = 0.15  # >15% EV -> HOLD_CHECK_LINEUPS (protects against stale/unpriced star injury)
 DEFAULT_EV_ANOMALY_THRESHOLD: float = 0.25  # 25% EV -> CHECK_LINEUPS warning
+MIN_EFF_ODDS_FOR_BET: float = 1.25  # Below 1.25 effective odds, tail overconfidence destroys ROI under 12% tax
 
 MARKET_KELLY_MULT: Dict[str, float] = {
     "ml": 1.00,
@@ -218,10 +220,20 @@ def price_market(
         flags: List[str] = []
         if ev > DEFAULT_EV_ANOMALY_THRESHOLD:
             flags.append("WARNING: EV>25% CHECK_LINEUPS")
+        if ev > DEFAULT_EV_HOLD_THRESHOLD:
+            flags.append("HOLD_CHECK_LINEUPS")
         if existing_match_exposure_pct > 0.0:
             flags.append(f"CORRELATED_MATCH_EXPOSURE({existing_match_exposure_pct*100:.2f}%)")
 
-        if ev >= min_ev and f_full > 0.0:
+        if ev > DEFAULT_EV_HOLD_THRESHOLD:
+            # Market anomaly guardrail: never blindly stake Kelly on suspicious >15% EV without lineup check
+            f_stake = 0.0
+            action = "HOLD_CHECK_LINEUPS"
+        elif ev >= min_ev and o_eff < MIN_EFF_ODDS_FOR_BET:
+            flags.append("MIN_ODDS_GUARD(<1.25)")
+            f_stake = 0.0
+            action = "PASS"
+        elif ev >= min_ev and f_full > 0.0:
             f_adj = float(kelly_frac) * m_rd * m_mode * m_mkt * m_shock * f_full
             f_stake = min(f_adj, max_single, rem_match_cap)
             action = "BET" if f_stake > 1e-5 else "CAP_REACHED"

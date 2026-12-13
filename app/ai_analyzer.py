@@ -61,12 +61,14 @@ logger = logging.getLogger("volleyball_app.ai_analyzer")
 
 POLSAT_RSS_URL = "https://www.polsatsport.pl/rss/siatkowka.xml"
 PLUSLIGA_NEWS_URL = "https://www.plusliga.pl/message/section/news.html"
+SIATKA_PLUSLIGA_URL = "https://siatka.org/pokaz/plusliga/"
 GOOGLE_NEWS_RSS_TMPL = (
     "https://news.google.com/rss/search?q={query}&hl=pl&gl=PL&ceid=PL:pl"
 )
 
 DEFAULT_PRIMARY_MODEL = "gemini-4-hydrogen"
 DEFAULT_FAST_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_DECISION_MODEL = "gemini-decision-1"
 
 _HTTP_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
@@ -74,9 +76,37 @@ _HTTP_HEADERS = {
 }
 
 
+# Note: do NOT filter bare "tauron liga" because siatka.org & plusliga.pl use "TAURON Liga" in men's 2026-27 slugs!
 _WOMEN_LEAGUE_NOISE_RE = re.compile(
-    r"(?:siatkarek|siatkarki|tauron\s+lig|liga\s+mistrzy[nń]|developres|chemik\s+police|budowlani\s+[lł][oó]d[zź]|lks\s+commercecon|bks\s+bostik|uni\s+opole|radomka)",
+    r"(?:tauron\s+liga\s+kobiet|siatkarek|siatkarki|liga\s+mistrzy[nń]|developres|chemik\s+police|budowlani\s+[lł][oó]d[zź]|lks\s+commercecon|bks\s+bostik|uni\s+opole|radomka|volleywroclaw|mks\s+kalisz|pa[lł]ac\s+bydgoszcz)",
     re.I,
+)
+
+_GARBAGE_ARTICLE_RE = re.compile(
+    r"(?:gdzie\s+ogl[aą]da[cć]|gdzie\s+transmisja|transmisja\s+tv|stream\s+online|skr[oó]t\s+meczu|relacja\s+live|wynik\s+na\s+[zż]ywo|kiedy\s+mecz\s+o\s+kt[oó]rej)",
+    re.I,
+)
+
+_HIGH_SIGNAL_KW = (
+    "kontuzj",
+    "uraz",
+    "absenc",
+    "chorob",
+    "wirus",
+    "nie zagra",
+    "wypad",
+    "powrot",
+    "wraca",
+    "liga mistrzow",
+    "challenge cup",
+    "puchar cev",
+    "puchar polski",
+    "trener",
+    "transfer",
+    "sklad",
+    "szostk",
+    "protokol",
+    "hala",
 )
 
 
@@ -142,6 +172,43 @@ class PolishVolleyballNewsCollector:
             logger.debug("Polsat Sport RSS fetch skipped: %s", exc)
         return out
 
+    def _fetch_siatka_plusliga_news(self, now_utc: datetime) -> List[Dict[str, Any]]:
+        """Direct 0-PLN HTML news collector from siatka.org/pokaz/plusliga/."""
+        out: List[Dict[str, Any]] = []
+        try:
+            html = self._fetch_text(SIATKA_PLUSLIGA_URL)
+            seen = set()
+            links = re.findall(
+                r'<a[^>]+href="(https://siatka\.org/pokaz/[^"]+)"[^>]*>(.*?)</a>',
+                html,
+                re.S | re.I,
+            )
+            for href, inner in links:
+                title = _strip_html(inner)
+                if len(title) < 20 or href in seen:
+                    continue
+                if "ranking-fivb" in href or "transfery-siatkarskie-05022025" in href:
+                    continue
+                if _WOMEN_LEAGUE_NOISE_RE.search(f"{title} {href}") or _GARBAGE_ARTICLE_RE.search(title):
+                    continue
+                seen.add(href)
+                out.append(
+                    {
+                        "title": title[:170],
+                        "url": href,
+                        "domain": "siatka.org",
+                        "published_at_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "needs_real_date": True,
+                        "snippet": title[:260],
+                        "retrieved_via": "html_siatka",
+                    }
+                )
+                if len(out) >= 35:
+                    break
+        except Exception as exc:
+            logger.debug("siatka.org/pokaz/plusliga fetch skipped: %s", exc)
+        return out
+
     def _fetch_plusliga_news(self, now_utc: datetime) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         try:
@@ -165,6 +232,7 @@ class PolishVolleyballNewsCollector:
                         "url": full_url,
                         "domain": "plusliga.pl",
                         "published_at_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "needs_real_date": True,
                         "snippet": title[:260],
                         "retrieved_via": "html_plusliga",
                     }
@@ -177,7 +245,7 @@ class PolishVolleyballNewsCollector:
 
     def _fetch_google_news_pl(self, home_team: str, away_team: str) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
-        # Build concise Polish club names for crisp search recall
+
         def _short(name: str) -> str:
             for pfx in (
                 "Podziemia Kredowe ",
@@ -195,20 +263,33 @@ class PolishVolleyballNewsCollector:
                     return name[len(pfx):].strip()
             return name.strip()
 
-        q_raw = f'("{_short(home_team)}" OR "{_short(away_team)}") PlusLiga when:10d'
-        url = GOOGLE_NEWS_RSS_TMPL.format(query=urllib.parse.quote(q_raw))
-        try:
-            xml_txt = self._fetch_text(url)
-            root = ET.fromstring(xml_txt)
-            for item in root.findall(".//item")[:15]:
-                title = _strip_html(item.findtext("title") or "")
-                link = (item.findtext("link") or "").strip()
-                pub = _parse_rss_date(item.findtext("pubDate"))
-                src_el = item.find("source")
-                src_url = src_el.attrib.get("url", "") if src_el is not None else ""
-                src_dom = extract_domain(src_url) if src_url else extract_domain(link)
-                desc = _strip_html(item.findtext("description") or "")[:360]
-                if title and link:
+        h_s = _short(home_team)
+        a_s = _short(away_team)
+        # Dual query: general PlusLiga coverage + high-recall injury/roster/CEV query (both 0 PLN!)
+        queries = (
+            (f'("{h_s}" OR "{a_s}") (PlusLiga OR "TAURON Liga") when:10d', 12),
+            (
+                f'("{h_s}" OR "{a_s}") (kontuzja OR uraz OR absencja OR chory OR "nie zagra" OR wraca OR skład OR CEV) when:10d',
+                10,
+            ),
+        )
+        seen_links = set()
+        for q_raw, lim in queries:
+            url = GOOGLE_NEWS_RSS_TMPL.format(query=urllib.parse.quote(q_raw))
+            try:
+                xml_txt = self._fetch_text(url)
+                root = ET.fromstring(xml_txt)
+                for item in root.findall(".//item")[:lim]:
+                    title = _strip_html(item.findtext("title") or "")
+                    link = (item.findtext("link") or "").strip()
+                    if not title or not link or link in seen_links:
+                        continue
+                    seen_links.add(link)
+                    pub = _parse_rss_date(item.findtext("pubDate"))
+                    src_el = item.find("source")
+                    src_url = src_el.attrib.get("url", "") if src_el is not None else ""
+                    src_dom = extract_domain(src_url) if src_url else extract_domain(link)
+                    desc = _strip_html(item.findtext("description") or "")[:360]
                     out.append(
                         {
                             "title": title[:170],
@@ -219,22 +300,57 @@ class PolishVolleyballNewsCollector:
                             "retrieved_via": "rss_google_news_pl",
                         }
                     )
-        except Exception as exc:
-            logger.debug("Google News PL RSS fetch skipped: %s", exc)
+            except Exception as exc:
+                logger.debug("Google News PL RSS fetch skipped: %s", exc)
         return out
 
-    def _enrich_article_snippet(self, url: str, domain: str) -> str:
-        """Optionally fetch concise article lead paragraphs from direct Tier-1 PL sites (0 PLN)."""
+    def _enrich_article_snippet_and_date(
+        self,
+        url: str,
+        domain: str,
+        *,
+        max_chars: int = 2200,
+    ) -> Tuple[str, Optional[str]]:
+        """
+        Fetch full signal-bearing paragraphs (up to 2,200 chars) AND exact `datePublished` ISO date
+        from direct Tier-1 PL sites (plusliga.pl, polsatsport.pl, siatka.org) at 0 PLN.
+        """
         if "news.google.com" in url or domain not in ("plusliga.pl", "polsatsport.pl", "siatka.org"):
-            return ""
+            return "", None
         try:
             html = self._fetch_text(url)
+            # 1. Extract real publication date (JSON-LD datePublished / article:published_time / <time datetime>)
+            real_pub: Optional[str] = None
+            for pat in (
+                r'"datePublished"\s*:\s*"([^"]+)"',
+                r'property="article:published_time"\s+content="([^"]+)"',
+                r'<time[^>]+datetime="([^"]+)"',
+            ):
+                m_dt = re.search(pat, html, re.I)
+                if m_dt:
+                    parsed_dt = parse_iso_utc(m_dt.group(1))
+                    if parsed_dt is not None:
+                        real_pub = parsed_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                        break
+
+            # 2. Extract paragraphs and prioritize injury / roster / CEV paragraphs before lead fill
             paras = re.findall(r"<p[^>]*>(.*?)</p>", html, flags=re.S | re.I)
             clean_p = [_strip_html(p) for p in paras]
-            good = [p for p in clean_p if len(p) >= 60 and "cookies" not in p.lower() and "polityka prywatności" not in p.lower()]
-            return " ".join(good[:3])[:480]
+            good = [
+                p
+                for p in clean_p
+                if len(p) >= 55
+                and "cookies" not in p.lower()
+                and "polityka prywatności" not in p.lower()
+                and "wszelkie prawa zastrzeżone" not in p.lower()
+            ]
+            priority_p = [p for p in good if any(k in norm_ascii(p) for k in _HIGH_SIGNAL_KW)]
+            other_p = [p for p in good if p not in priority_p]
+            ordered = (good[:2] + [p for p in priority_p if p not in good[:2]] + [p for p in other_p if p not in good[:2]])
+            joined = " ".join(ordered)[:max_chars]
+            return joined, real_pub
         except Exception:
-            return ""
+            return "", None
 
     def collect_for_match(
         self,
@@ -245,11 +361,15 @@ class PolishVolleyballNewsCollector:
         away_team: str,
         now_utc: Optional[datetime] = None,
         max_sources: int = 8,
-        enrich_top: int = 2,
+        enrich_top: int = 5,
     ) -> List[AiSourceItem]:
         now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
         if self._shared_pool is None:
-            self._shared_pool = self._fetch_polsat_rss() + self._fetch_plusliga_news(now)
+            self._shared_pool = (
+                self._fetch_polsat_rss()
+                + self._fetch_plusliga_news(now)
+                + self._fetch_siatka_plusliga_news(now)
+            )
 
         candidates = list(self._shared_pool) + self._fetch_google_news_pl(home_team, away_team)
         h_aliases = build_club_aliases(home_club_id, home_team)
@@ -270,34 +390,16 @@ class PolishVolleyballNewsCollector:
             if pub_dt is not None and (now - pub_dt) > timedelta(days=14):
                 continue
 
-            blob = norm_ascii(f"{item.get('title', '')} {item.get('snippet', '')}")
-            if _WOMEN_LEAGUE_NOISE_RE.search(f"{item.get('title', '')} {item.get('snippet', '')}"):
+            raw_text = f"{item.get('title', '')} {item.get('snippet', '')}"
+            if _WOMEN_LEAGUE_NOISE_RE.search(raw_text) or _GARBAGE_ARTICLE_RE.search(raw_text):
                 continue
+            blob = norm_ascii(raw_text)
             hits = sum(1 for al in all_aliases if al in blob)
             if hits == 0:
                 continue
             seen_urls.add(u)
 
-            # Prioritize Tier 1 + injury/CEV/cup keywords + freshness
-            kw_bonus = 2 if any(
-                k in blob
-                for k in (
-                    "kontuzj",
-                    "uraz",
-                    "absenc",
-                    "chorob",
-                    "wirus",
-                    "nie zagra",
-                    "powrot",
-                    "liga mistrzow",
-                    "challenge cup",
-                    "puchar cev",
-                    "puchar polski",
-                    "trener",
-                    "transfer",
-                    "sklad",
-                )
-            ) else 0
+            kw_bonus = 2 if any(k in blob for k in _HIGH_SIGNAL_KW) else 0
             tier_score = 3 if tier == "tier1" else 1
             age_hours = (now - pub_dt).total_seconds() / 3600.0 if pub_dt else 72.0
             scored.append((tier_score + kw_bonus + min(hits, 2), -age_hours, {**item, "source_tier": tier}))
@@ -306,20 +408,29 @@ class PolishVolleyballNewsCollector:
 
         sources: List[AiSourceItem] = []
         enriched_count = 0
-        for idx, (_, _, raw) in enumerate(scored[:max_sources], start=1):
+        for _, _, raw in scored[: max_sources + 3]:
+            if len(sources) >= max_sources:
+                break
             snippet = str(raw.get("snippet") or "")
+            pub_iso = raw.get("published_at_utc")
             if enriched_count < enrich_top and raw["source_tier"] == "tier1" and "news.google.com" not in raw["url"]:
-                lead = self._enrich_article_snippet(raw["url"], raw["domain"])
+                lead, real_pub = self._enrich_article_snippet_and_date(raw["url"], raw["domain"])
+                if real_pub:
+                    pub_iso = real_pub
+                    # Re-check freshness with real article datePublished (prevents old recycled articles!)
+                    real_dt = parse_iso_utc(real_pub)
+                    if real_dt is not None and (now - real_dt) > timedelta(days=14):
+                        continue
                 if lead:
                     snippet = lead
                     enriched_count += 1
             sources.append(
                 AiSourceItem(
-                    id=f"S{idx}",
+                    id=f"S{len(sources) + 1}",
                     title=str(raw["title"])[:175],
                     url=str(raw["url"])[:495],
                     domain=str(raw["domain"])[:115],
-                    published_at_utc=raw.get("published_at_utc"),
+                    published_at_utc=pub_iso,
                     source_tier=raw["source_tier"],
                     retrieved_via=str(raw.get("retrieved_via", "rss")),
                     snippet=snippet[:490],
@@ -462,6 +573,8 @@ def _call_gemini_interactions(
             "system_instruction": system_instruction,
             "store": False,
         }
+        if "gemini-4" in model:
+            kwargs["generation_config"] = {"thinking_level": "medium"}
         if use_google_search:
             kwargs["tools"] = [{"type": "google_search"}]
         if response_schema is not None and not use_google_search:
@@ -502,6 +615,8 @@ def _call_gemini_interactions(
         "system_instruction": system_instruction,
         "store": False,
     }
+    if "gemini-4" in model:
+        payload["generation_config"] = {"thinking_level": "medium"}
     if use_google_search:
         payload["tools"] = [{"type": "google_search"}]
     if response_schema is not None and not use_google_search:
@@ -538,12 +653,93 @@ def _call_gemini_interactions(
     return "".join(text_parts), citations
 
 
+def _verify_factor_with_gemini_decision_1(
+    *,
+    api_key: str,
+    factor: AiExtractedFactor,
+    evidence_text: str,
+    target_team: str,
+    today_iso: str,
+    timeout: float = 12.0,
+) -> Tuple[bool, str]:
+    """
+    100% FREE `gemini-decision-1` (v1beta Decisions API, 0 output tokens) 4-question `noul`
+    anti-hallucination gate. Fail-open on network/API errors so free pipeline never stalls.
+    """
+    if not api_key or not evidence_text.strip():
+        return True, "skip"
+    doc = (
+        f"TODAY: {today_iso} (PlusLiga 2026-27)\n"
+        f"PROPOSED FACTOR: category={factor.category}, team={target_team}, "
+        f"player={factor.player_name or 'N/A'}, status={factor.confirmation_status}, "
+        f"quote={factor.evidence_quote}\n"
+        f"EVIDENCE:\n{evidence_text[:2400]}"
+    )
+    questions = {
+        "is_current_season": {
+            "type": "noul",
+            "instructions": "Does the evidence clearly refer to the current 2026-27 season (not 2024-25 or 2025-26)?",
+        },
+        "is_confirmed_fact": {
+            "type": "noul",
+            "instructions": "Does the evidence confirm a concrete pre-match absence/event rather than vague speculation or rumor?",
+        },
+        "matches_target_team": {
+            "type": "noul",
+            "instructions": f"Does the evidence directly apply to {target_team} (men's PlusLiga, not another club or women's team)?",
+        },
+        "is_new_non_form": {
+            "type": "noul",
+            "instructions": "Is this a fresh non-standings factor (new injury, return, CEV fatigue, venue, rotation) rather than general league form/table?",
+        },
+    }
+
+    answers: Dict[str, Tuple[float, float]] = {}
+    try:
+        from google import genai  # type: ignore
+
+        client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+        res = client.decisions.create(
+            model=DEFAULT_DECISION_MODEL,
+            input=doc,
+            questions=questions,
+        )
+        for qk, ans in (getattr(res, "answers", None) or {}).items():
+            p_yes = getattr(ans, "noul", None)
+            conf = getattr(ans, "confidence", 0.0)
+            if p_yes is not None:
+                answers[str(qk)] = (float(p_yes), float(conf or 0.0))
+    except Exception:
+        # REST v1beta fallback (0 extra deps)
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                resp = client.post(
+                    "https://generativelanguage.googleapis.com/v1beta/decisions",
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json={"model": DEFAULT_DECISION_MODEL, "input": doc, "questions": questions},
+                )
+                resp.raise_for_status()
+                raw_ans = resp.json().get("answers") or {}
+                for qk, ans in raw_ans.items():
+                    if isinstance(ans, dict) and ans.get("noul") is not None:
+                        answers[str(qk)] = (float(ans["noul"]), float(ans.get("confidence", 0.0)))
+        except Exception:
+            return True, "decision_api_unavailable_fail_open"
+
+    for qk, (p_yes, conf) in answers.items():
+        if p_yes < 0.45 and conf >= 0.65:
+            return False, f"REJECT_DECISION_API_{qk.upper()}(p={p_yes:.2f})"
+    return True, "verified"
+
+
 def _build_extraction_prompts(
     *,
     match_detail: Dict[str, Any],
     sources: Sequence[AiSourceItem],
     today_iso: str,
     research_notes: str = "",
+    roster_context: str = "",
+    deterministic_context: str = "",
 ) -> Tuple[str, str]:
     system_instruction = (
         "Jesteś elitarnym analitykiem ilościowym siatkówki (PlusLiga 2026-27) współpracującym ze skalibrowanym "
@@ -589,6 +785,14 @@ def _build_extraction_prompts(
         f"- H2H: {h2h.get('home_wins', 0)}:{h2h.get('away_wins', 0)} (łącznie {h2h.get('total', 0)} meczów)\n\n"
         f"ZAMKNIĘTY REJESTR ZWERYFIKOWANYCH ŹRÓDEŁ (cytuj wyłącznie ID S1..Sn):\n{sources_block}\n"
     )
+    if roster_context:
+        prompt += f"\nKADRY LIVE 2026-27 (pomoc w weryfikacji nazwisk i ról):\n{roster_context[:900]}\n"
+    if deterministic_context:
+        prompt += (
+            "\nZWERYFIKOWANE FAKTY DETERMINISTYCZNE (protokół meczowy / kalendarz CEV-PP — "
+            "już ujęte przez silnik quant, opisz je w narracji BEZ ponownego dublowania w `factors`):\n"
+            f"{deterministic_context[:800]}\n"
+        )
     if research_notes:
         prompt += f"\nDODATKOWE NOTATKI Z WYSZUKIWARKI:\n{research_notes[:1800]}\n"
     prompt += "\nZwróć wyłącznie poprawny JSON zgodny ze schematem `AiLlmExtractionPayload`."
@@ -626,8 +830,15 @@ class MatchAiAnalyzer:
         tp_model: Any,
         mode: str = "auto",
         ai_lambda: float = 1.0,
+        ai_lambda_hard: Optional[float] = None,
+        ai_lambda_soft: Optional[float] = None,
         now_utc: Optional[datetime] = None,
         pre_fetched_sources: Optional[List[AiSourceItem]] = None,
+        deterministic_factors: Optional[List[AiExtractedFactor]] = None,
+        deterministic_sources: Optional[List[AiSourceItem]] = None,
+        roster_context: str = "",
+        deterministic_context: str = "",
+        use_decision_gate: bool = False,
     ) -> AiMatchInsightRecord:
         now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
         today_iso = now.strftime("%Y-%m-%d")
@@ -657,6 +868,11 @@ class MatchAiAnalyzer:
             )
         )
         sources_by_id: Dict[str, AiSourceItem] = {s.id: s for s in sources}
+        if deterministic_sources:
+            for ds in deterministic_sources:
+                if ds.id not in sources_by_id:
+                    sources.append(ds)
+                    sources_by_id[ds.id] = ds
 
         want_search = (
             mode == "hybrid"
@@ -720,6 +936,8 @@ class MatchAiAnalyzer:
                 sources=sources,
                 today_iso=today_iso,
                 research_notes=research_notes,
+                roster_context=roster_context,
+                deterministic_context=deterministic_context,
             )
             schema = AiLlmExtractionPayload.model_json_schema()
 
@@ -744,8 +962,45 @@ class MatchAiAnalyzer:
                     extra_warnings.append(f"LLM_FALLBACK({candidate_model}): {type(exc).__name__}")
                     continue
 
-        # 3. Run Deterministic Quant & Anti-Hallucination Guardrails (Gates 1-3)
-        factors_in: List[AiExtractedFactor] = list(llm_payload.factors) if llm_payload else []
+        # 3. Merge deterministic pre-whistle/CEV factors + optional FREE gemini-decision-1 verification gate
+        llm_factors: List[AiExtractedFactor] = list(llm_payload.factors) if llm_payload else []
+        det_factors: List[AiExtractedFactor] = list(deterministic_factors or [])
+        det_keys = {(f.side, f.category) for f in det_factors}
+
+        verified_llm_factors: List[AiExtractedFactor] = []
+        decision_rejected: List[Dict[str, Any]] = []
+        for f in llm_factors:
+            # Prevent double-counting deterministic CEV/lineup factors already injected by Python
+            if (f.side, f.category) in det_keys and f.category in ("european_cup_fatigue", "venue_hca_change"):
+                continue
+            if use_decision_gate and self.api_key and f.source_ids:
+                ev_txt = " | ".join(
+                    f"{sources_by_id[sid].title}: {sources_by_id[sid].snippet}"
+                    for sid in f.source_ids
+                    if sid in sources_by_id
+                )
+                target_t = home_team if f.side == "home" else away_team
+                ok_dec, dec_reason = _verify_factor_with_gemini_decision_1(
+                    api_key=self.api_key,
+                    factor=f,
+                    evidence_text=ev_txt,
+                    target_team=target_t,
+                    today_iso=today_iso,
+                )
+                if not ok_dec:
+                    decision_rejected.append(
+                        {
+                            "category": f.category,
+                            "side": f.side,
+                            "player_name": f.player_name,
+                            "label_pl": f.label_pl or f.category,
+                            "reason": dec_reason,
+                        }
+                    )
+                    continue
+            verified_llm_factors.append(f)
+
+        factors_in = det_factors + verified_llm_factors
         guard = evaluate_factors_with_guardrails(
             factors=factors_in,
             sources_by_id=sources_by_id,
@@ -758,7 +1013,11 @@ class MatchAiAnalyzer:
             match_time=match_time,
             now_utc=now,
             ai_lambda=ai_lambda,
+            ai_lambda_hard=ai_lambda_hard,
+            ai_lambda_soft=ai_lambda_soft,
         )
+        if decision_rejected:
+            guard["factors_rejected"] = list(guard["factors_rejected"]) + decision_rejected
 
         # 4. Project through frozen 1C engine (100% coherence)
         eff_delta = float(guard["effective_delta_logit"])
@@ -786,13 +1045,8 @@ class MatchAiAnalyzer:
             )
             shadow_ai_1c = serialize_compact_1c_snapshot(sh_snap, base_p_home=base_p_home)
 
-        # Compute non-absence context delta (used when user manually overrides absences)
-        ctx_delta = sum(
-            float(f["impact_logit_home"])
-            for f in guard["factors_accepted"]
-            if f["category"] != "injury_absence"
-        )
-        ctx_delta = round(max(-0.30, min(0.30, ctx_delta * float(ai_lambda))), 4)
+        # Properly shrunk + subadditive non-absence context delta (single source of truth from guardrails)
+        ctx_delta = float(guard.get("context_delta_logit", 0.0))
 
         # 5. Polish Narrative + Narrative Number Guard (Gate 4)
         det_narr = _build_deterministic_polish_narrative(

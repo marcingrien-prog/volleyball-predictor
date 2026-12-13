@@ -1,13 +1,13 @@
-const CACHE_NAME = "plusliga-oled-v5.1";
+const CACHE_NAME = "plusliga-oled-v6.0";
 const APP_SHELL = [
   "/",
-  "/manifest.webmanifest?v=5.1",
-  "/static/styles.css?v=5.1",
-  "/static/app.js?v=5.1",
-  "/static/static_engine.js?v=5.1",
-  "/static/icon.svg?v=5.1",
-  "/static/icon-192.png?v=5.1",
-  "/static/icon-512.png?v=5.1"
+  "/manifest.webmanifest?v=6.0",
+  "/static/styles.css?v=6.0",
+  "/static/app.js?v=6.0",
+  "/static/static_engine.js?v=6.0",
+  "/static/icon.svg?v=6.0",
+  "/static/icon-192.png?v=6.0",
+  "/static/icon-512.png?v=6.0"
 ];
 
 self.addEventListener("install", (event) => {
