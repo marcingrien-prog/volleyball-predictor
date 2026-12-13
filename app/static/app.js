@@ -3,7 +3,7 @@
    Zero build step, zero external CDNs, 100% wired to FastAPI Stage 3 engine.
    ========================================================================== */
 
-import { StaticVolleyballEngine } from "./static_engine.js?v=7.0";
+import { StaticVolleyballEngine } from "./static_engine.js?v=7.1";
 import {
   getClubMeta,
   shortClubName,
@@ -13,7 +13,7 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.0";
+} from "./ui_components.js?v=7.1";
 
 let staticEngine = null;
 
@@ -169,7 +169,7 @@ function applyTheme(theme) {
 
 async function ensureStaticEngine() {
   if (staticEngine) return staticEngine;
-  const res = await fetch("/static/bundle.json?v=7.0", { cache: "no-cache" });
+  const res = await fetch("/static/bundle.json?v=7.1", { cache: "no-cache" });
   if (!res.ok) throw new Error("Brak pliku danych /static/bundle.json");
   const bundle = await res.json();
   staticEngine = new StaticVolleyballEngine(bundle);

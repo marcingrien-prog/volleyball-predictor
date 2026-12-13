@@ -7,7 +7,7 @@
    - True 3-Modal Gaussian Density Curve (SVG + 60 FPS ClipPath O/U slider)
    ========================================================================== */
 
-export const ASSET_VERSION = "7.0";
+export const ASSET_VERSION = "7.1";
 
 export const CLUB_BRANDING = {
   pl_m_luk_lublin: {
@@ -224,9 +224,9 @@ export function renderSemiGaugeSvg(pHome, pRawHome = null, showRawMarker = false
   const ph = Math.min(Math.max(Number(pHome || 0.5), 0.01), 0.99);
   const pa = 1 - ph;
   const cx = 110;
-  const cy = 96;
-  const r = 74;
-  // Semicircle path from left (36,96) -> top -> right (184,96) with pathLength="100"
+  const cy = 84;
+  const r = 68;
+  // Semicircle path from left (42,84) -> top -> right (178,84) with pathLength="100"
   const arcD = `M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`;
   const homeLen = (ph * 100).toFixed(2);
   const awayLen = (pa * 100).toFixed(2);
@@ -236,16 +236,16 @@ export function renderSemiGaugeSvg(pHome, pRawHome = null, showRawMarker = false
   if (showRawMarker && pRawHome != null && Math.abs(Number(pRawHome) - ph) >= 0.005) {
     const pr = Math.min(Math.max(Number(pRawHome), 0.02), 0.98);
     const angleRad = Math.PI * (1 - pr); // pi = left (0%), 0 = right (100%)
-    const x1 = (cx + (r - 9) * Math.cos(angleRad)).toFixed(1);
-    const y1 = (cy - (r - 9) * Math.sin(angleRad)).toFixed(1);
-    const x2 = (cx + (r + 9) * Math.cos(angleRad)).toFixed(1);
-    const y2 = (cy - (r + 9) * Math.sin(angleRad)).toFixed(1);
+    const x1 = (cx + (r - 8.5) * Math.cos(angleRad)).toFixed(1);
+    const y1 = (cy - (r - 8.5) * Math.sin(angleRad)).toFixed(1);
+    const x2 = (cx + (r + 8.5) * Math.cos(angleRad)).toFixed(1);
+    const y2 = (cy - (r + 8.5) * Math.sin(angleRad)).toFixed(1);
     rawMarkerSvg = `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" opacity="0.92"><title>Surowa 1C: ${(pr * 100).toFixed(1)}%</title></line>`;
   }
 
   return `
     <div class="hero-gauge-wrap">
-      <svg class="hero-gauge-svg" viewBox="0 0 220 112" aria-label="Szanse 1/2">
+      <svg class="hero-gauge-svg" viewBox="0 0 220 96" aria-label="Szanse 1/2">
         <defs>
           <linearGradient id="gauge-home-g" x1="0" y1="0" x2="1" y2="0">
             <stop offset="0%" stop-color="var(--home)"/>
@@ -256,19 +256,18 @@ export function renderSemiGaugeSvg(pHome, pRawHome = null, showRawMarker = false
             <stop offset="100%" stop-color="var(--away-strong, var(--away))"/>
           </linearGradient>
         </defs>
-        <path d="${arcD}" fill="none" stroke="var(--gauge-track, rgba(255,255,255,0.08))" stroke-width="12" stroke-linecap="round"/>
-        <path d="${arcD}" pathLength="100" fill="none" stroke="url(#gauge-home-g)" stroke-width="12" stroke-linecap="round"
+        <path d="${arcD}" fill="none" stroke="var(--gauge-track, rgba(255,255,255,0.08))" stroke-width="11" stroke-linecap="round"/>
+        <path d="${arcD}" pathLength="100" fill="none" stroke="url(#gauge-home-g)" stroke-width="11" stroke-linecap="round"
               stroke-dasharray="${homeLen} 100" class="gauge-arc-home"/>
-        <path d="${arcD}" pathLength="100" fill="none" stroke="url(#gauge-away-g)" stroke-width="12" stroke-linecap="round"
+        <path d="${arcD}" pathLength="100" fill="none" stroke="url(#gauge-away-g)" stroke-width="11" stroke-linecap="round"
               stroke-dasharray="${awayLen} 100" stroke-dashoffset="-${homeLen}" class="gauge-arc-away"/>
         ${rawMarkerSvg}
+        <text x="${cx}" y="${cy - 8}" text-anchor="middle" class="gauge-inner-label">1 / 2</text>
       </svg>
-      <div class="hero-gauge-center">
-        <div class="hero-gauge-pcts">
-          <span class="g-home">${(ph * 100).toFixed(1)}%</span>
-          <span class="g-sep">:</span>
-          <span class="g-away">${(pa * 100).toFixed(1)}%</span>
-        </div>
+      <div class="hero-gauge-pcts">
+        <span class="g-home">${(ph * 100).toFixed(1)}%</span>
+        <span class="g-sep">:</span>
+        <span class="g-away">${(pa * 100).toFixed(1)}%</span>
       </div>
     </div>
   `;

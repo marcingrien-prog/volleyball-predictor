@@ -2664,7 +2664,7 @@ input:focus, select:focus {
 }
 .hero7-duel {
   display: grid;
-  grid-template-columns: 1fr 1.25fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(128px, 1.38fr) minmax(0, 1fr);
   align-items: center;
   gap: 6px;
 }
@@ -2695,28 +2695,36 @@ input:focus, select:focus {
   gap: 3px;
 }
 .hero-gauge-wrap {
-  position: relative;
   width: 100%;
-  max-width: 158px;
+  max-width: 152px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
 }
 .hero-gauge-svg {
   width: 100%;
+  max-width: 138px;
   height: auto;
   display: block;
 }
-.hero-gauge-center {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 8px;
-  text-align: center;
+.gauge-inner-label {
+  fill: var(--muted);
+  font-size: 14px;
+  font-weight: 750;
+  letter-spacing: 1.5px;
+  font-family: inherit;
 }
 .hero-gauge-pcts {
   display: inline-flex;
   align-items: baseline;
+  justify-content: center;
   gap: 4px;
-  font-size: 15px;
+  white-space: nowrap;
+  font-size: clamp(13.5px, 3.8vw, 15.5px);
   font-weight: 850;
+  line-height: 1.15;
+  margin-top: 2px;
   font-variant-numeric: tabular-nums;
 }
 .hero-gauge-pcts .g-home { color: var(--home-strong, var(--home)); }
@@ -3203,6 +3211,7 @@ html[data-theme="light"] .card-hero-v7 .hero7-top-chip {
 }
 html[data-theme="light"] .card-hero-v7 .hero-gauge-pcts .g-home { color: #00E5B8; }
 html[data-theme="light"] .card-hero-v7 .hero-gauge-pcts .g-away { color: #38BDF8; }
+html[data-theme="light"] .card-hero-v7 .gauge-inner-label { fill: #94A3B8; }
 html[data-theme="light"] .card-hero-v7 .club-medallion,
 html[data-theme="light"] .hit-featured-card .club-medallion {
   background: rgba(255, 255, 255, 0.12);
