@@ -3286,3 +3286,150 @@ html[data-theme="light"] .mc-premium-badge {
 html[data-theme="light"] .ai-shift-strip {
   color: #FCD34D;
 }
+
+/* ==========================================================================
+   v7.2 — Stage 8 Wave 1: Min Playable Odds, 1C Set Markets, Ledger Tools
+   ========================================================================== */
+.mc7-min-odds {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  justify-content: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+.mc7-min-odds strong {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.min-odds-pill {
+  margin-top: 4px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(0, 229, 184, 0.12);
+  border: 1px solid rgba(0, 229, 184, 0.32);
+  color: #CCFBF1;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.min-odds-pill strong { color: #00E5B8; }
+
+.tap-mkt {
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease;
+}
+.tap-mkt:active {
+  transform: scale(0.985);
+}
+
+.mkt-1c-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+.mkt-1c-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.mkt-1c-tile:active {
+  border-color: var(--home);
+  transform: scale(0.985);
+}
+.mkt-1c-lbl {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+  line-height: 1.25;
+}
+.mkt-1c-val {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--text);
+}
+.mkt-1c-sub {
+  font-size: 11px;
+  color: var(--muted);
+}
+.mkt-1c-sub strong {
+  color: var(--away);
+}
+
+.ou-box-min {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ev-mkt-pills {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+  background: var(--bg-oled);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 4px;
+}
+.ev-mkt-pills .seg-btn {
+  padding: 7px 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ledger-tools-card {
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.ledger-tools-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ledger-auto-br {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+}
+.ledger-tools-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+html[data-theme="light"] .ev-mkt-pills {
+  background: #E2E8F0;
+  border-color: #CBD5E1;
+}
+html[data-theme="light"] .mkt-1c-tile {
+  background: #F8FAFC;
+  border-color: #CBD5E1;
+}
+html[data-theme="light"] .mkt-1c-sub strong {
+  color: #047857;
+}
+html[data-theme="light"] .mc7-min-odds strong {
+  color: #0F172A;
+}

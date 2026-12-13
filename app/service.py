@@ -16,6 +16,7 @@ import math
 import os
 import threading
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -228,6 +229,7 @@ class VolleyballAppService:
         self._ai_analyzer: Optional[MatchAiAnalyzer] = None
         self._prematch_lineups: Dict[str, Dict[str, Any]] = {}
         self._external_cups: Dict[str, Dict[str, Any]] = {}
+        self._settled_results_2026_27: Dict[str, Dict[str, Any]] = {}
 
     def initialize(self) -> None:
         """Startup initialization: pull remote live files if configured, ensure fresh forecasts, warm cache."""
@@ -391,11 +393,42 @@ class VolleyballAppService:
             **benchmarks,
         }
 
+        settled_results: Dict[str, Dict[str, Any]] = {}
+        for r in s26.itertuples(index=False):
+            mid = str(r.match_id)
+            hs = int(r.home_sets)
+            as_ = int(r.away_sets)
+            tp_raw = getattr(r, "total_points_true", np.nan)
+            tp_val = int(round(float(tp_raw))) if (tp_raw is not None and pd.notna(tp_raw) and np.isfinite(float(tp_raw))) else None
+            settled_results[mid] = {
+                "status": "played",
+                "date": str(r.date),
+                "home_sets": hs,
+                "away_sets": as_,
+                "total_points_true": tp_val,
+            }
+        for rec in read_live_records(self.config.live_results_path):
+            mid = str(rec.get("match_id") or "")
+            st = str(rec.get("status") or "").lower()
+            if not mid:
+                continue
+            if st == "walkover":
+                settled_results[mid] = {
+                    "status": "walkover",
+                    "date": str(rec.get("date") or ""),
+                    "home_sets": int(rec.get("home_sets") or 0),
+                    "away_sets": int(rec.get("away_sets") or 0),
+                    "total_points_true": None,
+                }
+            elif st == "played" and mid in settled_results and rec.get("set_scores"):
+                settled_results[mid]["set_scores"] = list(rec["set_scores"])
+
         with self._cache_lock:
             self._club_map = club_map
             self._team_stats = team_stats
             self._h2h_index = h2h_pairs
             self._model_accuracy = model_accuracy
+            self._settled_results_2026_27 = settled_results
 
     def _load_static_accuracy_benchmarks(self) -> Dict[str, Any]:
         bench_path = Path(__file__).resolve().parent / "model_accuracy_benchmarks.json"
@@ -864,6 +897,8 @@ class VolleyballAppService:
             "ledger_report": _py(ledger_rep),
             "ledger_entries": _py(ledger_entries),
             "live_records": _py(live_records),
+            "settled_results": _py(self._settled_results_2026_27),
+            "bundle_generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "audit_log": self._read_audit_entries(limit=10),
             "model_accuracy": _py(self._model_accuracy),
         }
@@ -1088,6 +1123,37 @@ class VolleyballAppService:
             else:
                 probs = [float(snap["p_home_m15"]), 1.0 - float(snap["p_home_m15"])]
                 labels = ["home_m15", "away_p15"]
+        elif mkt == "hcp_m25":
+            if len(req.odds) != 2:
+                raise ValueError("Rynek Handicap ±2.5 wymaga dokładnie 2 kursów.")
+            if req.side == "away":
+                p_a25 = float(snap["p_0_3"])
+                probs = [p_a25, 1.0 - p_a25]
+                labels = ["away_m25", "home_p25"]
+            else:
+                p_h25 = float(snap["p_3_0"])
+                probs = [p_h25, 1.0 - p_h25]
+                labels = ["home_m25", "away_p25"]
+        elif mkt == "sets_ou_35":
+            if len(req.odds) != 2:
+                raise ValueError("Rynek O/U 3.5 setów (Obie wygrają seta) wymaga dokładnie 2 kursów.")
+            p_u35 = float(snap["p_3sets"]) if "p_3sets" in snap else float(snap["tp_w3"])
+            probs = [1.0 - p_u35, p_u35]
+            labels = ["over_3.5", "under_3.5"]
+        elif mkt == "sets_ou_45":
+            if len(req.odds) != 2:
+                raise ValueError("Rynek O/U 4.5 setów (Tie-break) wymaga dokładnie 2 kursów.")
+            p_o45 = float(snap["p_5sets"]) if "p_5sets" in snap else float(snap["tp_w5"])
+            probs = [p_o45, 1.0 - p_o45]
+            labels = ["over_4.5", "under_4.5"]
+        elif mkt == "sets_3way":
+            if len(req.odds) != 3:
+                raise ValueError("Rynek Dokładna liczba setów wymaga dokładnie 3 kursów [3 sety, 4 sety, 5 setów].")
+            p3 = float(snap["p_3sets"]) if "p_3sets" in snap else float(snap["tp_w3"])
+            p4 = float(snap["p_4sets"]) if "p_4sets" in snap else float(snap["tp_w4"])
+            p5 = float(snap["p_5sets"]) if "p_5sets" in snap else float(snap["tp_w5"])
+            probs = [p3, p4, p5]
+            labels = ["3_sets", "4_sets", "5_sets"]
         elif mkt == "exact":
             if len(req.odds) != 6:
                 raise ValueError("Rynek Dokładny Wynik wymaga dokładnie 6 kursów (3:0, 3:1, 3:2, 2:3, 1:3, 0:3).")
@@ -1247,6 +1313,34 @@ class VolleyballAppService:
                 return float(snap["p_away_m15"])
             if sel in ("home_p15", "home+1.5", "1+1.5"):
                 return 1.0 - float(snap["p_away_m15"])
+        elif mkt == "hcp_m25":
+            if sel in ("home_m25", "home-2.5", "1-2.5"):
+                return float(snap["p_3_0"])
+            if sel in ("away_p25", "away+2.5", "2+2.5"):
+                return 1.0 - float(snap["p_3_0"])
+            if sel in ("away_m25", "away-2.5", "2-2.5"):
+                return float(snap["p_0_3"])
+            if sel in ("home_p25", "home+2.5", "1+2.5"):
+                return 1.0 - float(snap["p_0_3"])
+        elif mkt == "sets_ou_35":
+            p_u35 = float(snap["p_3sets"]) if "p_3sets" in snap else float(snap["tp_w3"])
+            if sel in ("over_3.5", "over3.5", "btts_yes", "obie_tak", "tak"):
+                return 1.0 - p_u35
+            if sel in ("under_3.5", "under3.5", "btts_no", "obie_nie", "nie"):
+                return p_u35
+        elif mkt == "sets_ou_45":
+            p_o45 = float(snap["p_5sets"]) if "p_5sets" in snap else float(snap["tp_w5"])
+            if sel in ("over_4.5", "over4.5", "tb_yes", "tiebreak_tak"):
+                return p_o45
+            if sel in ("under_4.5", "under4.5", "tb_no", "tiebreak_nie"):
+                return 1.0 - p_o45
+        elif mkt == "sets_3way":
+            if sel in ("3_sets", "3", "3_sety"):
+                return float(snap["p_3sets"]) if "p_3sets" in snap else float(snap["tp_w3"])
+            if sel in ("4_sets", "4", "4_sety"):
+                return float(snap["p_4sets"]) if "p_4sets" in snap else float(snap["tp_w4"])
+            if sel in ("5_sets", "5", "5_sety"):
+                return float(snap["p_5sets"]) if "p_5sets" in snap else float(snap["tp_w5"])
         elif mkt == "exact":
             norm = sel.replace("-", ":")
             for lbl, col in EXACT_COLS:

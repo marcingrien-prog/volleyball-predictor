@@ -194,6 +194,35 @@ def _evaluate_bet_outcome(bet: Dict[str, Any], result_rec: Dict[str, Any]) -> Op
             return "won" if (as_ - hs) >= 2 else "lost"
         if sel in ("home_p15", "home+1.5", "1+1.5"):
             return "won" if (as_ - hs) < 2 else "lost"
+    elif mkt == "hcp_m25":
+        if sel in ("home_m25", "home-2.5", "1-2.5"):
+            return "won" if (hs == 3 and as_ == 0) else "lost"
+        if sel in ("away_p25", "away+2.5", "2+2.5"):
+            return "won" if as_ >= 1 else "lost"
+        if sel in ("away_m25", "away-2.5", "2-2.5"):
+            return "won" if (as_ == 3 and hs == 0) else "lost"
+        if sel in ("home_p25", "home+2.5", "1+2.5"):
+            return "won" if hs >= 1 else "lost"
+    elif mkt == "sets_ou_35":
+        tot_sets = hs + as_
+        if sel in ("over_3.5", "over3.5", "btts_yes", "obie_tak", "tak"):
+            return "won" if tot_sets >= 4 else "lost"
+        if sel in ("under_3.5", "under3.5", "btts_no", "obie_nie", "nie"):
+            return "won" if tot_sets == 3 else "lost"
+    elif mkt == "sets_ou_45":
+        tot_sets = hs + as_
+        if sel in ("over_4.5", "over4.5", "tb_yes", "tiebreak_tak"):
+            return "won" if tot_sets == 5 else "lost"
+        if sel in ("under_4.5", "under4.5", "tb_no", "tiebreak_nie"):
+            return "won" if tot_sets <= 4 else "lost"
+    elif mkt == "sets_3way":
+        tot_sets = hs + as_
+        if sel in ("3_sets", "3", "3_sety"):
+            return "won" if tot_sets == 3 else "lost"
+        if sel in ("4_sets", "4", "4_sety"):
+            return "won" if tot_sets == 4 else "lost"
+        if sel in ("5_sets", "5", "5_sety"):
+            return "won" if tot_sets == 5 else "lost"
     elif mkt == "exact":
         actual = f"{hs}:{as_}"
         return "won" if sel.replace("-", ":") == actual else "lost"

@@ -27,9 +27,12 @@ class OuRequest(BaseModel):
     ai_mode: AiMode = "off"
 
 
+MarketType = Literal["ml", "hcp_m15", "hcp_m25", "sets_ou_35", "sets_ou_45", "sets_3way", "exact", "ou"]
+
+
 class PriceRequest(BaseModel):
     match_id: str = Field(..., min_length=3)
-    market: Literal["ml", "hcp_m15", "exact", "ou"]
+    market: MarketType
     odds: List[float] = Field(..., min_length=2, max_length=6)
     side: Literal["home", "away"] = "home"
     line: Optional[float] = Field(default=None, ge=100.5, le=260.5)
@@ -72,7 +75,7 @@ class UpdateForecastsRequest(BaseModel):
 
 class LogBetRequest(BaseModel):
     match_id: str = Field(..., min_length=3)
-    market: Literal["ml", "hcp_m15", "exact", "ou"]
+    market: MarketType
     selection: str = Field(..., min_length=1)
     odds_taken: float = Field(..., gt=1.0)
     stake_units: float = Field(..., gt=0.0)

@@ -69,6 +69,7 @@ TOUR_URLS = (
     "https://www.plusliga.pl/games/tour/53.html",
 )
 MATCH_PAGE_URL = "https://www.plusliga.pl/games/action/show/id/{gid}.html"
+PLAYER_PAGE_URL = "https://www.plusliga.pl/players/id/{pid}.html"
 TEAMS_TOUR_URL = "https://www.plusliga.pl/teams/tour/53.html"
 STATS_PLAYERS_URL = "https://www.plusliga.pl/statsPlayers.html"
 
@@ -516,17 +517,182 @@ def backfill_missing_2026_27_set_scores(
     return added
 
 
+def parse_player_profile_html(html: str) -> Dict[str, Any]:
+    """
+    Parse official `plusliga.pl/players/id/{pid}.html` (HTTP 200, zero Cloudflare):
+      - `position_pl`: official Polish role from club-history table (`Pozycja` column)
+      - `played_matches_chrono`: list of `(match_label, sets_played)` in chronological order for 2026-27
+    """
+    parser = _SimpleTableParser()
+    parser.feed(html)
+
+    position_pl = ""
+    played_matches_chrono: List[Tuple[str, int]] = []
+    pos_keywords = ("rozgrywajacy", "atakujacy", "przyjmujacy", "srodkowy", "libero")
+
+    for tbl in parser.tables:
+        if not tbl or len(tbl) < 2:
+            continue
+        hdr0 = [_norm_ascii(c) for c in tbl[0]]
+        if not position_pl and "pozycja" in hdr0:
+            pos_idx = hdr0.index("pozycja")
+            best_pos = ""
+            for row in tbl[1:]:
+                if len(row) <= pos_idx:
+                    continue
+                cand = row[pos_idx].strip()
+                if not cand:
+                    continue
+                if any(pk in _norm_ascii(cand) for pk in pos_keywords):
+                    row_joined = " ".join(row)
+                    if "2026" in row_joined or "2027" in row_joined:
+                        best_pos = cand
+                        break
+                    if not best_pos:
+                        best_pos = cand
+            if best_pos:
+                position_pl = best_pos
+            continue
+
+        # Match-by-match table (`tbl[3]`): row 1 header has "Rozegrane mecze" & "Sety"
+        hdr1 = [_norm_ascii(c) for c in tbl[1]] if len(tbl) > 1 else []
+        if "rozegrane mecze" in hdr1 and "sety" in hdr1 and len(tbl) >= 3:
+            for row in tbl[2:]:
+                if len(row) < 2:
+                    continue
+                lbl = row[0].strip()
+                lbl_n = _norm_ascii(lbl)
+                if not lbl or lbl_n.startswith("lacznie") or lbl_n.startswith("srednia"):
+                    continue
+                m_sets = re.search(r"\d+", row[1].strip())
+                sets_val = int(m_sets.group(0)) if m_sets else 0
+                if sets_val > 0:
+                    played_matches_chrono.append((lbl, sets_val))
+
+    return {
+        "position_pl": position_pl,
+        "played_matches_chrono": played_matches_chrono,
+    }
+
+
+def _resolve_opponent_from_label(
+    match_label: str,
+    club_id: str,
+    club_map: Dict[str, str],
+) -> Optional[str]:
+    """Extract opponent `club_id` from a plusliga player match-log label like 'Club A - Club B'."""
+    parts = [p.strip() for p in re.split(r"\s*[-–]\s*", match_label, maxsplit=1) if p.strip()]
+    if len(parts) < 2:
+        # Handle tight hyphen without spaces like 'Asseco Resovia Rzeszów -NEONET Norwid'
+        parts = [p.strip() for p in match_label.split("-", 1) if p.strip()]
+    candidates: List[str] = []
+    for part in parts:
+        try:
+            cid = resolve_pl_m_club(part, club_map)
+            candidates.append(cid)
+            continue
+        except ValueError:
+            pass
+        norm_p = _norm_ascii(part)
+        for cid, cname in club_map.items():
+            nc = _norm_ascii(cname)
+            if nc in norm_p or norm_p in nc:
+                candidates.append(cid)
+                break
+        else:
+            for alias, cid in (
+                ("lublin", "pl_m_luk_lublin"),
+                ("zawiercie", "pl_m_warta_zawiercie"),
+                ("warszawa", "pl_m_projekt_warszawa"),
+                ("rzeszow", "pl_m_asseco_resovia_rzeszow"),
+                ("zaksa", "pl_m_zaksa_kedzierzyn_kozle"),
+                ("kedzierzyn", "pl_m_zaksa_kedzierzyn_kozle"),
+                ("katowice", "pl_m_gks_katowice"),
+                ("belchatow", "pl_m_skra_belchatow"),
+                ("gdansk", "pl_m_trefl_gdansk"),
+                ("suwalki", "pl_m_slepsk_suwalki"),
+                ("olsztyn", "pl_m_azs_olsztyn"),
+                ("barkom", "pl_m_barkom_kazany_lwow"),
+                ("norwid", "pl_m_norwid_czestochowa"),
+                ("czestochowa", "pl_m_norwid_czestochowa"),
+                ("chelm", "pl_m_chks_chelm"),
+                ("gorzow", "pl_m_cuprum_stilon_gorzow"),
+            ):
+                if alias in norm_p:
+                    candidates.append(cid)
+                    break
+    for cid in candidates:
+        if cid != club_id:
+            return cid
+    return None
+
+
+def compute_missed_recent_matches(
+    *,
+    club_id: str,
+    club_played_opponents_chrono: List[str],
+    played_matches_chrono: List[Tuple[str, int]],
+    club_map: Dict[str, str],
+) -> int:
+    """
+    Deterministically count how many consecutive recent 2026-27 club matches a player missed.
+    `club_played_opponents_chrono` is the chronological list (oldest -> newest) of opponent
+    `club_id`s played by `club_id` in 2026-27.
+    """
+    n_club = len(club_played_opponents_chrono)
+    if n_club == 0:
+        return 0
+    if not played_matches_chrono:
+        return n_club
+
+    cursor = 0
+    last_matched = -1
+    for lbl, _sets in played_matches_chrono:
+        opp_cid = _resolve_opponent_from_label(lbl, club_id, club_map)
+        if not opp_cid:
+            continue
+        for idx in range(cursor, n_club):
+            if club_played_opponents_chrono[idx] == opp_cid:
+                last_matched = idx
+                cursor = idx + 1
+                break
+    if last_matched < 0:
+        return 0
+    return max(0, (n_club - 1) - last_matched)
+
+
+def fetch_player_profile(player_id: str, timeout: int = 12) -> Optional[Dict[str, Any]]:
+    """Fetch and parse official `plusliga.pl/players/id/{pid}.html`."""
+    pid = str(player_id or "").strip()
+    if not pid.isdigit():
+        return None
+    try:
+        html = fetch_html(PLAYER_PAGE_URL.format(pid=pid), timeout=timeout)
+        return parse_player_profile_html(html)
+    except Exception:
+        return None
+
+
 def sync_live_2026_27_rosters_and_pms(
     live_path: Path = DEFAULT_LIVE_RESULTS_PATH,
     pms_path: Path = DEFAULT_LIVE_PMS_PATH,
 ) -> int:
     """
-    Fetch live 2026-27 club rosters (14 clubs from `/teams/tour/53.html`) and active season
-    player rankings (`/statsPlayers.html`) into `data_live/live_pms_pl_m_2026_27.jsonl`.
+    Fetch live 2026-27 club rosters (14 clubs from `/teams/tour/53.html`), active season
+    player rankings (`/statsPlayers.html`), and official player positions + recent match
+    attendance (`/players/id/{pid}.html`) into `data_live/live_pms_pl_m_2026_27.jsonl`.
     Used for Bayesian shrinkage player shock lookup & pre-whistle lineup diffing (0,00 PLN).
     """
-    _, _, overlay_info = load_pl_m_with_live_overlay(live_path)
+    played_df, _, overlay_info = load_pl_m_with_live_overlay(live_path)
     club_map: Dict[str, str] = overlay_info["club_map"]
+
+    # Chronological opponent list per club in 2026-27 for deterministic missed_recent_matches
+    club_opps_chrono: Dict[str, List[str]] = {}
+    p26 = played_df.loc[played_df["season"] == "2026-27"].sort_values(["date", "match_id"])
+    for r in p26.itertuples(index=False):
+        hc, ac = str(r.home_club_id), str(r.away_club_id)
+        club_opps_chrono.setdefault(hc, []).append(ac)
+        club_opps_chrono.setdefault(ac, []).append(hc)
 
     # 1. Fetch global season rankings from statsPlayers.html (1 request, ~0.4s)
     rank_by_norm: Dict[str, Dict[str, Any]] = {}
@@ -714,7 +880,38 @@ def sync_live_2026_27_rosters_and_pms(
                 "source": "plusliga.pl/statsPlayers",
             }
 
+    # Enrich official position_pl & missed_recent_matches from /players/id/{pid}.html (HTTP 200, no Cloudflare)
     if dedup:
+        targets_enrich = [
+            rec for rec in dedup.values()
+            if str(rec.get("player_id") or "").strip().isdigit()
+        ]
+
+        def _enrich_one(rec: Dict[str, Any]) -> Tuple[str, Optional[Dict[str, Any]]]:
+            return rec["player_key"], fetch_player_profile(str(rec["player_id"]))
+
+        enriched_pos = 0
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = [pool.submit(_enrich_one, r) for r in targets_enrich]
+            for f in as_completed(futs):
+                pkey, prof = f.result()
+                if not prof:
+                    continue
+                rec = dedup[pkey]
+                if prof.get("position_pl"):
+                    rec["position_pl"] = prof["position_pl"]
+                    enriched_pos += 1
+                cid = str(rec.get("club_id") or "")
+                pm_chrono = prof.get("played_matches_chrono") or []
+                rec["season_matches_played"] = len(pm_chrono)
+                if cid and cid in club_opps_chrono:
+                    rec["missed_recent_matches"] = compute_missed_recent_matches(
+                        club_id=cid,
+                        club_played_opponents_chrono=club_opps_chrono[cid],
+                        played_matches_chrono=pm_chrono,
+                        club_map=club_map,
+                    )
+
         # Write fresh snapshot cleanly (replace file atomically so it never grows unbounded across daily crons)
         pms_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_p = pms_path.with_suffix(".jsonl.tmp")
@@ -722,7 +919,10 @@ def sync_live_2026_27_rosters_and_pms(
             tmp_p.unlink()
         written = append_live_pms_records(sorted(dedup.values(), key=lambda x: x["player_key"]), tmp_p)
         tmp_p.replace(pms_path)
-        print(f"[PMS] Zaktualizowano kadry i rankingi 2026-27: {written} zawodników -> {pms_path.name}")
+        print(
+            f"[PMS] Zaktualizowano kadry i rankingi 2026-27: {written} zawodników "
+            f"(pozycje={enriched_pos}/{len(targets_enrich)}) -> {pms_path.name}"
+        )
         return written
     return 0
 

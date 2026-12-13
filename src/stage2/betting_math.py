@@ -25,21 +25,67 @@ MIN_EFF_ODDS_FOR_BET: float = 1.25  # Below 1.25 effective odds, tail overconfid
 MARKET_KELLY_MULT: Dict[str, float] = {
     "ml": 1.00,
     "hcp_m15": 0.85,
+    "hcp_m25": 0.70,
+    "sets_ou_35": 0.80,
+    "sets_ou_45": 0.70,
+    "sets_3way": 0.55,
     "ou": 0.75,
     "exact": 0.40,
 }
 MARKET_MIN_EV: Dict[str, float] = {
     "ml": 0.025,
     "hcp_m15": 0.030,
+    "hcp_m25": 0.035,
+    "sets_ou_35": 0.030,
+    "sets_ou_45": 0.035,
+    "sets_3way": 0.040,
     "ou": 0.035,
     "exact": 0.050,
 }
 MARKET_MAX_BET_PCT: Dict[str, float] = {
     "ml": 0.020,
     "hcp_m15": 0.020,
+    "hcp_m25": 0.015,
+    "sets_ou_35": 0.020,
+    "sets_ou_45": 0.015,
+    "sets_3way": 0.012,
     "ou": 0.020,
     "exact": 0.010,
 }
+
+
+def min_playable_odds(
+    prob: float,
+    market: str = "ml",
+    tax_rate: float = DEFAULT_TAX_RATE,
+) -> float:
+    """
+    Minimum raw decimal odds required to satisfy BOTH `ev >= MARKET_MIN_EV[market]`
+    AND `odds_eff >= MIN_EFF_ODDS_FOR_BET (1.25)` after turnover tax `tax_rate`.
+    Rounded UP to 2 decimals so any bookmaker odds >= min_playable_odds is guaranteed playable.
+    """
+    mkt = str(market).strip().lower()
+    if mkt not in MARKET_MIN_EV:
+        raise ValueError(f"Unknown market {market!r}. Valid: {sorted(MARKET_MIN_EV.keys())}")
+    t = float(tax_rate)
+    if not (0.0 <= t < 0.50):
+        raise ValueError(f"tax_rate must be in [0.0, 0.5), got {t}")
+    p = float(np.clip(prob, 1e-6, 1.0 - 1e-6))
+    min_eff = max((1.0 + MARKET_MIN_EV[mkt]) / p, MIN_EFF_ODDS_FOR_BET)
+    raw_min = min_eff / (1.0 - t)
+    return round(math.ceil(raw_min * 100.0 - 1e-12) / 100.0, 2)
+
+
+def hold_anomaly_odds(
+    prob: float,
+    tax_rate: float = DEFAULT_TAX_RATE,
+) -> float:
+    """Raw odds threshold above which EV > 15% triggers HOLD_CHECK_LINEUPS."""
+    t = float(tax_rate)
+    if not (0.0 <= t < 0.50):
+        raise ValueError(f"tax_rate must be in [0.0, 0.5), got {t}")
+    p = float(np.clip(prob, 1e-6, 1.0 - 1e-6))
+    return round(((1.0 + DEFAULT_EV_HOLD_THRESHOLD) / p) / (1.0 - t), 2)
 
 
 def effective_odds(raw_odds: float, tax_rate: float = DEFAULT_TAX_RATE) -> float:
@@ -246,6 +292,7 @@ def price_market(
                 "selection": str(lbl),
                 "p_model": round(p, 4),
                 "fair_odds": round(fair_o, 3),
+                "min_odds": min_playable_odds(p, market=mkt, tax_rate=tax_rate),
                 "p_market_devig": round(float(q_i), 4),
                 "odds_raw": round(float(o_raw), 3),
                 "odds_eff": round(o_eff, 4),

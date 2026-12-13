@@ -59,10 +59,10 @@ from src.stage2.live_store import DEFAULT_LIVE_RESULTS_PATH
 
 
 def _ttl_hours_for_horizon(hours_to_kickoff: float) -> Optional[float]:
-    if hours_to_kickoff < 0.33:
-        return None  # Frozen 20 min before kickoff (safely ahead of 15-min A/B lock)
+    if hours_to_kickoff < 0.27:
+        return None  # Frozen ~16 min before kickoff (safely ahead of 15-min A/B lock & resilient to GH Actions jitter)
     if hours_to_kickoff <= 1.5:
-        return 0.45  # Pre-whistle official 14-player protocol window
+        return 0.40  # Pre-whistle official 14-player protocol window
     if hours_to_kickoff <= 8.0:
         return 2.5
     if hours_to_kickoff <= 24.0:
@@ -167,9 +167,9 @@ def _build_deterministic_inputs_for_match(
     ctx_lines: List[str] = []
     now_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    # 1. Pre-whistle official protocol check (only when T-90..T-18 min or already cached)
+    # 1. Pre-whistle official protocol check (only when T-96..T-16 min or already cached)
     lp_rec = lineups_by_id.get(match_id)
-    if 0.30 <= hours_left <= 1.60 and not dry_run:
+    if 0.27 <= hours_left <= 1.60 and not dry_run:
         fresh_lp = check_match_prematch_lineup(
             match_id=match_id,
             home_club_id=home_cid,
@@ -201,14 +201,25 @@ def _build_deterministic_inputs_for_match(
                 ),
             )
         )
-        for side, tname, miss_list in (
-            ("home", home_team, lp_rec.get("home_missing_key_players") or []),
-            ("away", away_team, lp_rec.get("away_missing_key_players") or []),
+        for side, tname, miss_list, crisis_flags in (
+            (
+                "home",
+                home_team,
+                lp_rec.get("home_missing_key_players") or [],
+                lp_rec.get("home_positional_crisis_flags") or [],
+            ),
+            (
+                "away",
+                away_team,
+                lp_rec.get("away_missing_key_players") or [],
+                lp_rec.get("away_positional_crisis_flags") or [],
+            ),
         ):
             for mp in miss_list:
                 pname = str(mp.get("player_name") or "").strip()
                 if not pname:
                     continue
+                missed_cnt = max(0, int(mp.get("missed_recent_matches") or 0))
                 det_factors.append(
                     AiExtractedFactor(
                         category="injury_absence",
@@ -219,14 +230,24 @@ def _build_deterministic_inputs_for_match(
                         confidence=0.98,
                         published_at_utc=str(lp_rec.get("checked_at_utc") or now_iso),
                         season_mentioned="2026-27",
-                        missed_recent_matches=0,
+                        missed_recent_matches=missed_cnt,
                         source_ids=[lp_sid],
-                        evidence_quote=f"Brak {pname} w oficjalnym protokole meczowym {tname} na plusliga.pl",
+                        evidence_quote=(
+                            f"Brak {pname} w oficjalnym protokole meczowym {tname} na plusliga.pl "
+                            f"(opuszczone ostatnie mecze: {missed_cnt})"
+                        ),
                         label_pl=f"Protokół meczowy: brak {pname} ({tname})",
                         direction_hint="negative_for_side",
                     )
                 )
-                ctx_lines.append(f"- Oficjalny protokół PlusLiga.pl: brak {pname} w składzie {tname}.")
+                ctx_lines.append(
+                    f"- Oficjalny protokół PlusLiga.pl: brak {pname} w składzie {tname} "
+                    f"(wcześniej opuszczone mecze: {missed_cnt})."
+                )
+            if crisis_flags:
+                ctx_lines.append(
+                    f"- Alarm kadrowy protokołu {tname}: {', '.join(str(x) for x in crisis_flags)}."
+                )
         if lp_rec.get("is_displaced_venue") and lp_rec.get("venue_city"):
             det_factors.append(
                 AiExtractedFactor(

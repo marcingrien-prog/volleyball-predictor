@@ -2,12 +2,11 @@ name: Daily AI Match Intelligence (0 PLN)
 
 on:
   schedule:
-    # Daily morning/midday pre-match Polish news & AI analysis (11:30 & 13:30 CET)
+    # Daily morning/midday pre-match Polish news & AI analysis (10:30 & 12:30 UTC)
     - cron: "30 10,12 * * *"
-    # Matchday pre-whistle protocol checks (Fri-Mon: 14:15, 17:00, 19:55 CET -> fast 5s NOOP if no match in T-90..T-20m)
-    - cron: "15 13 * * 5,6,0,1"
-    - cron: "0 16 * * 5,6,0,1"
-    - cron: "55 18 * * 5,6,0,1"
+    # 7-day CET & CEST resilient pre-whistle protocol windows (covers 14:45/17:30/20:00/20:30 local all year + playoffs, fast 5s NOOP outside T-90..T-16m)
+    - cron: "45 11,12,14,15,17,18 * * *"
+    - cron: "15 12,13,15,16,17,18 * * *"
   workflow_dispatch:
     inputs:
       match_id:

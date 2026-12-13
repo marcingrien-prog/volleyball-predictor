@@ -38,7 +38,13 @@ from app.external_data_store import (
     read_prematch_lineups_latest,
 )
 from app.persistence import LivePersistenceSync
-from deploy.sync_plusliga_live import MATCH_PAGE_URL, _SimpleTableParser, fetch_html
+from deploy.sync_plusliga_live import (
+    MATCH_PAGE_URL,
+    _SimpleTableParser,
+    compute_missed_recent_matches,
+    fetch_html,
+    fetch_player_profile,
+)
 from src.stage2.live_store import DEFAULT_LIVE_RESULTS_PATH, load_pl_m_with_live_overlay
 
 _POS_KEYWORDS = ("rozgrywajacy", "atakujacy", "przyjmujacy", "srodkowy", "libero")
@@ -148,6 +154,11 @@ def diff_protocol_against_live_pms(
         return {"protocol_status": "protocol_14_no_pms_baseline", "protocol_size": n_prot, "missing_key_players": []}
 
     prot_norms = [p["norm_name"] for p in protocol_roster]
+    pos_vals = [norm_ascii(str(p.get("position_pl") or "")) for p in protocol_roster]
+    has_pos_info = any(bool(v) for v in pos_vals)
+    setters_cnt = sum(1 for v in pos_vals if "rozgrywajacy" in v)
+    liberos_cnt = sum(1 for v in pos_vals if "libero" in v)
+
     missing_keys: List[Dict[str, Any]] = []
     for cp in club_players:
         sc = cp.get("score_rank")
@@ -164,18 +175,33 @@ def diff_protocol_against_live_pms(
         if not _name_in_roster(p_norm, prot_norms):
             missing_keys.append(
                 {
+                    "player_id": cp.get("player_id"),
                     "player_name": cp.get("player_name"),
                     "position_pl": cp.get("position_pl", ""),
                     "score_rank": sc,
                     "mvp_rank": mvp,
+                    "missed_recent_matches": int(cp.get("missed_recent_matches") or 0),
                 }
             )
 
     # Sort most impactful missing stars first
     missing_keys.sort(key=lambda x: min(x.get("score_rank") or 999, x.get("mvp_rank") or 999))
+    crisis_flags: List[str] = []
+    if n_prot <= 12:
+        crisis_flags.append(f"SHORT_PROTOCOL({n_prot})")
+    if has_pos_info and setters_cnt <= 1:
+        crisis_flags.append(f"SINGLE_SETTER_PROTOCOL({setters_cnt})")
+    if has_pos_info and liberos_cnt == 0:
+        crisis_flags.append("NO_LIBERO_PROTOCOL")
+    if len(missing_keys) >= 2:
+        crisis_flags.append(f"MULTI_STAR_MISSING({len(missing_keys)})")
+
     return {
         "protocol_status": "protocol_14",
         "protocol_size": n_prot,
+        "setters_count": setters_cnt if has_pos_info else None,
+        "liberos_count": liberos_cnt if has_pos_info else None,
+        "positional_crisis_flags": crisis_flags,
         "missing_key_players": missing_keys[:3],
     }
 
@@ -189,8 +215,10 @@ def check_match_prematch_lineup(
     match_time: str,
     live_pms_by_key: Dict[str, Dict[str, Any]],
     now_utc: Optional[datetime] = None,
+    club_opps_chrono: Optional[Dict[str, List[str]]] = None,
+    club_map: Optional[Dict[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Fetch match page, parse rosters & venue, and compute deterministic protocol diff."""
+    """Fetch match page, parse rosters & venue, and compute deterministic protocol diff + injury freshness."""
     m_gid = re.search(r"_(\d+)$", str(match_id))
     if not m_gid:
         return None
@@ -212,6 +240,41 @@ def check_match_prematch_lineup(
         protocol_roster=parsed["away_roster"],
         live_pms_by_key=live_pms_by_key,
     )
+
+    # Live real-time injury freshness check (0-3 requests total) so chronic injuries are NEVER double-counted
+    all_missing = [
+        (home_club_id, mp) for mp in h_diff["missing_key_players"]
+    ] + [
+        (away_club_id, mp) for mp in a_diff["missing_key_players"]
+    ]
+    if all_missing:
+        if club_opps_chrono is None or club_map is None:
+            try:
+                played_df, _, overlay_info = load_pl_m_with_live_overlay(DEFAULT_LIVE_RESULTS_PATH)
+                club_map = overlay_info["club_map"]
+                club_opps_chrono = {}
+                p26 = played_df.loc[played_df["season"] == "2026-27"].sort_values(["date", "match_id"])
+                for r in p26.itertuples(index=False):
+                    hc, ac = str(r.home_club_id), str(r.away_club_id)
+                    club_opps_chrono.setdefault(hc, []).append(ac)
+                    club_opps_chrono.setdefault(ac, []).append(hc)
+            except Exception:
+                club_opps_chrono = {}
+                club_map = {}
+
+        for cid, mp in all_missing:
+            pid = str(mp.get("player_id") or "").strip()
+            if pid.isdigit() and club_opps_chrono and club_map and cid in club_opps_chrono:
+                prof = fetch_player_profile(pid, timeout=10)
+                if prof:
+                    if prof.get("position_pl") and not mp.get("position_pl"):
+                        mp["position_pl"] = prof["position_pl"]
+                    mp["missed_recent_matches"] = compute_missed_recent_matches(
+                        club_id=cid,
+                        club_played_opponents_chrono=club_opps_chrono[cid],
+                        played_matches_chrono=prof.get("played_matches_chrono") or [],
+                        club_map=club_map,
+                    )
 
     # Displaced home venue detection
     v_city = norm_ascii(parsed["venue_city"])
@@ -237,9 +300,11 @@ def check_match_prematch_lineup(
         "away_club_id": away_club_id,
         "home_protocol_status": h_diff["protocol_status"],
         "home_protocol_size": h_diff["protocol_size"],
+        "home_positional_crisis_flags": h_diff.get("positional_crisis_flags") or [],
         "home_missing_key_players": h_diff["missing_key_players"],
         "away_protocol_status": a_diff["protocol_status"],
         "away_protocol_size": a_diff["protocol_size"],
+        "away_positional_crisis_flags": a_diff.get("positional_crisis_flags") or [],
         "away_missing_key_players": a_diff["missing_key_players"],
         "venue_name": parsed["venue_name"],
         "venue_city": parsed["venue_city"],

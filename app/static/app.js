@@ -3,7 +3,11 @@
    Zero build step, zero external CDNs, 100% wired to FastAPI Stage 3 engine.
    ========================================================================== */
 
-import { StaticVolleyballEngine } from "./static_engine.js?v=7.1";
+import {
+  StaticVolleyballEngine,
+  minPlayableOdds,
+  holdAnomalyOdds,
+} from "./static_engine.js?v=7.2";
 import {
   getClubMeta,
   shortClubName,
@@ -13,9 +17,30 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.1";
+} from "./ui_components.js?v=7.2";
 
+const BUNDLE_VERSION = "7.2";
 let staticEngine = null;
+
+function _loadSavedTaxRate() {
+  try {
+    const raw = localStorage.getItem("pl_tax_rate");
+    if (raw !== null) {
+      const v = Number(raw);
+      if (Number.isFinite(v) && v >= 0 && v < 0.5) return v;
+    }
+  } catch {}
+  return 0.12;
+}
+
+function _loadAutoBankrollFlag() {
+  try {
+    const raw = localStorage.getItem("pl_auto_bankroll");
+    return raw === null ? true : raw === "1";
+  } catch {
+    return true;
+  }
+}
 
 const state = {
   bootstrap: null,
@@ -39,8 +64,10 @@ const state = {
     market: "ml",
     side: "home",
     line: 180.5,
-    taxRate: 0.12, // Default Polish 12% turnover tax
+    taxRate: _loadSavedTaxRate(), // Persisted PL 12% | Betclic 2.0 6% | 0%
     devig: "",
+    baseBankroll: Number(localStorage.getItem("pl_bankroll") || 100),
+    autoBankroll: _loadAutoBankrollFlag(),
     bankroll: Number(localStorage.getItem("pl_bankroll") || 100),
     oddsInputs: ["", ""],
     homeAbsent: [],
@@ -167,9 +194,12 @@ function applyTheme(theme) {
   }
 }
 
-async function ensureStaticEngine() {
-  if (staticEngine) return staticEngine;
-  const res = await fetch("/static/bundle.json?v=7.1", { cache: "no-cache" });
+async function ensureStaticEngine(forceReload = false) {
+  if (staticEngine && !forceReload) return staticEngine;
+  const bust = forceReload ? `&t=${Date.now()}` : "";
+  const res = await fetch(`/static/bundle.json?v=${BUNDLE_VERSION}${bust}`, {
+    cache: forceReload ? "no-store" : "no-cache",
+  });
   if (!res.ok) throw new Error("Brak pliku danych /static/bundle.json");
   const bundle = await res.json();
   staticEngine = new StaticVolleyballEngine(bundle);
@@ -177,7 +207,7 @@ async function ensureStaticEngine() {
 }
 
 async function handleStaticApi(path, options = {}) {
-  const eng = await ensureStaticEngine();
+  const eng = await ensureStaticEngine(Boolean(options.forceReload));
   const method = (options.method || "GET").toUpperCase();
   const body = options.body ? JSON.parse(options.body) : {};
 
@@ -196,8 +226,12 @@ async function handleStaticApi(path, options = {}) {
     const betId = decodeURIComponent(path.match(/^\/api\/bets\/([^/]+)\/closing$/)[1]);
     return eng.setClosingOdds(betId, body);
   }
+  if (path.match(/^\/api\/bets\/([^/]+)$/) && method === "DELETE") {
+    const betId = decodeURIComponent(path.match(/^\/api\/bets\/([^/]+)$/)[1]);
+    return eng.deleteBet(betId);
+  }
   if (path === "/api/bets/settle" && method === "POST") {
-    return { settlement: { settled_now: 0, still_open: eng.getBootstrap().ledger_report.n_open || 0 } };
+    return eng.autoSettleLedger();
   }
   throw new Error("Ta operacja wymaga trybu lokalnego PC (FastAPI).");
 }
@@ -238,11 +272,31 @@ function closeModal(id) {
 
 // ── Bootstrap & Navigation ──────────────────────────────────────────────────
 
-async function loadBootstrap(silent = false) {
+function syncEffectiveBankroll() {
+  const realizedPnl = Number(state.bootstrap?.ledger_report?.overall?.pnl_units || 0);
+  if (state.ev.autoBankroll) {
+    state.ev.bankroll = Math.max(1, Number((state.ev.baseBankroll + realizedPnl).toFixed(2)));
+  } else {
+    state.ev.bankroll = Math.max(1, Number(state.ev.baseBankroll.toFixed(2)));
+  }
+}
+
+async function loadBootstrap(silent = false, forceReload = false) {
   const refreshBtn = document.getElementById("btn-refresh");
   refreshBtn.classList.add("spin");
   try {
-    state.bootstrap = await apiFetch("/api/bootstrap");
+    state.bootstrap = await apiFetch("/api/bootstrap", { forceReload });
+    // Auto-settle localStorage bets against settled_results in static PWA mode
+    let autoSettledMsg = "";
+    if (staticEngine) {
+      const sRes = staticEngine.autoSettleLedger();
+      if (sRes.settlement.settled_now > 0) {
+        state.bootstrap = staticEngine.getBootstrap();
+        const d = sRes.settlement.pnl_delta;
+        autoSettledMsg = `Auto-rozliczono ${sRes.settlement.settled_now} zakł. (${d >= 0 ? "+" : ""}${num(d)} j.)`;
+      }
+    }
+    syncEffectiveBankroll();
     const pinBtn = document.getElementById("btn-pin");
     if (state.bootstrap.health?.pin_required) {
       pinBtn.classList.remove("hidden");
@@ -253,7 +307,11 @@ async function loadBootstrap(silent = false) {
       state.ev.matchId = state.bootstrap.matches[0].match_id;
     }
     renderAll();
-    if (!silent) showToast("Dane PlusLigi odświeżone");
+    if (autoSettledMsg) {
+      showToast(autoSettledMsg);
+    } else if (!silent) {
+      showToast(forceReload ? "Pobrano świeżą paczkę danych PlusLigi" : "Dane PlusLigi odświeżone");
+    }
   } catch (err) {
     showToast(err.message || "Nie udało się pobrać danych", true);
   } finally {
@@ -261,24 +319,34 @@ async function loadBootstrap(silent = false) {
   }
 }
 
-function setActiveTab(tab) {
+function setActiveTab(tab, pushHist = true) {
   state.activeTab = tab;
   state.detailMatchId = null;
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tab);
   });
+  if (pushHist && window.location.hash.startsWith("#match=")) {
+    try {
+      history.replaceState({ tab }, "", window.location.pathname);
+    } catch {}
+  }
   updateViewVisibility();
   renderCurrentView();
   window.scrollTo({ top: 0, behavior: "instant" });
 }
 
-async function openMatchDetail(matchId) {
+async function openMatchDetail(matchId, pushHist = true) {
   state.detailMatchId = matchId;
   state.detailShock = null;
   state.detailOuLine = 180.5;
   state.detailSubtab = "overview";
   state.detailHistoryTab = "home";
   state.shockDraft = { home: [], away: [], allowStack: false, side: "home" };
+  if (pushHist) {
+    try {
+      history.pushState({ matchId }, "", `#match=${encodeURIComponent(matchId)}`);
+    } catch {}
+  }
   updateViewVisibility();
 
   const container = document.getElementById("detail-content");
@@ -294,6 +362,26 @@ async function openMatchDetail(matchId) {
   } catch (err) {
     container.innerHTML = `<div class="alert-box danger">${esc(err.message)}</div>`;
   }
+}
+
+function jumpToEvFromDetail(market = "ml", side = "home", line = null) {
+  if (state.detailData) {
+    state.ev.matchId = state.detailData.match_id;
+    state.ev.market = market;
+    state.ev.side = side || "home";
+    if (line != null) state.ev.line = Number(line);
+    else state.ev.line = state.detailOuLine;
+    state.ev.homeAbsent = [...state.shockDraft.home];
+    state.ev.awayAbsent = [...state.shockDraft.away];
+    state.ev.allowStack = state.shockDraft.allowStack;
+    state.ev.useAi = state.detailModelMode === "ai" && Boolean(state.detailData.ai_analysis);
+    state.ev.oddsInputs = [];
+    state.ev.result = null;
+  }
+  setActiveTab("ev");
+  setTimeout(() => {
+    document.querySelector(".ev-odd-inp")?.focus();
+  }, 60);
 }
 
 function updateViewVisibility() {
@@ -541,6 +629,10 @@ function renderMatchesView() {
       chips.push(`<span class="mc-prot-badge">📋 14</span>`);
     }
 
+    const minH = minPlayableOdds(pH, "ml", state.ev.taxRate);
+    const minA = minPlayableOdds(pA, "ml", state.ev.taxRate);
+    const taxLbl = `${Math.round(state.ev.taxRate * 100)}%`;
+
     htmlParts.push(`
       <article class="match-card-v7 ${m.is_hit ? "is-hit" : ""}" data-match-id="${esc(m.match_id)}">
         <div class="mc7-head">
@@ -567,6 +659,9 @@ function renderMatchesView() {
           <div class="split-seg-home" style="width:${(pH * 100).toFixed(1)}%"></div>
           <div class="split-seg-away" style="width:${(pA * 100).toFixed(1)}%"></div>
           ${useAi ? `<div class="split-raw-tick" style="left:${(pRawH * 100).toFixed(1)}%"></div>` : ""}
+        </div>
+        <div class="mc7-min-odds">
+          <span>Graj (${taxLbl}): 1 od <strong>@${num(minH)}</strong> · 2 od <strong>@${num(minA)}</strong></span>
         </div>
       </article>
     `);
@@ -951,6 +1046,14 @@ function renderDetailView() {
       : "";
 
   const parseRecWins = (recStr) => Number(String(recStr || "0-0").split("-")[0]) || 0;
+  const tx = state.ev.taxRate;
+  const txLbl = `${Math.round(tx * 100)}%`;
+  const p30 = cur.exact_scores?.[0]?.prob ?? 0.25;
+  const p03 = cur.exact_scores?.[5]?.prob ?? 0.15;
+  const pO35s = Math.max(1e-6, 1.0 - (cur.p_3sets ?? 0.4));
+  const pU35s = Math.max(1e-6, cur.p_3sets ?? 0.4);
+  const pO45s = Math.max(1e-6, cur.p_5sets ?? 0.22);
+  const pU45s = Math.max(1e-6, 1.0 - pO45s);
 
   const container = document.getElementById("detail-content");
   container.innerHTML = `
@@ -973,6 +1076,9 @@ function renderDetailView() {
         <div class="hero7-mid">
           ${renderSemiGaugeSvg(cur.p_home, m.p_home, hasAiSnap || hasShock)}
           <div class="hero7-fair">Fair ${num(cur.fair_odds_home)} · ${num(cur.fair_odds_away)}</div>
+          <button class="min-odds-pill" data-tap-ev="ml" data-tap-side="home" title="Kliknij, aby wycenić ML w kalkulatorze EV">
+            Graj (${txLbl}): 1 ≥ <strong>@${num(minPlayableOdds(cur.p_home, "ml", tx))}</strong> · 2 ≥ <strong>@${num(minPlayableOdds(cur.p_away, "ml", tx))}</strong>
+          </button>
           <span class="hero7-top-chip">${esc(modelMetaLabel)} · Typ ${esc(cur.top_exact_score)}</span>
         </div>
 
@@ -1007,27 +1113,56 @@ function renderDetailView() {
       <section class="card">
         <div class="card-header">
           <h2 class="card-title">Handicap Setowy ±1.5</h2>
-          <span class="card-meta">Ekspozycja: ${num(m.open_match_exposure_pct, 1)}% / 3%</span>
+          <span class="card-meta">Podatek ${txLbl} · Eksp. ${num(m.open_match_exposure_pct, 1)}%/3%</span>
         </div>
         <div class="hcp-v7-grid">
-          <div class="hcp-v7-card home">
+          <div class="hcp-v7-card home tap-mkt" data-tap-ev="hcp_m15" data-tap-side="home">
             <div class="hcp-v7-lbl">${esc(hShort)} -1.5</div>
             <div class="hcp-v7-val">${pct(cur.p_home_m15)}</div>
-            <div class="hcp-v7-fair">Fair ${num(cur.fair_odds_home_m15)}</div>
+            <div class="hcp-v7-fair">Fair ${num(cur.fair_odds_home_m15)} · <strong>od @${num(minPlayableOdds(cur.p_home_m15, "hcp_m15", tx))}</strong></div>
             <div class="hcp-v7-bar"><div style="width:${(cur.p_home_m15 * 100).toFixed(0)}%"></div></div>
           </div>
-          <div class="hcp-v7-card away">
+          <div class="hcp-v7-card away tap-mkt" data-tap-ev="hcp_m15" data-tap-side="away">
             <div class="hcp-v7-lbl">${esc(aShort)} -1.5</div>
             <div class="hcp-v7-val">${pct(cur.p_away_m15)}</div>
-            <div class="hcp-v7-fair">Fair ${num(cur.fair_odds_away_m15)}</div>
+            <div class="hcp-v7-fair">Fair ${num(cur.fair_odds_away_m15)} · <strong>od @${num(minPlayableOdds(cur.p_away_m15, "hcp_m15", tx))}</strong></div>
             <div class="hcp-v7-bar"><div style="width:${(cur.p_away_m15 * 100).toFixed(0)}%"></div></div>
           </div>
         </div>
         <div class="hcp-sub-row">
-          <span>${esc(hShort)} +1.5: <strong>${pct(cur.p_home_p15)}</strong></span>
-          <span>${esc(aShort)} +1.5: <strong>${pct(cur.p_away_p15)}</strong></span>
+          <span>${esc(hShort)} +1.5: <strong>${pct(cur.p_home_p15)}</strong> (od @${num(minPlayableOdds(cur.p_home_p15, "hcp_m15", tx))})</span>
+          <span>${esc(aShort)} +1.5: <strong>${pct(cur.p_away_p15)}</strong> (od @${num(minPlayableOdds(cur.p_away_p15, "hcp_m15", tx))})</span>
         </div>
         ${winContextHtml}
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Rynki Setowe 1C (Graj od · ${txLbl})</h2>
+          <span class="card-meta">Kliknij rynek → EV</span>
+        </div>
+        <div class="mkt-1c-grid">
+          <button class="mkt-1c-tile" data-tap-ev="sets_ou_35" data-tap-side="home">
+            <span class="mkt-1c-lbl">Obie wygrają seta (O 3.5s)</span>
+            <span class="mkt-1c-val">${pct(pO35s)}</span>
+            <span class="mkt-1c-sub">Fair ${num(1 / pO35s)} · od <strong>@${num(minPlayableOdds(pO35s, "sets_ou_35", tx))}</strong></span>
+          </button>
+          <button class="mkt-1c-tile" data-tap-ev="sets_ou_45" data-tap-side="home">
+            <span class="mkt-1c-lbl">Tie-break (Over 4.5s)</span>
+            <span class="mkt-1c-val">${pct(pO45s)}</span>
+            <span class="mkt-1c-sub">Fair ${num(1 / pO45s)} · od <strong>@${num(minPlayableOdds(pO45s, "sets_ou_45", tx))}</strong></span>
+          </button>
+          <button class="mkt-1c-tile" data-tap-ev="hcp_m25" data-tap-side="home">
+            <span class="mkt-1c-lbl">${esc(aShort)} +2.5 seta</span>
+            <span class="mkt-1c-val">${pct(1 - p30)}</span>
+            <span class="mkt-1c-sub">Fair ${num(1 / Math.max(1 - p30, 1e-4))} · od <strong>@${num(minPlayableOdds(1 - p30, "hcp_m25", tx))}</strong></span>
+          </button>
+          <button class="mkt-1c-tile" data-tap-ev="hcp_m25" data-tap-side="away">
+            <span class="mkt-1c-lbl">${esc(hShort)} +2.5 seta</span>
+            <span class="mkt-1c-val">${pct(1 - p03)}</span>
+            <span class="mkt-1c-sub">Fair ${num(1 / Math.max(1 - p03, 1e-4))} · od <strong>@${num(minPlayableOdds(1 - p03, "hcp_m25", tx))}</strong></span>
+          </button>
+        </div>
       </section>
     </div>
 
@@ -1045,7 +1180,7 @@ function renderDetailView() {
       <section class="card">
         <div class="card-header">
           <h2 class="card-title">Długość Meczu (Sety)</h2>
-          <span class="card-meta">Rozkład 1C</span>
+          <button class="mini-chip" data-tap-ev="sets_3way" data-tap-side="home">Wyceniaj 3/4/5 →</button>
         </div>
         ${renderSetsMiniBars(cur.p_3sets, cur.p_4sets, cur.p_5sets)}
       </section>
@@ -1069,13 +1204,15 @@ function renderDetailView() {
           </div>
         </div>
         <div class="ou-badges">
-          <div id="ou-box-over" class="ou-box ${ou.p_over >= ou.p_under ? "fav" : ""}">
+          <div id="ou-box-over" class="ou-box tap-mkt ${ou.p_over >= ou.p_under ? "fav" : ""}" data-tap-ev="ou" data-tap-side="home">
             <span class="ou-box-lbl">OVER <span id="ou-lbl-over">${state.detailOuLine.toFixed(1)}</span></span>
             <span id="ou-val-over" class="ou-box-val">${pct(ou.p_over)} · Fair ${num(ou.fair_over)}</span>
+            <span id="ou-min-over" class="ou-box-min">Graj (${txLbl}) od @${num(minPlayableOdds(ou.p_over, "ou", tx))}</span>
           </div>
-          <div id="ou-box-under" class="ou-box ${ou.p_under > ou.p_over ? "fav" : ""}">
+          <div id="ou-box-under" class="ou-box tap-mkt ${ou.p_under > ou.p_over ? "fav" : ""}" data-tap-ev="ou" data-tap-side="home">
             <span class="ou-box-lbl">UNDER <span id="ou-lbl-under">${state.detailOuLine.toFixed(1)}</span></span>
             <span id="ou-val-under" class="ou-box-val">${pct(ou.p_under)} · Fair ${num(ou.fair_under)}</span>
+            <span id="ou-min-under" class="ou-box-min">Graj (${txLbl}) od @${num(minPlayableOdds(ou.p_under, "ou", tx))}</span>
           </div>
         </div>
         <div class="ou-stats-foot">
@@ -1162,10 +1299,23 @@ function renderDetailView() {
     document.getElementById("ou-lbl-under").textContent = line.toFixed(1);
     document.getElementById("ou-val-over").textContent = `${pct(dyn.p_over)} · Fair ${num(dyn.fair_over)}`;
     document.getElementById("ou-val-under").textContent = `${pct(dyn.p_under)} · Fair ${num(dyn.fair_under)}`;
+    const minOverEl = document.getElementById("ou-min-over");
+    const minUnderEl = document.getElementById("ou-min-under");
+    if (minOverEl) minOverEl.textContent = `Graj (${txLbl}) od @${num(minPlayableOdds(dyn.p_over, "ou", tx))}`;
+    if (minUnderEl) minUnderEl.textContent = `Graj (${txLbl}) od @${num(minPlayableOdds(dyn.p_under, "ou", tx))}`;
     document.getElementById("ou-box-over").classList.toggle("fav", dyn.p_over >= dyn.p_under);
     document.getElementById("ou-box-under").classList.toggle("fav", dyn.p_under > dyn.p_over);
     document.querySelectorAll("[data-ou-preset]").forEach((b) => {
       b.classList.toggle("active", Math.abs(Number(b.dataset.ouPreset) - line) < 0.01);
+    });
+  });
+
+  // Tap-to-Price from any market card in Match Detail
+  container.querySelectorAll("[data-tap-ev]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mkt = btn.dataset.tapEv;
+      const side = btn.dataset.tapSide || "home";
+      jumpToEvFromDetail(mkt, side, mkt === "ou" ? state.detailOuLine : null);
     });
   });
 
@@ -1888,34 +2038,86 @@ function renderAccuracyPanel() {
 function getEvMarketLabels(match) {
   const h = shortTeam(match.home_team);
   const a = shortTeam(match.away_team);
+  const isShadow = state.bootstrap?.health?.ai_calibration_mode === "shadow";
+  const aiSnap = !isShadow && state.ev.useAi && staticEngine?.aiInsights?.[match.match_id]?.ai_1c?.p_home != null
+    ? staticEngine.aiInsights[match.match_id].ai_1c
+    : null;
+  const src = aiSnap || match;
+  const tx = state.ev.taxRate;
+  const p30 = src.exact_scores?.[0]?.prob ?? match.exact_scores?.[0]?.prob ?? 0.25;
+  const p03 = src.exact_scores?.[5]?.prob ?? match.exact_scores?.[5]?.prob ?? 0.15;
+  const p3s = Number(src.p_3sets ?? match.p_3sets ?? 0.4);
+  const p4s = Number(src.p_4sets ?? match.p_4sets ?? 0.36);
+  const p5s = Number(src.p_5sets ?? match.p_5sets ?? 0.24);
+
   if (state.ev.market === "ml") {
     return [
-      { label: `1 · ${h}`, placeholder: num(match.fair_odds_home) },
-      { label: `2 · ${a}`, placeholder: num(match.fair_odds_away) },
+      { label: `1 · ${h}`, placeholder: num(1 / src.p_home), minOdds: num(minPlayableOdds(src.p_home, "ml", tx)) },
+      { label: `2 · ${a}`, placeholder: num(1 / src.p_away), minOdds: num(minPlayableOdds(src.p_away, "ml", tx)) },
     ];
   }
   if (state.ev.market === "hcp_m15") {
     if (state.ev.side === "away") {
+      const pAm = src.p_away_m15;
+      const pHp = 1 - pAm;
       return [
-        { label: `${a} -1.5`, placeholder: num(match.fair_odds_away_m15) },
-        { label: `${h} +1.5`, placeholder: num(1 / match.p_home_p15) },
+        { label: `${a} -1.5`, placeholder: num(1 / Math.max(pAm, 1e-4)), minOdds: num(minPlayableOdds(pAm, "hcp_m15", tx)) },
+        { label: `${h} +1.5`, placeholder: num(1 / Math.max(pHp, 1e-4)), minOdds: num(minPlayableOdds(pHp, "hcp_m15", tx)) },
+      ];
+    }
+    const pHm = src.p_home_m15;
+    const pAp = 1 - pHm;
+    return [
+      { label: `${h} -1.5`, placeholder: num(1 / Math.max(pHm, 1e-4)), minOdds: num(minPlayableOdds(pHm, "hcp_m15", tx)) },
+      { label: `${a} +1.5`, placeholder: num(1 / Math.max(pAp, 1e-4)), minOdds: num(minPlayableOdds(pAp, "hcp_m15", tx)) },
+    ];
+  }
+  if (state.ev.market === "hcp_m25") {
+    if (state.ev.side === "away") {
+      return [
+        { label: `${a} -2.5 (0:3)`, placeholder: num(1 / Math.max(p03, 1e-4)), minOdds: num(minPlayableOdds(p03, "hcp_m25", tx)) },
+        { label: `${h} +2.5 (min 1s)`, placeholder: num(1 / Math.max(1 - p03, 1e-4)), minOdds: num(minPlayableOdds(1 - p03, "hcp_m25", tx)) },
       ];
     }
     return [
-      { label: `${h} -1.5`, placeholder: num(match.fair_odds_home_m15) },
-      { label: `${a} +1.5`, placeholder: num(1 / match.p_away_p15) },
+      { label: `${h} -2.5 (3:0)`, placeholder: num(1 / Math.max(p30, 1e-4)), minOdds: num(minPlayableOdds(p30, "hcp_m25", tx)) },
+      { label: `${a} +2.5 (min 1s)`, placeholder: num(1 / Math.max(1 - p30, 1e-4)), minOdds: num(minPlayableOdds(1 - p30, "hcp_m25", tx)) },
+    ];
+  }
+  if (state.ev.market === "sets_ou_35") {
+    const pOver = Math.max(1e-4, 1 - p3s);
+    const pUnder = Math.max(1e-4, p3s);
+    return [
+      { label: "Over 3.5s (Obie wygrają seta)", placeholder: num(1 / pOver), minOdds: num(minPlayableOdds(pOver, "sets_ou_35", tx)) },
+      { label: "Under 3.5s (3:0 lub 0:3)", placeholder: num(1 / pUnder), minOdds: num(minPlayableOdds(pUnder, "sets_ou_35", tx)) },
+    ];
+  }
+  if (state.ev.market === "sets_ou_45") {
+    const pOver = Math.max(1e-4, p5s);
+    const pUnder = Math.max(1e-4, 1 - p5s);
+    return [
+      { label: "Over 4.5s (Tie-break)", placeholder: num(1 / pOver), minOdds: num(minPlayableOdds(pOver, "sets_ou_45", tx)) },
+      { label: "Under 4.5s (3 lub 4 sety)", placeholder: num(1 / pUnder), minOdds: num(minPlayableOdds(pUnder, "sets_ou_45", tx)) },
+    ];
+  }
+  if (state.ev.market === "sets_3way") {
+    return [
+      { label: "Dokł. 3 sety", placeholder: num(1 / Math.max(p3s, 1e-4)), minOdds: num(minPlayableOdds(p3s, "sets_3way", tx)) },
+      { label: "Dokł. 4 sety", placeholder: num(1 / Math.max(p4s, 1e-4)), minOdds: num(minPlayableOdds(p4s, "sets_3way", tx)) },
+      { label: "Dokł. 5 setów", placeholder: num(1 / Math.max(p5s, 1e-4)), minOdds: num(minPlayableOdds(p5s, "sets_3way", tx)) },
     ];
   }
   if (state.ev.market === "ou") {
-    const dyn = computeDynamicOuClient(match.tp, state.ev.line);
+    const dyn = computeDynamicOuClient(src.tp || match.tp, state.ev.line);
     return [
-      { label: `Over ${state.ev.line.toFixed(1)}`, placeholder: num(dyn.fair_over) },
-      { label: `Under ${state.ev.line.toFixed(1)}`, placeholder: num(dyn.fair_under) },
+      { label: `Over ${state.ev.line.toFixed(1)}`, placeholder: num(dyn.fair_over), minOdds: num(minPlayableOdds(dyn.p_over, "ou", tx)) },
+      { label: `Under ${state.ev.line.toFixed(1)}`, placeholder: num(dyn.fair_under), minOdds: num(minPlayableOdds(dyn.p_under, "ou", tx)) },
     ];
   }
-  return match.exact_scores.map((e) => ({
+  return (src.exact_scores || match.exact_scores).map((e) => ({
     label: `Dokładny ${e.score}`,
     placeholder: num(1 / Math.max(e.prob, 0.005)),
+    minOdds: num(minPlayableOdds(e.prob, "exact", tx)),
   }));
 }
 
@@ -1963,15 +2165,16 @@ function renderEvView() {
     : `<div class="muted-xs">Źródło: Surowa matematyka 1C (${isShadow ? "tryb Shadow" : "brak raportu AI dla tego meczu"})</div>`;
 
   el.innerHTML = `
-    <!-- Tax Switcher (12% Polish Turnover Tax Default) -->
+    <!-- Tax Switcher (12% PL | 6% Betclic 2.0 | 0% Bez Podatku — persisted!) -->
     <div class="card">
       <div class="card-header">
-        <h2 class="card-title">Podatek bukmacherski</h2>
-        <span class="card-meta">Domyślnie PL 12% (O_eff = O × 0.88)</span>
+        <h2 class="card-title">Profil podatkowy</h2>
+        <span class="card-meta">O_eff = O × ${(1 - state.ev.taxRate).toFixed(2)} (zapisany)</span>
       </div>
       <div class="segmented-control">
-        <button class="seg-btn tax-pl ${state.ev.taxRate > 0 ? "active" : ""}" data-tax="0.12">🇵🇱 12% Podatek PL</button>
-        <button class="seg-btn tax-zero ${state.ev.taxRate === 0 ? "active" : ""}" data-tax="0">🌍 0% Zagraniczny</button>
+        <button class="seg-btn tax-pl ${Math.abs(state.ev.taxRate - 0.12) < 1e-4 ? "active" : ""}" data-tax="0.12">🇵🇱 12% PL</button>
+        <button class="seg-btn ${Math.abs(state.ev.taxRate - 0.06) < 1e-4 ? "active" : ""}" data-tax="0.06">⚡ 6% (0.94)</button>
+        <button class="seg-btn tax-zero ${state.ev.taxRate === 0 ? "active" : ""}" data-tax="0">🌍 0% Bez pod.</button>
       </div>
     </div>
 
@@ -2002,20 +2205,24 @@ function renderEvView() {
         }
 
         <div class="form-group">
-          <label class="field-label">Rynek 1C</label>
-          <div class="segmented-control">
+          <label class="field-label">Rynek 1C (bezarbitrażowy)</label>
+          <div class="ev-mkt-pills">
             <button class="seg-btn ${state.ev.market === "ml" ? "active" : ""}" data-ev-mkt="ml">ML 1/2</button>
             <button class="seg-btn ${state.ev.market === "hcp_m15" ? "active" : ""}" data-ev-mkt="hcp_m15">Hcp ±1.5</button>
+            <button class="seg-btn ${state.ev.market === "hcp_m25" ? "active" : ""}" data-ev-mkt="hcp_m25">Hcp ±2.5</button>
+            <button class="seg-btn ${state.ev.market === "sets_ou_35" ? "active" : ""}" data-ev-mkt="sets_ou_35">O/U 3.5s</button>
+            <button class="seg-btn ${state.ev.market === "sets_ou_45" ? "active" : ""}" data-ev-mkt="sets_ou_45">O/U 4.5s</button>
+            <button class="seg-btn ${state.ev.market === "sets_3way" ? "active" : ""}" data-ev-mkt="sets_3way">Sety 3/4/5</button>
             <button class="seg-btn ${state.ev.market === "ou" ? "active" : ""}" data-ev-mkt="ou">O/U Pkt</button>
             <button class="seg-btn ${state.ev.market === "exact" ? "active" : ""}" data-ev-mkt="exact">3:0..0:3</button>
           </div>
         </div>
 
         ${
-          state.ev.market === "hcp_m15"
+          state.ev.market === "hcp_m15" || state.ev.market === "hcp_m25"
             ? `<div class="segmented-control">
-                <button class="seg-btn ${state.ev.side === "home" ? "active" : ""}" data-ev-side="home">${esc(shortTeam(selected.home_team))} -1.5 / Gość +1.5</button>
-                <button class="seg-btn ${state.ev.side === "away" ? "active" : ""}" data-ev-side="away">${esc(shortTeam(selected.away_team))} -1.5 / Gosp +1.5</button>
+                <button class="seg-btn ${state.ev.side === "home" ? "active" : ""}" data-ev-side="home">${esc(shortTeam(selected.home_team))} ${state.ev.market === "hcp_m25" ? "-2.5 / Gość +2.5" : "-1.5 / Gość +1.5"}</button>
+                <button class="seg-btn ${state.ev.side === "away" ? "active" : ""}" data-ev-side="away">${esc(shortTeam(selected.away_team))} ${state.ev.market === "hcp_m25" ? "-2.5 / Gosp +2.5" : "-1.5 / Gosp +1.5"}</button>
               </div>`
             : ""
         }
@@ -2034,8 +2241,8 @@ function renderEvView() {
             .map(
               (f, idx) => `
             <div class="form-group">
-              <label class="field-label">${esc(f.label)} <span class="muted-xs">(Fair ${f.placeholder})</span></label>
-              <input class="ev-odd-inp" data-odd-idx="${idx}" type="number" step="0.01" min="1.01" inputmode="decimal" placeholder="${f.placeholder}" value="${esc(state.ev.oddsInputs[idx] || "")}" />
+              <label class="field-label">${esc(f.label)} <span class="muted-xs">(Fair ${f.placeholder} · <strong>od @${f.minOdds}</strong>)</span></label>
+              <input class="ev-odd-inp" data-odd-idx="${idx}" type="number" step="0.01" min="1.01" inputmode="decimal" placeholder="${f.minOdds}" value="${esc(state.ev.oddsInputs[idx] || "")}" />
             </div>`
             )
             .join("")}
@@ -2067,6 +2274,9 @@ function renderEvView() {
   el.querySelectorAll("[data-tax]").forEach((b) => {
     b.addEventListener("click", () => {
       state.ev.taxRate = Number(b.dataset.tax);
+      try {
+        localStorage.setItem("pl_tax_rate", String(state.ev.taxRate));
+      } catch {}
       state.ev.result = null;
       updateViewVisibility();
       renderEvView();
@@ -2130,8 +2340,14 @@ function renderEvView() {
   });
 
   document.getElementById("ev-bankroll")?.addEventListener("change", (ev) => {
-    state.ev.bankroll = Math.max(1, Number(ev.target.value) || 100);
-    localStorage.setItem("pl_bankroll", String(state.ev.bankroll));
+    const val = Math.max(1, Number(ev.target.value) || 100);
+    state.ev.baseBankroll = val;
+    state.ev.bankroll = val;
+    localStorage.setItem("pl_bankroll", String(val));
+    if (state.ev.autoBankroll) {
+      state.ev.autoBankroll = false;
+      localStorage.setItem("pl_auto_bankroll", "0");
+    }
   });
 
   document.getElementById("ev-devig")?.addEventListener("change", (ev) => {
@@ -2216,8 +2432,8 @@ function renderEvResultsHtml() {
             </div>
             <div class="ev-metrics-grid">
               <div class="ev-m-cell">
-                <div class="ev-m-lbl">Model / Fair</div>
-                <div class="ev-m-val">${pct(s.p_model)} / ${num(s.fair_odds)}</div>
+                <div class="ev-m-lbl">Model / Min Kurs</div>
+                <div class="ev-m-val">${pct(s.p_model)} / ${s.min_odds != null ? `@${num(s.min_odds)}` : num(s.fair_odds)}</div>
               </div>
               <div class="ev-m-cell">
                 <div class="ev-m-lbl">EV (po podatku)</div>
@@ -2383,6 +2599,8 @@ function renderLedgerView() {
     return true;
   });
 
+  const settledCntTotal = Object.keys(state.bootstrap.settled_results || {}).length;
+  const syncTs = state.bootstrap.bundle_generated_at_utc ? formatUtcShort(state.bootstrap.bundle_generated_at_utc) : "live";
   const el = document.getElementById("ledger-content");
   el.innerHTML = `
     <div class="kpi-grid">
@@ -2402,13 +2620,32 @@ function renderLedgerView() {
         <div class="kpi-sub">Łącznie zakładów: ${ov.n_bets || 0}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Skuteczność (Hit Rate)</div>
-        <div class="kpi-value">${ov.hit_rate_pct != null ? `${num(ov.hit_rate_pct, 1)}%` : "—"}</div>
-        <div class="kpi-sub">Otwarte: ${rep.n_open || 0} · Rozliczone: ${rep.n_settled || 0}</div>
+        <div class="kpi-label">Bankroll (${state.ev.autoBankroll ? "Auto" : "Stały"})</div>
+        <div class="kpi-value">${num(state.ev.bankroll, 1)} j.</div>
+        <div class="kpi-sub">Otwarte: ${rep.n_open || 0} · Rozl.: ${rep.n_settled || 0} · Hit: ${ov.hit_rate_pct != null ? `${num(ov.hit_rate_pct, 0)}%` : "—"}</div>
       </div>
     </div>
 
     ${renderEquitySvg(entries)}
+
+    ${
+      state.bootstrap.health?.static_mode
+        ? `<div class="card ledger-tools-card">
+            <div class="ledger-tools-top">
+              <span class="muted-xs">Sync: <strong>${esc(syncTs)}</strong> · Baza wyników 26/27: <strong>${settledCntTotal}</strong></span>
+              <label class="ledger-auto-br">
+                <input type="checkbox" id="chk-auto-bankroll" ${state.ev.autoBankroll ? "checked" : ""} />
+                <span>Auto-bankroll (+PnL)</span>
+              </label>
+            </div>
+            <div class="ledger-tools-actions">
+              <button id="btn-ledger-export" class="btn-secondary" style="padding:7px 10px; font-size:12px;">⬇ Eksport JSON</button>
+              <button id="btn-ledger-import" class="btn-secondary" style="padding:7px 10px; font-size:12px;">⬆ Import / Scal JSON</button>
+              <input id="inp-ledger-import" type="file" accept="application/json,.json" class="hidden" />
+            </div>
+          </div>`
+        : ""
+    }
 
     <div style="display:flex; gap:8px; align-items:center;">
       <div class="segmented-control" style="flex:1">
@@ -2461,11 +2698,16 @@ function renderLedgerView() {
                 : `<div class="muted-xs">CLV: <strong>${b.clv_odds_pct >= 0 ? "+" : ""}${num(b.clv_odds_pct)}%</strong> (p_close=${pct(b.p_close_devig)})</div>`
             }
             ${
-              state.bootstrap.health?.static_mode && b.status === "open"
-                ? `<div style="display:grid; grid-template-columns:repeat(3,1fr); gap:6px;">
-                     <button class="btn-secondary btn-static-settle" data-bet-id="${esc(b.bet_id)}" data-outcome="won" style="padding:7px; font-size:11.5px; color:var(--away)">✓ Wygrany</button>
-                     <button class="btn-secondary btn-static-settle" data-bet-id="${esc(b.bet_id)}" data-outcome="lost" style="padding:7px; font-size:11.5px; color:var(--danger)">✕ Przegrany</button>
-                     <button class="btn-secondary btn-static-settle" data-bet-id="${esc(b.bet_id)}" data-outcome="void" style="padding:7px; font-size:11.5px;">↺ Zwrot</button>
+              state.bootstrap.health?.static_mode
+                ? `<div style="display:grid; grid-template-columns:${b.status === "open" ? "repeat(4,1fr)" : "1fr"}; gap:6px;">
+                     ${
+                       b.status === "open"
+                         ? `<button class="btn-secondary btn-static-settle" data-bet-id="${esc(b.bet_id)}" data-outcome="won" style="padding:7px; font-size:11.5px; color:var(--away)">✓ Wygr.</button>
+                            <button class="btn-secondary btn-static-settle" data-bet-id="${esc(b.bet_id)}" data-outcome="lost" style="padding:7px; font-size:11.5px; color:var(--danger)">✕ Przegr.</button>
+                            <button class="btn-secondary btn-static-settle" data-bet-id="${esc(b.bet_id)}" data-outcome="void" style="padding:7px; font-size:11.5px;">↺ Zwrot</button>`
+                         : ""
+                     }
+                     <button class="btn-secondary btn-static-delete" data-bet-id="${esc(b.bet_id)}" style="padding:7px; font-size:11.5px; color:var(--muted);">🗑 Usuń</button>
                    </div>`
                 : ""
             }
@@ -2483,6 +2725,60 @@ function renderLedgerView() {
       showToast("Zakład rozliczony w dzienniku telefonu");
       await loadBootstrap(true);
     });
+  });
+
+  el.querySelectorAll(".btn-static-delete").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!staticEngine) return;
+      if (!window.confirm("Usunąć ten wpis z dziennika telefonu?")) return;
+      try {
+        staticEngine.deleteBet(btn.dataset.betId);
+        showToast("Usunięto wpis z dziennika");
+        await loadBootstrap(true);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  });
+
+  document.getElementById("chk-auto-bankroll")?.addEventListener("change", (ev) => {
+    state.ev.autoBankroll = Boolean(ev.target.checked);
+    localStorage.setItem("pl_auto_bankroll", state.ev.autoBankroll ? "1" : "0");
+    syncEffectiveBankroll();
+    renderLedgerView();
+    showToast(state.ev.autoBankroll ? `Auto-bankroll aktywny (${num(state.ev.bankroll, 1)} j.)` : "Stały bankroll");
+  });
+
+  document.getElementById("btn-ledger-export")?.addEventListener("click", () => {
+    if (!staticEngine) return;
+    const jsonStr = staticEngine.exportLedgerJson();
+    const blob = new Blob([jsonStr], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `plusliga-dziennik-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("Wyeksportowano kopię dziennika JSON");
+  });
+
+  document.getElementById("btn-ledger-import")?.addEventListener("click", () => {
+    document.getElementById("inp-ledger-import")?.click();
+  });
+
+  document.getElementById("inp-ledger-import")?.addEventListener("change", async (ev) => {
+    const file = ev.target.files?.[0];
+    if (!file || !staticEngine) return;
+    try {
+      const txt = await file.text();
+      const res = staticEngine.importLedgerJson(txt);
+      showToast(`Scalono kopię: +${res.added} nowych (łącznie ${res.total})`);
+      await loadBootstrap(true);
+    } catch (err) {
+      showToast(err.message || "Błąd importu JSON", true);
+    } finally {
+      ev.target.value = "";
+    }
   });
 
   el.querySelectorAll("[data-lf]").forEach((b) => {
@@ -2547,12 +2843,32 @@ function initEvents() {
   });
 
   document.getElementById("btn-back").addEventListener("click", () => {
+    if (window.location.hash.startsWith("#match=")) {
+      history.back();
+      return;
+    }
     state.detailMatchId = null;
     updateViewVisibility();
     renderCurrentView();
   });
 
-  document.getElementById("btn-refresh").addEventListener("click", () => loadBootstrap(false));
+  window.addEventListener("popstate", () => {
+    const openModalEl = document.querySelector(".sheet-overlay:not(.hidden)");
+    if (openModalEl) {
+      openModalEl.classList.add("hidden");
+      return;
+    }
+    const m = window.location.hash.match(/^#match=(.+)$/);
+    if (m) {
+      openMatchDetail(decodeURIComponent(m[1]), false);
+    } else if (state.detailMatchId) {
+      state.detailMatchId = null;
+      updateViewVisibility();
+      renderCurrentView();
+    }
+  });
+
+  document.getElementById("btn-refresh").addEventListener("click", () => loadBootstrap(false, true));
   document.getElementById("btn-theme-toggle")?.addEventListener("click", () => {
     const next = state.theme === "light" ? "dark" : "light";
     applyTheme(next);
@@ -2668,4 +2984,9 @@ function initEvents() {
 }
 
 initEvents();
-loadBootstrap(true);
+loadBootstrap(true).then(() => {
+  const m = window.location.hash.match(/^#match=(.+)$/);
+  if (m) {
+    openMatchDetail(decodeURIComponent(m[1]), false);
+  }
+});

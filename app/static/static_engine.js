@@ -22,14 +22,57 @@ const GH_WEIGHTS = [
 ];
 const RD_REF_SQ = 0.8;
 
-const MARKET_KELLY_MULT = { ml: 1.0, hcp_m15: 0.85, ou: 0.75, exact: 0.4 };
-const MARKET_MIN_EV = { ml: 0.025, hcp_m15: 0.03, ou: 0.035, exact: 0.05 };
-const MARKET_MAX_BET_PCT = { ml: 0.02, hcp_m15: 0.02, ou: 0.02, exact: 0.01 };
+export const MARKET_KELLY_MULT = {
+  ml: 1.0,
+  hcp_m15: 0.85,
+  hcp_m25: 0.7,
+  sets_ou_35: 0.8,
+  sets_ou_45: 0.7,
+  sets_3way: 0.55,
+  ou: 0.75,
+  exact: 0.4,
+};
+export const MARKET_MIN_EV = {
+  ml: 0.025,
+  hcp_m15: 0.03,
+  hcp_m25: 0.035,
+  sets_ou_35: 0.03,
+  sets_ou_45: 0.035,
+  sets_3way: 0.04,
+  ou: 0.035,
+  exact: 0.05,
+};
+export const MARKET_MAX_BET_PCT = {
+  ml: 0.02,
+  hcp_m15: 0.02,
+  hcp_m25: 0.015,
+  sets_ou_35: 0.02,
+  sets_ou_45: 0.015,
+  sets_3way: 0.012,
+  ou: 0.02,
+  exact: 0.01,
+};
 const DEFAULT_PER_MATCH_CAP = 0.03;
 const DEFAULT_EV_HOLD_THRESHOLD = 0.15;
 const DEFAULT_EV_ANOMALY_THRESHOLD = 0.25;
 const MIN_EFF_ODDS_FOR_BET = 1.25;
 const LEDGER_STORAGE_KEY = "pl_static_bet_ledger_v1";
+
+export function minPlayableOdds(prob, market = "ml", taxRate = 0.12) {
+  const mkt = String(market || "ml").toLowerCase();
+  const minEv = MARKET_MIN_EV[mkt] ?? 0.025;
+  const t = clip(Number(taxRate ?? 0.12), 0.0, 0.49);
+  const p = clip(Number(prob), 1e-6, 1.0 - 1e-6);
+  const minEff = Math.max((1.0 + minEv) / p, MIN_EFF_ODDS_FOR_BET);
+  const rawMin = minEff / (1.0 - t);
+  return Number((Math.ceil(rawMin * 100.0 - 1e-12) / 100.0).toFixed(2));
+}
+
+export function holdAnomalyOdds(prob, taxRate = 0.12) {
+  const t = clip(Number(taxRate ?? 0.12), 0.0, 0.49);
+  const p = clip(Number(prob), 1e-6, 1.0 - 1e-6);
+  return Number((((1.0 + DEFAULT_EV_HOLD_THRESHOLD) / p) / (1.0 - t)).toFixed(2));
+}
 
 function clip(x, lo, hi) {
   return Math.min(Math.max(x, lo), hi);
@@ -201,12 +244,17 @@ function predictTotalPoints(pHome, avgPps, w3, w4, w5, tpModelCfg) {
   const ppsCentered = Number.isFinite(avgPps) ? clip(avgPps - 45.2, -4.0, 4.0) : 0.0;
   // PL_M Tier 1 post-covid feature vector: [is_men=1, is_pl=1, is_t2=0, is_t3=0, post_covid=1, |z|, |z|^2, 1*|z|, pps_c]
   const x = [1, 1, 0, 0, 1, absLogit, absLogit * absLogit, absLogit, ppsCentered];
+  const TP_BOUNDS = { 3: [105.0, 160.0], 4: [155.0, 210.0], 5: [185.0, 240.0] };
   const mu = [3, 4, 5].map((k) => {
     const m = tpModelCfg.models[String(k)];
     let v = m.intercept;
     for (let i = 0; i < x.length; i++) v += x[i] * m.coef[i];
-    return v;
+    const [loB, hiB] = TP_BOUNDS[k];
+    return clip(v, loB, hiB);
   });
+  // Exact Python parity: enforce strict monotonicity mu3 < mu4 < mu5
+  mu[1] = Math.max(mu[1], mu[0] + 20.0);
+  mu[2] = Math.max(mu[2], mu[1] + 10.0);
   const sd = [tpModelCfg.stds.M_3, tpModelCfg.stds.M_4, tpModelCfg.stds.M_5];
   const w = [w3, w4, w5];
   const tpMean = w[0] * mu[0] + w[1] * mu[1] + w[2] * mu[2];
@@ -597,6 +645,31 @@ export class StaticVolleyballEngine {
         probs = [snap.p_home_m15, 1.0 - snap.p_home_m15];
         labels = ["home_m15", "away_p15"];
       }
+    } else if (mkt === "hcp_m25") {
+      const p30 = snap.exact_scores?.[0]?.prob ?? 0.25;
+      const p03 = snap.exact_scores?.[5]?.prob ?? 0.15;
+      if (req.side === "away") {
+        probs = [p03, 1.0 - p03];
+        labels = ["away_m25", "home_p25"];
+      } else {
+        probs = [p30, 1.0 - p30];
+        labels = ["home_m25", "away_p25"];
+      }
+    } else if (mkt === "sets_ou_35") {
+      const pU35 = Number(snap.p_3sets ?? snap.tp?.w3 ?? 0.4);
+      probs = [1.0 - pU35, pU35];
+      labels = ["over_3.5", "under_3.5"];
+    } else if (mkt === "sets_ou_45") {
+      const pO45 = Number(snap.p_5sets ?? snap.tp?.w5 ?? 0.22);
+      probs = [pO45, 1.0 - pO45];
+      labels = ["over_4.5", "under_4.5"];
+    } else if (mkt === "sets_3way") {
+      probs = [
+        Number(snap.p_3sets ?? snap.tp?.w3 ?? 0.4),
+        Number(snap.p_4sets ?? snap.tp?.w4 ?? 0.36),
+        Number(snap.p_5sets ?? snap.tp?.w5 ?? 0.24),
+      ];
+      labels = ["3_sets", "4_sets", "5_sets"];
     } else if (mkt === "exact") {
       probs = snap.exact_scores.map((e) => e.prob);
       labels = snap.exact_scores.map((e) => e.score);
@@ -654,6 +727,7 @@ export class StaticVolleyballEngine {
         selection: lbl,
         p_model: Number(p.toFixed(4)),
         fair_odds: Number((1.0 / p).toFixed(3)),
+        min_odds: minPlayableOdds(p, mkt, taxRate),
         p_market_devig: Number(qMkt[i].toFixed(4)),
         odds_raw: Number(oRaw.toFixed(3)),
         odds_eff: Number(oEff.toFixed(4)),
@@ -760,7 +834,168 @@ export class StaticVolleyballEngine {
     if (outcome === "won") e.pnl_units = Number((e.stake_units * (e.odds_eff - 1.0)).toFixed(4));
     else if (outcome === "lost") e.pnl_units = Number((-e.stake_units).toFixed(4));
     else e.pnl_units = 0.0;
+    e.settled_at_utc = new Date().toISOString();
     this._writeLocalLedger(entries);
     return { entry: e, ledger_report: this._reportLocalLedger() };
+  }
+
+  _buildSettledLookup() {
+    const map = new Map();
+    const sr = this.bundle.bootstrap?.settled_results || {};
+    for (const [mid, rec] of Object.entries(sr)) {
+      map.set(mid, rec);
+    }
+    for (const rec of this.bundle.bootstrap?.live_records || []) {
+      const mid = String(rec.match_id || "");
+      const st = String(rec.status || "").toLowerCase();
+      if (!mid || (st !== "played" && st !== "walkover")) continue;
+      if (!map.has(mid) || st === "walkover" || (rec.set_scores && !map.get(mid)?.set_scores)) {
+        map.set(mid, { ...(map.get(mid) || {}), ...rec });
+      }
+    }
+    return map;
+  }
+
+  _evaluateBetOutcome(bet, res) {
+    const st = String(res.status || "played").toLowerCase();
+    if (st === "walkover") return "void";
+    if (st !== "played") return null;
+    const hs = Number(res.home_sets);
+    const as_ = Number(res.away_sets);
+    if (!Number.isFinite(hs) || !Number.isFinite(as_) || Math.max(hs, as_) !== 3) return null;
+    const totSets = hs + as_;
+    const mkt = String(bet.market || "").toLowerCase();
+    const sel = String(bet.selection || "").toLowerCase().trim();
+
+    if (mkt === "ml") {
+      if (sel === "home" || sel === "1") return hs > as_ ? "won" : "lost";
+      if (sel === "away" || sel === "2") return as_ > hs ? "won" : "lost";
+    } else if (mkt === "hcp_m15") {
+      if (["home_m15", "home-1.5", "1-1.5"].includes(sel)) return hs - as_ >= 2 ? "won" : "lost";
+      if (["away_p15", "away+1.5", "2+1.5"].includes(sel)) return hs - as_ < 2 ? "won" : "lost";
+      if (["away_m15", "away-1.5", "2-1.5"].includes(sel)) return as_ - hs >= 2 ? "won" : "lost";
+      if (["home_p15", "home+1.5", "1+1.5"].includes(sel)) return as_ - hs < 2 ? "won" : "lost";
+    } else if (mkt === "hcp_m25") {
+      if (["home_m25", "home-2.5", "1-2.5"].includes(sel)) return hs === 3 && as_ === 0 ? "won" : "lost";
+      if (["away_p25", "away+2.5", "2+2.5"].includes(sel)) return as_ >= 1 ? "won" : "lost";
+      if (["away_m25", "away-2.5", "2-2.5"].includes(sel)) return as_ === 3 && hs === 0 ? "won" : "lost";
+      if (["home_p25", "home+2.5", "1+2.5"].includes(sel)) return hs >= 1 ? "won" : "lost";
+    } else if (mkt === "sets_ou_35") {
+      if (["over_3.5", "over3.5", "btts_yes", "obie_tak", "tak"].includes(sel)) return totSets >= 4 ? "won" : "lost";
+      if (["under_3.5", "under3.5", "btts_no", "obie_nie", "nie"].includes(sel)) return totSets === 3 ? "won" : "lost";
+    } else if (mkt === "sets_ou_45") {
+      if (["over_4.5", "over4.5", "tb_yes", "tiebreak_tak"].includes(sel)) return totSets === 5 ? "won" : "lost";
+      if (["under_4.5", "under4.5", "tb_no", "tiebreak_nie"].includes(sel)) return totSets <= 4 ? "won" : "lost";
+    } else if (mkt === "sets_3way") {
+      if (["3_sets", "3", "3_sety"].includes(sel)) return totSets === 3 ? "won" : "lost";
+      if (["4_sets", "4", "4_sety"].includes(sel)) return totSets === 4 ? "won" : "lost";
+      if (["5_sets", "5", "5_sety"].includes(sel)) return totSets === 5 ? "won" : "lost";
+    } else if (mkt === "exact") {
+      return sel.replace("-", ":") === `${hs}:${as_}` ? "won" : "lost";
+    } else if (mkt === "ou") {
+      let tot = Number(res.total_points_true);
+      if (!Number.isFinite(tot) && Array.isArray(res.set_scores) && res.set_scores.length) {
+        let sum = 0;
+        let ok = true;
+        for (const s of res.set_scores) {
+          const parts = String(s).split(/[:\-]/).map(Number);
+          if (parts.length !== 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+            ok = false;
+            break;
+          }
+          sum += parts[0] + parts[1];
+        }
+        if (ok && sum > 0) tot = sum;
+      }
+      if (!Number.isFinite(tot) || tot <= 0) return null;
+      let line = bet.line != null ? Number(bet.line) : Number(sel.replace(/\s+/g, "_").split("_").pop());
+      if (!Number.isFinite(line)) return null;
+      if (Math.abs(tot - line) < 1e-9) return "void";
+      if (sel.startsWith("over")) return tot > line ? "won" : "lost";
+      if (sel.startsWith("under")) return tot < line ? "won" : "lost";
+    }
+    return null;
+  }
+
+  autoSettleLedger() {
+    const lookup = this._buildSettledLookup();
+    const entries = this._readLocalLedger();
+    let settledNow = 0;
+    let stillOpen = 0;
+    let pnlDelta = 0.0;
+    const nowIso = new Date().toISOString();
+
+    for (const e of entries) {
+      if (e.status !== "open") continue;
+      const res = lookup.get(String(e.match_id || ""));
+      if (!res) {
+        stillOpen++;
+        continue;
+      }
+      const outcome = this._evaluateBetOutcome(e, res);
+      if (!outcome) {
+        stillOpen++;
+        continue;
+      }
+      e.status = outcome;
+      if (outcome === "won") e.pnl_units = Number((Number(e.stake_units) * (Number(e.odds_eff) - 1.0)).toFixed(4));
+      else if (outcome === "lost") e.pnl_units = Number((-Number(e.stake_units)).toFixed(4));
+      else e.pnl_units = 0.0;
+      e.settled_at_utc = nowIso;
+      pnlDelta += Number(e.pnl_units || 0);
+      settledNow++;
+    }
+
+    if (settledNow > 0) {
+      this._writeLocalLedger(entries);
+    }
+    return {
+      settlement: {
+        settled_now: settledNow,
+        still_open: stillOpen,
+        pnl_delta: Number(pnlDelta.toFixed(2)),
+      },
+      ledger_report: this._reportLocalLedger(),
+      ledger_entries: [...entries].reverse(),
+    };
+  }
+
+  deleteBet(betId) {
+    const entries = this._readLocalLedger();
+    const filtered = entries.filter((e) => e.bet_id !== betId);
+    if (filtered.length === entries.length) throw new Error(`Nie znaleziono zakładu ${betId}`);
+    this._writeLocalLedger(filtered);
+    return { deleted: betId, ledger_report: this._reportLocalLedger() };
+  }
+
+  exportLedgerJson() {
+    return JSON.stringify(
+      {
+        schema: "plusliga_static_ledger_v1",
+        exported_at_utc: new Date().toISOString(),
+        entries: this._readLocalLedger(),
+      },
+      null,
+      2
+    );
+  }
+
+  importLedgerJson(rawText) {
+    const parsed = JSON.parse(rawText);
+    const incoming = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.entries) ? parsed.entries : null;
+    if (!incoming) throw new Error("Nieprawidłowy format pliku kopii dziennika JSON.");
+    const existing = this._readLocalLedger();
+    const byId = new Map(existing.map((e) => [String(e.bet_id), e]));
+    let added = 0;
+    for (const item of incoming) {
+      if (!item || !item.bet_id || !item.match_id) continue;
+      if (!byId.has(String(item.bet_id))) added++;
+      byId.set(String(item.bet_id), item);
+    }
+    const merged = [...byId.values()].sort((a, b) =>
+      String(a.timestamp_utc || "").localeCompare(String(b.timestamp_utc || ""))
+    );
+    this._writeLocalLedger(merged);
+    return { added, total: merged.length, ledger_report: this._reportLocalLedger() };
   }
 }
