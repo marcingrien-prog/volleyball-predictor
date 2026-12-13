@@ -47,6 +47,7 @@ from app.persistence import LivePersistenceSync
 from app.runtime_paths import ensure_portable_project_root
 from app.schemas import (
     AiRefreshRequest,
+    AkoPriceRequest,
     ClosingOddsRequest,
     LiveResultRequest,
     LogBetRequest,
@@ -73,7 +74,10 @@ from src.stage2.betting_math import (
     MARKET_KELLY_MULT,
     MARKET_MAX_BET_PCT,
     MARKET_MIN_EV,
+    bayesian_shrink_probs,
+    devig_odds,
     dynamic_ou_probs,
+    price_ako,
     price_market,
 )
 from src.stage2.core_models import (
@@ -1108,15 +1112,72 @@ class VolleyballAppService:
             row, req.home_absent, req.away_absent, req.allow_top1_opposite_stack, ai_mode=req.ai_mode
         )
         has_shock = bool(meta["has_manual_shock"] or meta["has_ai_adjustment"])
+        rd_eff = float(snap.get("uncertainty_rd_sum_eff", row["uncertainty_rd_sum"]))
+
+        # Optional Market-Implied 1C: anchor p_home to liquid ML market odds and re-derive full 1C matrix
+        market_anchored = False
+        anchor_ml_p_home: Optional[float] = None
+        if req.shrink_mode == "market_implied" and req.market_anchor_ml_odds and len(req.market_anchor_ml_odds) == 2:
+            if all(o > 1.0 for o in req.market_anchor_ml_odds):
+                assert self._set_model is not None
+                q_ml, vig_ml = devig_odds(req.market_anchor_ml_odds, method=req.devig or "power")
+                # Blend 35% model + 65% liquid ML market or pure devig when vig is tight
+                p_anc_arr, _ = bayesian_shrink_probs(
+                    [float(snap["p_home"]), float(snap["p_away"])],
+                    [float(q_ml[0]), float(q_ml[1])],
+                    rd_sum=rd_eff,
+                    vig_pct=vig_ml,
+                )
+                p_anc_h = float(p_anc_arr[0])
+                anchor_ml_p_home = round(p_anc_h, 4)
+                hca_eff = float(row.get("core_hca_logit", 0.0))
+                set_res = self._set_model.predict(
+                    np.array([p_anc_h], dtype=np.float64),
+                    np.array([hca_eff], dtype=np.float64),
+                    np.array([rd_eff], dtype=np.float64),
+                )
+                snap = dict(snap)
+                snap["p_home"] = float(set_res["p_home"][0])
+                snap["p_away"] = float(set_res["p_away"][0])
+                snap["p_home_m15"] = float(set_res["p_home_m15"][0])
+                snap["p_away_m15"] = float(set_res["p_away_m15"][0])
+                for idx, (_, col) in enumerate(EXACT_COLS):
+                    snap[col] = float(set_res["p_exact"][0, idx])
+                snap["p_3sets"] = float(set_res["p_3sets"][0])
+                snap["p_4sets"] = float(set_res["p_4sets"][0])
+                snap["p_5sets"] = float(set_res["p_5sets"][0])
+                if self._tp_model is not None:
+                    tp_df = pd.DataFrame(
+                        [
+                            {
+                                "gender": "M",
+                                "country": "PL",
+                                "tier": 1,
+                                "season": "2026-27",
+                                "avg_pts_per_set_ewma": float(row.get("avg_pts_per_set_ewma", 45.2)),
+                            }
+                        ]
+                    )
+                    tp_out = self._tp_model.predict(
+                        tp_df,
+                        np.array([snap["p_home"]], dtype=np.float64),
+                        np.array([snap["p_3sets"]], dtype=np.float64),
+                        np.array([snap["p_4sets"]], dtype=np.float64),
+                        np.array([snap["p_5sets"]], dtype=np.float64),
+                    )
+                    for k in ("tp_w3", "tp_w4", "tp_w5", "tp_mu3", "tp_mu4", "tp_mu5", "tp_sd3", "tp_sd4", "tp_sd5"):
+                        snap[k] = float(tp_out[k][0])
+                market_anchored = True
+
         mkt = req.market
         if mkt == "ml":
             if len(req.odds) != 2:
-                raise ValueError("Rynek ML wymaga dokładnie 2 kursów [Gospodarz, Gość].")
+                raise ValueError("Rynek ML wymaga listy 2 pozycji [Gospodarz, Gość] (jedna może być pusta).")
             probs = [float(snap["p_home"]), float(snap["p_away"])]
             labels = ["home", "away"]
         elif mkt == "hcp_m15":
             if len(req.odds) != 2:
-                raise ValueError("Rynek Handicap ±1.5 wymaga dokładnie 2 kursów.")
+                raise ValueError("Rynek Handicap ±1.5 wymaga listy 2 pozycji.")
             if req.side == "away":
                 probs = [float(snap["p_away_m15"]), 1.0 - float(snap["p_away_m15"])]
                 labels = ["away_m15", "home_p15"]
@@ -1125,7 +1186,7 @@ class VolleyballAppService:
                 labels = ["home_m15", "away_p15"]
         elif mkt == "hcp_m25":
             if len(req.odds) != 2:
-                raise ValueError("Rynek Handicap ±2.5 wymaga dokładnie 2 kursów.")
+                raise ValueError("Rynek Handicap ±2.5 wymaga listy 2 pozycji.")
             if req.side == "away":
                 p_a25 = float(snap["p_0_3"])
                 probs = [p_a25, 1.0 - p_a25]
@@ -1136,19 +1197,19 @@ class VolleyballAppService:
                 labels = ["home_m25", "away_p25"]
         elif mkt == "sets_ou_35":
             if len(req.odds) != 2:
-                raise ValueError("Rynek O/U 3.5 setów (Obie wygrają seta) wymaga dokładnie 2 kursów.")
+                raise ValueError("Rynek O/U 3.5 setów wymaga listy 2 pozycji.")
             p_u35 = float(snap["p_3sets"]) if "p_3sets" in snap else float(snap["tp_w3"])
             probs = [1.0 - p_u35, p_u35]
             labels = ["over_3.5", "under_3.5"]
         elif mkt == "sets_ou_45":
             if len(req.odds) != 2:
-                raise ValueError("Rynek O/U 4.5 setów (Tie-break) wymaga dokładnie 2 kursów.")
+                raise ValueError("Rynek O/U 4.5 setów wymaga listy 2 pozycji.")
             p_o45 = float(snap["p_5sets"]) if "p_5sets" in snap else float(snap["tp_w5"])
             probs = [p_o45, 1.0 - p_o45]
             labels = ["over_4.5", "under_4.5"]
         elif mkt == "sets_3way":
             if len(req.odds) != 3:
-                raise ValueError("Rynek Dokładna liczba setów wymaga dokładnie 3 kursów [3 sety, 4 sety, 5 setów].")
+                raise ValueError("Rynek Dokładna liczba setów wymaga listy 3 pozycji [3 sety, 4 sety, 5 setów].")
             p3 = float(snap["p_3sets"]) if "p_3sets" in snap else float(snap["tp_w3"])
             p4 = float(snap["p_4sets"]) if "p_4sets" in snap else float(snap["tp_w4"])
             p5 = float(snap["p_5sets"]) if "p_5sets" in snap else float(snap["tp_w5"])
@@ -1156,12 +1217,12 @@ class VolleyballAppService:
             labels = ["3_sets", "4_sets", "5_sets"]
         elif mkt == "exact":
             if len(req.odds) != 6:
-                raise ValueError("Rynek Dokładny Wynik wymaga dokładnie 6 kursów (3:0, 3:1, 3:2, 2:3, 1:3, 0:3).")
+                raise ValueError("Rynek Dokładny Wynik wymaga listy 6 pozycji (3:0, 3:1, 3:2, 2:3, 1:3, 0:3).")
             probs = [float(snap[col]) for _, col in EXACT_COLS]
             labels = [lbl for lbl, _ in EXACT_COLS]
         elif mkt == "ou":
             if len(req.odds) != 2:
-                raise ValueError("Rynek Total Points O/U wymaga dokładnie 2 kursów [Over, Under].")
+                raise ValueError("Rynek Total Points O/U wymaga listy 2 pozycji [Over, Under].")
             if req.line is None:
                 raise ValueError("Podaj linię punktów (np. 180.5) dla rynku Total Points O/U.")
             p_over, p_under = dynamic_ou_probs(
@@ -1182,7 +1243,7 @@ class VolleyballAppService:
             raise ValueError(f"Nieobsługiwany rynek: {mkt}")
 
         prior_exp = open_match_exposure_pct(str(row["match_id"]), self.config.ledger_path)
-        rd_eff = float(snap.get("uncertainty_rd_sum_eff", row["uncertainty_rd_sum"]))
+        tb_probs = (float(snap["p_3_2"]), float(snap["p_2_3"]))
         priced = price_market(
             probs=probs,
             odds=req.odds,
@@ -1196,15 +1257,23 @@ class VolleyballAppService:
             kelly_frac=req.kelly_frac,
             bankroll=req.bankroll,
             existing_match_exposure_pct=prior_exp,
+            shrink_mode="raw" if market_anchored else req.shrink_mode,
+            super_przewaga=req.super_przewaga,
+            exact_tiebreak_probs=tb_probs,
         )
         if meta["has_ai_adjustment"]:
             for sel in priced.get("selections", []):
                 sel.setdefault("flags", []).append("AI_ADJUSTED")
+        if market_anchored:
+            for sel in priced.get("selections", []):
+                sel.setdefault("flags", []).append(f"MARKET_IMPLIED_1C(pH={anchor_ml_p_home})")
         priced["match_id"] = str(row["match_id"])
         priced["home_team"] = str(row["home_team"])
         priced["away_team"] = str(row["away_team"])
         priced["has_shock"] = has_shock
-        priced["prob_source"] = meta["prob_source"]
+        priced["prob_source"] = "market_implied_1c" if market_anchored else meta["prob_source"]
+        priced["market_anchored"] = market_anchored
+        priced["anchor_ml_p_home"] = anchor_ml_p_home
         priced["ai_applied"] = bool(meta["has_ai_adjustment"])
         priced["ai_mode"] = req.ai_mode
         priced["ai_delta_logit"] = meta["delta_ai_logit"]
@@ -1215,6 +1284,17 @@ class VolleyballAppService:
         priced["shock_warnings"] = list(snap.get("warnings", []))
         priced["line"] = req.line
         return _py(priced)
+
+    def compute_ako(self, req: AkoPriceRequest) -> Dict[str, Any]:
+        legs_dicts = [l.model_dump() for l in req.legs]
+        return _py(
+            price_ako(
+                legs=legs_dicts,
+                promo_preset=req.promo_preset,
+                bankroll=req.bankroll,
+                kelly_frac=req.kelly_frac,
+            )
+        )
 
     # ── Write Endpoints (Serialized via `_write_lock` + Backup + Sync) ───────
 

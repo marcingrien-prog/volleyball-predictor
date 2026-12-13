@@ -5,9 +5,10 @@
 
 import {
   StaticVolleyballEngine,
+  AKO_PROMO_PRESETS,
   minPlayableOdds,
   holdAnomalyOdds,
-} from "./static_engine.js?v=7.2";
+} from "./static_engine.js?v=7.3";
 import {
   getClubMeta,
   shortClubName,
@@ -17,9 +18,9 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.2";
+} from "./ui_components.js?v=7.3";
 
-const BUNDLE_VERSION = "7.2";
+const BUNDLE_VERSION = "7.3";
 let staticEngine = null;
 
 function _loadSavedTaxRate() {
@@ -60,12 +61,16 @@ const state = {
   accuracyScope: "pl_m_2026_27_live", // pl_m_2026_27_live | pl_m_oos | all_oos | holdout
   auditCache: null,
   ev: {
+    subtab: "single", // single | ako
     matchId: "",
     market: "ml",
     side: "home",
     line: 180.5,
     taxRate: _loadSavedTaxRate(), // Persisted PL 12% | Betclic 2.0 6% | 0%
     devig: "",
+    shrinkMode: "raw", // raw | bayesian | market_implied
+    anchorMlOdds: ["", ""],
+    superPrzewaga: false,
     baseBankroll: Number(localStorage.getItem("pl_bankroll") || 100),
     autoBankroll: _loadAutoBankrollFlag(),
     bankroll: Number(localStorage.getItem("pl_bankroll") || 100),
@@ -74,6 +79,11 @@ const state = {
     awayAbsent: [],
     allowStack: false,
     useAi: true,
+    result: null,
+  },
+  ako: {
+    promoPreset: "totalbet_ako_0",
+    legs: [], // [{match_id, short_match, date, market, selection, line, odds_raw, p_model, rd_sum, label}]
     result: null,
   },
   ledgerFilter: "all", // all | open | settled
@@ -221,6 +231,7 @@ async function handleStaticApi(path, options = {}) {
   }
   if (path === "/api/shock" && method === "POST") return eng.computeShock(body);
   if (path === "/api/price" && method === "POST") return eng.computePrice(body);
+  if (path === "/api/ako" && method === "POST") return eng.computeAko(body);
   if (path === "/api/bets" && method === "POST") return eng.logBet(body);
   if (path.match(/^\/api\/bets\/([^/]+)\/closing$/) && method === "POST") {
     const betId = decodeURIComponent(path.match(/^\/api\/bets\/([^/]+)\/closing$/)[1]);
@@ -2121,6 +2132,15 @@ function getEvMarketLabels(match) {
   }));
 }
 
+function parseOddsFromClipboardText(text, maxCount = 6) {
+  const cleaned = String(text || "").replace(/(\d),(\d)/g, "$1.$2");
+  const matches = cleaned.match(/\b\d{1,2}\.\d{2}\b/g) || cleaned.match(/\b\d{1,2}\.\d{1,3}\b/g) || [];
+  return matches
+    .map(Number)
+    .filter((v) => Number.isFinite(v) && v > 1.01 && v <= 50.0)
+    .slice(0, maxCount);
+}
+
 function renderEvView() {
   const matches = state.bootstrap.matches || [];
   const selected = matches.find((m) => m.match_id === state.ev.matchId) || matches[0];
@@ -2139,6 +2159,25 @@ function renderEvView() {
   const aiBadge = selected.ai_badge;
   const canUseAi = Boolean(aiBadge && !isShadow);
   const el = document.getElementById("ev-content");
+
+  const subtabSwitchHtml = `
+    <div class="segmented-control">
+      <button class="seg-btn ${state.ev.subtab === "single" ? "active" : ""}" data-ev-sub="single">📊 Wycena EV 2.0</button>
+      <button class="seg-btn ${state.ev.subtab === "ako" ? "active" : ""}" data-ev-sub="ako">🧾 Kupon AKO 0% (${state.ako.legs.length})</button>
+    </div>
+  `;
+
+  if (state.ev.subtab === "ako") {
+    el.innerHTML = `${subtabSwitchHtml}${renderAkoBuilderHtml()}`;
+    el.querySelectorAll("[data-ev-sub]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.ev.subtab = b.dataset.evSub;
+        renderEvView();
+      });
+    });
+    wireAkoBuilderEvents();
+    return;
+  }
 
   const aiEvControlHtml = canUseAi
     ? `
@@ -2165,11 +2204,13 @@ function renderEvView() {
     : `<div class="muted-xs">Źródło: Surowa matematyka 1C (${isShadow ? "tryb Shadow" : "brak raportu AI dla tego meczu"})</div>`;
 
   el.innerHTML = `
+    ${subtabSwitchHtml}
+
     <!-- Tax Switcher (12% PL | 6% Betclic 2.0 | 0% Bez Podatku — persisted!) -->
     <div class="card">
       <div class="card-header">
-        <h2 class="card-title">Profil podatkowy</h2>
-        <span class="card-meta">O_eff = O × ${(1 - state.ev.taxRate).toFixed(2)} (zapisany)</span>
+        <h2 class="card-title">Profil podatkowy PL 2026</h2>
+        <span class="card-meta">O_eff = O × ${(1 - state.ev.taxRate).toFixed(2)}</span>
       </div>
       <div class="segmented-control">
         <button class="seg-btn tax-pl ${Math.abs(state.ev.taxRate - 0.12) < 1e-4 ? "active" : ""}" data-tax="0.12">🇵🇱 12% PL</button>
@@ -2236,6 +2277,42 @@ function renderEvView() {
             : ""
         }
 
+        <!-- Model Calibration Mode: Raw 1C | Bayesian Shrink | Market-Implied 1C -->
+        <div class="form-group">
+          <label class="field-label">Tryb kalibracji rynkowej (EV 2.0)</label>
+          <div class="segmented-control">
+            <button class="seg-btn ${state.ev.shrinkMode === "raw" ? "active" : ""}" data-ev-shrink="raw">1C Model</button>
+            <button class="seg-btn ${state.ev.shrinkMode === "bayesian" ? "active" : ""}" data-ev-shrink="bayesian">⚖️ Bayesian Shrink</button>
+            <button class="seg-btn ${state.ev.shrinkMode === "market_implied" ? "active" : ""}" data-ev-shrink="market_implied">⚓ Market-Implied</button>
+          </div>
+        </div>
+
+        ${
+          state.ev.shrinkMode === "market_implied"
+            ? `<div class="alert-box warn" style="margin:0;">
+                ⚓ Kotwica ML 1/2 — podaj płynne kursy 1/2 z rynku, aby przeliczyć całą macierz 1C dla rynków pobocznych:
+                <div class="form-row-2" style="margin-top:8px;">
+                  <input id="ev-anchor-h" type="number" step="0.01" min="1.01" inputmode="decimal" placeholder="Kurs 1 (ML)" value="${esc(state.ev.anchorMlOdds[0] || "")}" />
+                  <input id="ev-anchor-a" type="number" step="0.01" min="1.01" inputmode="decimal" placeholder="Kurs 2 (ML)" value="${esc(state.ev.anchorMlOdds[1] || "")}" />
+                </div>
+              </div>`
+            : ""
+        }
+
+        ${
+          state.ev.market === "ml"
+            ? `<label class="checkbox-row">
+                <input type="checkbox" id="ev-super-przewaga" ${state.ev.superPrzewaga ? "checked" : ""} />
+                <span>🛡️ Superbet <strong>Super Przewaga 2:0</strong> (+⅙ P(2:3), z jawnym porównaniem netto)</span>
+              </label>`
+            : ""
+        }
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <span class="muted-xs">Wpisz 1 kurs (szybkie EV) lub komplet (pełny devig)</span>
+          <button id="btn-ev-paste" class="mini-chip">📋 Wklej kursy</button>
+        </div>
+
         <div class="form-row-2">
           ${fieldDefs
             .map(
@@ -2271,6 +2348,13 @@ function renderEvView() {
     <div id="ev-results-wrap">${renderEvResultsHtml()}</div>
   `;
 
+  el.querySelectorAll("[data-ev-sub]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.ev.subtab = b.dataset.evSub;
+      renderEvView();
+    });
+  });
+
   el.querySelectorAll("[data-tax]").forEach((b) => {
     b.addEventListener("click", () => {
       state.ev.taxRate = Number(b.dataset.tax);
@@ -2288,6 +2372,7 @@ function renderEvView() {
     state.ev.homeAbsent = [];
     state.ev.awayAbsent = [];
     state.ev.oddsInputs = [];
+    state.ev.anchorMlOdds = ["", ""];
     state.ev.result = null;
     const nextM = (state.bootstrap.matches || []).find((x) => x.match_id === state.ev.matchId);
     state.ev.useAi = Boolean(nextM?.ai_badge);
@@ -2300,6 +2385,48 @@ function renderEvView() {
       state.ev.result = null;
       renderEvView();
     });
+  });
+
+  el.querySelectorAll("[data-ev-shrink]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.ev.shrinkMode = b.dataset.evShrink;
+      state.ev.result = null;
+      renderEvView();
+    });
+  });
+
+  document.getElementById("ev-anchor-h")?.addEventListener("input", (ev) => {
+    state.ev.anchorMlOdds[0] = ev.target.value;
+  });
+  document.getElementById("ev-anchor-a")?.addEventListener("input", (ev) => {
+    state.ev.anchorMlOdds[1] = ev.target.value;
+  });
+
+  document.getElementById("ev-super-przewaga")?.addEventListener("change", (ev) => {
+    state.ev.superPrzewaga = Boolean(ev.target.checked);
+    state.ev.result = null;
+  });
+
+  document.getElementById("btn-ev-paste")?.addEventListener("click", async () => {
+    let txt = "";
+    try {
+      if (navigator.clipboard?.readText) {
+        txt = await navigator.clipboard.readText();
+      }
+    } catch {}
+    if (!txt) {
+      txt = window.prompt("Wklej skopiowany tekst z kursami (np. 1.55 2.45):", "") || "";
+    }
+    const parsed = parseOddsFromClipboardText(txt, fieldDefs.length);
+    if (!parsed.length) {
+      showToast("Nie wykryto kursów dziesiętnych w schowku", true);
+      return;
+    }
+    parsed.forEach((v, i) => {
+      if (i < state.ev.oddsInputs.length) state.ev.oddsInputs[i] = v.toFixed(2);
+    });
+    renderEvView();
+    showToast(`Wklejono ${parsed.length} kurs(ów): ${parsed.map((v) => v.toFixed(2)).join(" · ")}`);
   });
 
   document.getElementById("btn-ev-clear-shock")?.addEventListener("click", () => {
@@ -2359,10 +2486,26 @@ function renderEvView() {
 }
 
 async function runEvCalculation() {
-  const odds = state.ev.oddsInputs.map((x) => Number(String(x).replace(",", ".")));
-  if (odds.some((o) => !Number.isFinite(o) || o <= 1.0)) {
-    showToast("Wpisz wszystkie kursy dziesiętne (> 1.00) dla wybranego rynku", true);
+  const odds = state.ev.oddsInputs.map((x) => {
+    const s = String(x ?? "").trim().replace(",", ".");
+    if (!s) return null;
+    const v = Number(s);
+    return Number.isFinite(v) ? v : null;
+  });
+  const validOdds = odds.filter((o) => o !== null);
+  if (!validOdds.length || validOdds.some((o) => o <= 1.0)) {
+    showToast("Wpisz co najmniej 1 poprawny kurs dziesiętny (> 1.00)", true);
     return;
+  }
+  let anchorMl = null;
+  if (state.ev.shrinkMode === "market_implied") {
+    const a0 = Number(String(state.ev.anchorMlOdds[0] || "").replace(",", "."));
+    const a1 = Number(String(state.ev.anchorMlOdds[1] || "").replace(",", "."));
+    if (!Number.isFinite(a0) || !Number.isFinite(a1) || a0 <= 1.0 || a1 <= 1.0) {
+      showToast("Tryb Market-Implied wymaga wpisania obu kursów ML 1/2 (> 1.00)", true);
+      return;
+    }
+    anchorMl = [a0, a1];
   }
   const btn = document.getElementById("btn-ev-calc");
   btn.disabled = true;
@@ -2379,6 +2522,9 @@ async function runEvCalculation() {
         devig: state.ev.devig || null,
         tax_rate: state.ev.taxRate,
         bankroll: state.ev.bankroll,
+        shrink_mode: state.ev.shrinkMode,
+        market_anchor_ml_odds: anchorMl,
+        super_przewaga: state.ev.market === "ml" && state.ev.superPrzewaga,
         home_absent: state.ev.homeAbsent,
         away_absent: state.ev.awayAbsent,
         allow_top1_opposite_stack: state.ev.allowStack,
@@ -2401,19 +2547,31 @@ function renderEvResultsHtml() {
 
   const allFlags = new Set();
   (r.selections || []).forEach((s) => (s.flags || []).forEach((f) => allFlags.add(f)));
+  const headerTag =
+    r.devig_method === "single_quote"
+      ? "1-KURS (BEZ DEVIG)"
+      : `${esc(String(r.devig_method || "").toUpperCase())} · Vig ${r.vig_pct}%`;
+  const srcPill = r.market_anchored
+    ? `⚓ Market-1C`
+    : r.model_weight != null
+    ? `⚖️ Shrink w=${r.model_weight}`
+    : r.ai_applied
+    ? "✦ AI + 1C"
+    : "Surowa 1C";
 
   return `
     <div class="card">
       <div class="card-header">
-        <h2 class="card-title">Wynik Wyceny (${esc(r.devig_method.toUpperCase())} · Vig ${r.vig_pct}%)</h2>
-        <span class="ai-src-pill ${r.ai_applied ? "is-ai" : ""}">${r.ai_applied ? "✦ AI + 1C" : "Surowa 1C"}</span>
+        <h2 class="card-title">Wynik Wyceny (${headerTag})</h2>
+        <span class="ai-src-pill ${r.ai_applied || r.market_anchored ? "is-ai" : ""}">${srcPill}</span>
       </div>
       <div class="muted-xs" style="margin-bottom:8px;">Podatek ${Math.round(r.tax_rate * 100)}% · RD ${num(r.rd_sum, 0)} · Ekspozycja ${r.existing_match_exposure_pct}% / ${r.per_match_cap_pct}%</div>
 
       ${[...allFlags]
+        .filter((f) => !f.startsWith("BAYESIAN_SHRINK") && !f.startsWith("MARKET_IMPLIED") && f !== "SUPER_PRZEWAGA_2_0" && f !== "AI_ADJUSTED")
         .map(
           (f) =>
-            `<div class="alert-box ${f.includes("EV>25%") || f.includes("HOLD_CHECK_LINEUPS") ? "danger" : "warn"}" style="margin-bottom:8px;">⚠️ ${
+            `<div class="alert-box ${f.includes("EV>25%") || f.includes("HOLD_CHECK_LINEUPS") || f.includes("HIGH_WIN_TAX") ? "danger" : "warn"}" style="margin-bottom:8px;">⚠️ ${
               f === "HOLD_CHECK_LINEUPS"
                 ? "HOLD: EV > 15% — sprawdź wyjściowe szóstki/absencje zanim zagrasz (stawka wstrzymana dla bezpieczeństwa)"
                 : esc(f)
@@ -2441,7 +2599,7 @@ function renderEvResultsHtml() {
               </div>
               <div class="ev-m-cell">
                 <div class="ev-m-lbl">Edge vs Mkt</div>
-                <div class="ev-m-val ${s.edge_vs_mkt_pp > 0 ? "pos" : "neg"}">${s.edge_vs_mkt_pp >= 0 ? "+" : ""}${num(s.edge_vs_mkt_pp)} pp</div>
+                <div class="ev-m-val ${(s.edge_vs_mkt_pp ?? 0) > 0 ? "pos" : (s.edge_vs_mkt_pp ?? 0) < 0 ? "neg" : ""}">${s.edge_vs_mkt_pp != null ? `${s.edge_vs_mkt_pp >= 0 ? "+" : ""}${num(s.edge_vs_mkt_pp)} pp` : "—"}</div>
               </div>
               <div class="ev-m-cell">
                 <div class="ev-m-lbl">RD-Kelly %</div>
@@ -2449,16 +2607,30 @@ function renderEvResultsHtml() {
               </div>
               <div class="ev-m-cell">
                 <div class="ev-m-lbl">Stawka (j.)</div>
-                <div class="ev-m-val">${num(s.stake_units)} j.</div>
+                <div class="ev-m-val">${num(s.stake_units)} j.${s.split_coupons > 1 ? ` (÷${s.split_coupons})` : ""}</div>
               </div>
               <div class="ev-m-cell">
                 <div class="ev-m-lbl">Mkt Devig</div>
-                <div class="ev-m-val">${pct(s.p_market_devig)}</div>
+                <div class="ev-m-val">${s.p_market_devig != null ? pct(s.p_market_devig) : "1-kurs"}</div>
               </div>
             </div>
-            <button class="btn-secondary btn-log-selection" data-sel-idx="${idx}" style="padding:9px 12px; font-size:12.5px;">
-              + Zaksięguj w Dzienniku (${s.stake_units > 0 ? `${num(s.stake_units)} j.` : "własna stawka"})
-            </button>
+            ${
+              s.sp_comparison
+                ? `<div class="sp-cmp-strip">
+                     Porównanie netto PL: <strong>Betclic 0%: ${s.sp_comparison.ev_betclic_0_pct >= 0 ? "+" : ""}${num(s.sp_comparison.ev_betclic_0_pct)}%</strong> ·
+                     6%: ${s.sp_comparison.ev_betclic_6_pct >= 0 ? "+" : ""}${num(s.sp_comparison.ev_betclic_6_pct)}% ·
+                     Superbet 12%+SP: ${s.sp_comparison.ev_superbet_12_sp_pct >= 0 ? "+" : ""}${num(s.sp_comparison.ev_superbet_12_sp_pct)}%
+                   </div>`
+                : ""
+            }
+            <div style="display:grid; grid-template-columns:1.35fr 1fr; gap:6px;">
+              <button class="btn-secondary btn-log-selection" data-sel-idx="${idx}" style="padding:9px 10px; font-size:12px;">
+                + Zaksięguj (${s.stake_units > 0 ? `${num(s.stake_units)} j.` : "własna"})
+              </button>
+              <button class="btn-secondary btn-add-ako" data-sel-idx="${idx}" style="padding:9px 10px; font-size:12px;">
+                + Do AKO 0%
+              </button>
+            </div>
           </div>
         `
           )
@@ -2468,7 +2640,196 @@ function renderEvResultsHtml() {
   `;
 }
 
+function renderAkoBuilderHtml() {
+  const legs = state.ako.legs || [];
+  const entries = state.bootstrap?.ledger_entries || [];
+  const akoStaked = entries.filter((e) => e.market === "ako").reduce((a, b) => a + Number(b.stake_units || 0), 0);
+  const totStaked = entries.reduce((a, b) => a + Number(b.stake_units || 0), 0);
+  const akoSharePct = totStaked > 0 ? (100.0 * akoStaked) / totStaked : 0;
+
+  let resHtml = "";
+  const r = state.ako.result;
+  if (r) {
+    resHtml = `
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Wynik AKO (${esc(r.promo_label)})</h2>
+          <span class="action-badge ${esc(r.action)}">${esc(r.action)}</span>
+        </div>
+        ${(r.flags || [])
+          .map(
+            (f) =>
+              `<div class="alert-box ${f.includes("BLOCKED") || f.includes("NEGATIVE_EV") || f.includes("HIGH_WIN") ? "danger" : "warn"}" style="margin-bottom:8px;">⚠️ ${esc(f)}</div>`
+          )
+          .join("")}
+        <div class="ev-metrics-grid">
+          <div class="ev-m-cell">
+            <div class="ev-m-lbl">Szansa / Fair</div>
+            <div class="ev-m-val">${pct(r.p_ako)} / ${num(r.fair_odds_ako)}</div>
+          </div>
+          <div class="ev-m-cell">
+            <div class="ev-m-lbl">Kurs / Eff</div>
+            <div class="ev-m-val">${num(r.odds_raw_ako)} / ${num(r.odds_eff_ako)}</div>
+          </div>
+          <div class="ev-m-cell">
+            <div class="ev-m-lbl">EV AKO</div>
+            <div class="ev-m-val ${r.ev_ako_pct > 0 ? "pos" : "neg"}">${r.ev_ako_pct >= 0 ? "+" : ""}${num(r.ev_ako_pct)}%</div>
+          </div>
+          <div class="ev-m-cell">
+            <div class="ev-m-lbl">vs Single 12%</div>
+            <div class="ev-m-val">${r.avg_single_ev12_pct >= 0 ? "+" : ""}${num(r.avg_single_ev12_pct)}%</div>
+          </div>
+          <div class="ev-m-cell">
+            <div class="ev-m-lbl">Bezpieczny Kelly</div>
+            <div class="ev-m-val">${num(r.stake_pct)}% (${num(r.stake_units)} j.)</div>
+          </div>
+          <div class="ev-m-cell">
+            <div class="ev-m-lbl">Log-Growth</div>
+            <div class="ev-m-val">${num(r.expected_log_growth_bps, 1)} bps</div>
+          </div>
+        </div>
+        ${
+          state.bootstrap.health?.static_mode
+            ? `<button id="btn-ako-log" class="btn-cyan" style="margin-top:10px; width:100%;">+ Zaksięguj kupon AKO w Dzienniku (${r.stake_units > 0 ? `${num(r.stake_units)} j.` : "1.00 j."})</button>`
+            : ""
+        }
+      </div>
+    `;
+  }
+
+  return `
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Bezpieczny Kreator AKO 0%</h2>
+        <span class="card-meta">Udział AKO (Betclic 2.0): ${num(akoSharePct, 0)}% / 50%</span>
+      </div>
+      <div class="detail-stack">
+        <div class="form-group">
+          <label class="field-label">Reguła promocji PL</label>
+          <select id="ako-promo-select">
+            ${Object.entries(AKO_PROMO_PRESETS)
+              .map(
+                ([k, v]) =>
+                  `<option value="${esc(k)}" ${state.ako.promoPreset === k ? "selected" : ""}>${esc(v.label)}</option>`
+              )
+              .join("")}
+          </select>
+        </div>
+
+        ${
+          legs.length === 0
+            ? `<div class="empty-state" style="padding:18px 12px;">Koszyk AKO jest pusty.<br/>Wyceń mecze w zakładce <strong>Wycena EV 2.0</strong> (najlepiej z <strong>Bayesian Shrink</strong>!) i kliknij <strong>„+ Do AKO 0%”</strong> na 2–3 niezależnych meczach.</div>`
+            : `<div class="detail-stack" style="gap:8px;">
+                ${legs
+                  .map(
+                    (l, idx) => `
+                  <div class="ako-leg-row">
+                    <div>
+                      <div style="font-size:12.5px; font-weight:700;">${esc(l.short_match)} · ${esc(l.market.toUpperCase())}: ${esc(l.selection)}</div>
+                      <div class="muted-xs">p=${pct(l.p_model)} · kurs <strong>@${num(l.odds_raw)}</strong> · EV₀% ${(l.p_model * l.odds_raw - 1) >= 0 ? "+" : ""}${((l.p_model * l.odds_raw - 1) * 100).toFixed(1)}%</div>
+                    </div>
+                    <button class="mini-chip btn-ako-rem" data-ako-idx="${idx}">✕</button>
+                  </div>`
+                  )
+                  .join("")}
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1.6fr; gap:8px;">
+                <button id="btn-ako-clear" class="btn-secondary">Wyczyść</button>
+                <button id="btn-ako-calc" class="btn-cyan">Policz EV AKO & Kelly</button>
+              </div>`
+        }
+      </div>
+    </div>
+    ${resHtml}
+  `;
+}
+
+function wireAkoBuilderEvents() {
+  document.getElementById("ako-promo-select")?.addEventListener("change", (ev) => {
+    state.ako.promoPreset = ev.target.value;
+    state.ako.result = null;
+    renderEvView();
+  });
+  document.querySelectorAll(".btn-ako-rem").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.ako.legs.splice(Number(b.dataset.akoIdx), 1);
+      state.ako.result = null;
+      renderEvView();
+    });
+  });
+  document.getElementById("btn-ako-clear")?.addEventListener("click", () => {
+    state.ako.legs = [];
+    state.ako.result = null;
+    renderEvView();
+  });
+  document.getElementById("btn-ako-calc")?.addEventListener("click", async () => {
+    if (state.ako.legs.length < 2) {
+      showToast("Dodaj co najmniej 2 zdarzenia z różnych meczów", true);
+      return;
+    }
+    try {
+      state.ako.result = await apiFetch("/api/ako", {
+        method: "POST",
+        body: JSON.stringify({
+          legs: state.ako.legs,
+          promo_preset: state.ako.promoPreset,
+          bankroll: state.ev.bankroll,
+          kelly_frac: 0.25,
+        }),
+      });
+      renderEvView();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  document.getElementById("btn-ako-log")?.addEventListener("click", async () => {
+    if (!staticEngine || !state.ako.result) return;
+    try {
+      const res = staticEngine.logAkoBet({
+        legs: state.ako.legs,
+        promo_preset: state.ako.promoPreset,
+        bankroll: state.ev.bankroll,
+        stake_units: state.ako.result.stake_units > 0 ? state.ako.result.stake_units : 1.0,
+      });
+      state.ako.legs = [];
+      state.ako.result = null;
+      showToast(`Zaksięgowano kupon ${res.entry.bet_id}`);
+      await loadBootstrap(true);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+}
+
 function wireEvLogButtons() {
+  document.querySelectorAll(".btn-add-ako").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const r = state.ev.result;
+      if (!r) return;
+      const sel = r.selections[Number(btn.dataset.selIdx)];
+      if (state.ako.legs.some((l) => l.match_id === r.match_id)) {
+        showToast("Ten mecz jest już na kuponie AKO (zakaz korelacji!)", true);
+        return;
+      }
+      const mObj = (state.bootstrap?.matches || []).find((x) => x.match_id === r.match_id);
+      state.ako.legs.push({
+        match_id: r.match_id,
+        short_match: `${shortTeam(r.home_team)}–${shortTeam(r.away_team)}`,
+        date: mObj?.date || "",
+        market: r.market,
+        selection: sel.selection,
+        line: r.line,
+        odds_raw: sel.odds_raw,
+        p_model: sel.p_model,
+        rd_sum: r.rd_sum || 102,
+        label: `${shortTeam(r.home_team)} vs ${shortTeam(r.away_team)} (${sel.selection})`,
+      });
+      state.ako.result = null;
+      showToast(`Dodano do AKO (${state.ako.legs.length} zd.)`);
+      renderEvView();
+    });
+  });
+
   document.querySelectorAll(".btn-log-selection").forEach((btn) => {
     btn.addEventListener("click", () => {
       const r = state.ev.result;
@@ -2484,7 +2845,7 @@ function wireEvLogButtons() {
         odds_eff: sel.odds_eff,
         p_model: sel.p_model,
         ev_pct: sel.ev_pct,
-        edge_vs_devig: sel.edge_vs_mkt_pp / 100.0,
+        edge_vs_devig: sel.edge_vs_mkt_pp != null ? sel.edge_vs_mkt_pp / 100.0 : null,
         line: r.line,
         tax_rate: r.tax_rate,
         bankroll_at_bet: state.ev.bankroll,
@@ -2802,8 +3163,10 @@ function renderLedgerView() {
     btn.addEventListener("click", () => {
       document.getElementById("closing-bet-id").value = btn.dataset.betId;
       document.getElementById("closing-bet-desc").textContent = btn.dataset.betDesc;
-      document.getElementById("closing-odds-input").value = "";
-      document.getElementById("closing-sel-idx").value = "0";
+      const ownEl = document.getElementById("closing-own-odds");
+      const oppEl = document.getElementById("closing-opp-odds");
+      if (ownEl) ownEl.value = "";
+      if (oppEl) oppEl.value = "";
       openModal("modal-closing");
     });
   });
@@ -2811,21 +3174,27 @@ function renderLedgerView() {
 
 async function saveClosingOdds() {
   const betId = document.getElementById("closing-bet-id").value;
-  const raw = document.getElementById("closing-odds-input").value;
-  const odds = raw
-    .split(",")
-    .map((x) => Number(x.trim().replace(",", ".")))
-    .filter((x) => Number.isFinite(x));
-  if (odds.length < 2) {
-    showToast("Podaj co najmniej 2 kursy oddzielone przecinkiem (np. 1.72, 2.15)", true);
+  const ownVal = Number(String(document.getElementById("closing-own-odds")?.value || "").trim().replace(",", "."));
+  const oppRaw = String(document.getElementById("closing-opp-odds")?.value || "").trim().replace(",", ".");
+  if (!Number.isFinite(ownVal) || ownVal <= 1.0) {
+    showToast("Podaj poprawny kurs zamknięcia dla Twojego typu (> 1.00)", true);
     return;
   }
-  const selIdx = Number(document.getElementById("closing-sel-idx").value) || 0;
+  let oppVal = oppRaw ? Number(oppRaw) : null;
+  if (oppVal !== null && (!Number.isFinite(oppVal) || oppVal <= 1.0)) {
+    showToast("Kurs przeciwny musi być > 1.00 (lub zostaw puste dla szac. 5% marży)", true);
+    return;
+  }
+  if (oppVal === null) {
+    // Estimate opposite side assuming ~5% standard 2-way overround (1/own + 1/opp = 1.05)
+    const impOpp = Math.max(0.02, 1.05 - 1.0 / ownVal);
+    oppVal = Number((1.0 / impOpp).toFixed(3));
+  }
   const devig = document.getElementById("closing-devig").value;
   try {
     const res = await apiFetch(`/api/bets/${encodeURIComponent(betId)}/closing`, {
       method: "POST",
-      body: JSON.stringify({ closing_odds: odds, selection_index: selIdx, devig_method: devig }),
+      body: JSON.stringify({ closing_odds: [ownVal, oppVal], selection_index: 0, devig_method: devig }),
     });
     closeModal("modal-closing");
     showToast(`CLV zapisany: ${res.entry.clv_odds_pct >= 0 ? "+" : ""}${num(res.entry.clv_odds_pct)}%`);

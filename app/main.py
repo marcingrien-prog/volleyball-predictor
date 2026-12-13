@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.schemas import (
     AiRefreshRequest,
+    AkoPriceRequest,
     ClosingOddsRequest,
     LiveResultRequest,
     LogBetRequest,
@@ -138,6 +139,13 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
             return service.compute_price(req)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/ako")
+    def api_ako(req: AkoPriceRequest):
+        try:
+            return service.compute_ako(req)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 

@@ -3433,3 +3433,52 @@ html[data-theme="light"] .mkt-1c-sub strong {
 html[data-theme="light"] .mc7-min-odds strong {
   color: #0F172A;
 }
+
+/* ==========================================================================
+   v7.3 — Stage 8 Wave 2: EV 2.0 Super Przewaga Comparison & AKO Builder
+   ========================================================================== */
+.sp-cmp-strip {
+  font-size: 11px;
+  color: var(--muted);
+  background: rgba(14, 19, 27, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.sp-cmp-strip strong { color: var(--away); }
+
+.ako-leg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--card-2);
+  border: 1px solid var(--border);
+}
+
+.action-badge.BET_AKO {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34D399;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+.action-badge.BLOCKED_CORRELATED,
+.action-badge.HOLD_NEGATIVE_EV_LEG {
+  background: rgba(244, 63, 94, 0.16);
+  color: #FB7185;
+  border: 1px solid rgba(244, 63, 94, 0.4);
+}
+
+html[data-theme="light"] .sp-cmp-strip {
+  background: #F1F5F9;
+  color: #334155;
+  border-color: #CBD5E1;
+}
+html[data-theme="light"] .sp-cmp-strip strong { color: #047857; }
+html[data-theme="light"] .ako-leg-row {
+  background: #F8FAFC;
+  border-color: #CBD5E1;
+}

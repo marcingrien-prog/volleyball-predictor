@@ -11,10 +11,12 @@ indicators (`sets_last_7d`, `played_5set_last_72h`, `intl_away_last_72h`, `upcom
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
 from datetime import date, datetime, timedelta, timezone
+from html import unescape
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -38,8 +40,95 @@ from src.stage2.live_store import DEFAULT_LIVE_RESULTS_PATH, load_pl_m_with_live
 SIATKA_EU_URL = "https://siatka.org/wyniki/europejskie-puchary/"
 SIATKA_PP_URL = "https://siatka.org/wyniki/puchar-polski/"
 
+CEV_COMPETITION_PAGES: Tuple[Tuple[str, str, str], ...] = (
+    ("https://championsleague.cev.eu/en/men/", "https://championsleague.cev.eu", "CEV_CL"),
+    ("https://www.cev.eu/club/cev-volleyball-cup/2027/men/", "https://www.cev.eu", "CEV_CUP"),
+    ("https://www.cev.eu/club/volleyball-challenge-cup/2027/men/", "https://www.cev.eu", "CEV_CHALLENGE"),
+)
+
 _SCORE_RE = re.compile(r"^\s*([0-3])\s*:\s*([0-3])\s*$")
 _DMY_RE = re.compile(r"(\d{2})[-.](\d{2})[-.](\d{4})")
+_CEV_RESULT_LIST_RE = re.compile(r"(//[^\s\"']+/umbraco/api/CompetitionApi/GetResultList\?[^\"'\s]+)", re.I)
+
+
+def parse_cev_result_list_json(
+    payload: Any,
+    *,
+    competition: str,
+    source_url: str,
+    club_alias_map: Dict[str, List[str]],
+) -> List[Dict[str, Any]]:
+    """
+    Parse official CEV Umbraco JSON (`GetResultList`) into normalized cup match records
+    for Polish PlusLiga clubs (0,00 PLN, zero Cloudflare).
+    """
+    matches: List[Dict[str, Any]] = []
+
+    def _walk(obj: Any) -> None:
+        if isinstance(obj, dict):
+            if "HomeTeam" in obj and "AwayTeam" in obj and isinstance(obj["HomeTeam"], dict):
+                matches.append(obj)
+                return
+            for v in obj.values():
+                _walk(v)
+        elif isinstance(obj, list):
+            for it in obj:
+                _walk(it)
+
+    _walk(payload)
+    records: List[Dict[str, Any]] = []
+    for m in matches:
+        dt_raw = str(m.get("MatchDateTime") or m.get("Date") or m.get("MatchDate") or "")
+        m_iso = re.search(r"(202[67]-\d{2}-\d{2})", dt_raw)
+        if not m_iso:
+            continue
+        iso_date = m_iso.group(1)
+        if iso_date < "2026-09-01":
+            continue
+
+        ht = m.get("HomeTeam") or {}
+        at = m.get("AwayTeam") or {}
+        home_raw = str(ht.get("Name") or "").strip()
+        away_raw = str(at.get("Name") or "").strip()
+        if not home_raw or not away_raw:
+            continue
+
+        h_cid = _match_pl_m_club_from_text(home_raw, club_alias_map)
+        a_cid = _match_pl_m_club_from_text(away_raw, club_alias_map)
+        if not h_cid and not a_cid:
+            continue
+
+        is_comp = bool(m.get("IsComplete"))
+        hs = ht.get("Score")
+        as_ = at.get("Score")
+        tot_sets: Optional[int] = None
+        score_str = ""
+        if is_comp and isinstance(hs, int) and isinstance(as_, int) and max(hs, as_) == 3:
+            tot_sets = hs + as_
+            score_str = f"{hs}:{as_}"
+
+        match_url = str(m.get("MatchCentreUrl") or source_url)
+        for cid, is_away, opp in ((h_cid, False, away_raw), (a_cid, True, home_raw)):
+            if not cid:
+                continue
+            is_intl = not (h_cid and a_cid)
+            key = f"{cid}::{iso_date}::{competition}::{norm_ascii(opp)[:24]}"
+            records.append(
+                {
+                    "cup_match_key": key,
+                    "club_id": cid,
+                    "date": iso_date,
+                    "competition": competition,
+                    "opponent": opp,
+                    "is_away": is_away,
+                    "is_international": is_intl,
+                    "score": score_str,
+                    "total_sets": tot_sets,
+                    "status": "played" if tot_sets else "scheduled",
+                    "source_url": match_url,
+                }
+            )
+    return records
 
 
 def _match_pl_m_club_from_text(team_text: str, club_alias_map: Dict[str, List[str]]) -> Optional[str]:
@@ -138,8 +227,11 @@ def compute_deterministic_cup_fatigue(
     sets_last_7d = 0
     played_5set_last_72h = False
     intl_away_last_72h = False
+    played_5set_last_96h = False
+    intl_away_last_96h = False
     played_cup_last_72h = False
     upcoming_cev_in_72h = False
+    upcoming_cev_is_away = False
     last_cup_rec: Optional[Dict[str, Any]] = None
     next_cup_rec: Optional[Dict[str, Any]] = None
 
@@ -163,8 +255,15 @@ def compute_deterministic_cup_fatigue(
                     played_5set_last_72h = True
                 if bool(rec.get("is_away")) and bool(rec.get("is_international")):
                     intl_away_last_72h = True
+            if delta_days <= 4:
+                if tot_s >= 5:
+                    played_5set_last_96h = True
+                if bool(rec.get("is_away")) and bool(rec.get("is_international")):
+                    intl_away_last_96h = True
         elif -3 <= delta_days <= -1 and rec.get("competition") != "PUCHAR_POLSKI":
             upcoming_cev_in_72h = True
+            if bool(rec.get("is_away")):
+                upcoming_cev_is_away = True
             if next_cup_rec is None or str(rec["date"]) < str(next_cup_rec["date"]):
                 next_cup_rec = rec
 
@@ -173,18 +272,25 @@ def compute_deterministic_cup_fatigue(
     if intl_away_last_72h and played_5set_last_72h:
         severity = "high"
         reasons.append("5-setowy wyjazdowy mecz CEV w ostatnich 72h")
+    elif intl_away_last_96h and played_5set_last_96h:
+        severity = "medium"
+        reasons.append("5-setowy wyjazdowy mecz CEV w ostatnich 96h")
     elif intl_away_last_72h or (played_5set_last_72h and sets_last_7d >= 5):
         severity = "medium"
         if intl_away_last_72h:
             reasons.append("wyjazdowy mecz w europejskich pucharach CEV w ostatnich 72h")
         if played_5set_last_72h:
             reasons.append("5-setowy mecz pucharowy w ostatnich 72h")
-    elif played_cup_last_72h or sets_last_7d >= 6:
+    elif intl_away_last_96h or played_cup_last_72h or sets_last_7d >= 6:
         severity = "low"
         reasons.append(f"mecz pucharowy CEV/PP ({sets_last_7d} setów w ostatnich 7 dniach)")
 
     if upcoming_cev_in_72h and next_cup_rec:
         reasons.append(f"nadchodzący mecz pucharowy CEV ({next_cup_rec['date']} vs {next_cup_rec['opponent']})")
+        if severity is None:
+            severity = "low"
+        elif severity == "low" and upcoming_cev_is_away:
+            severity = "medium"
 
     return {
         "has_fatigue": severity is not None,
@@ -192,8 +298,11 @@ def compute_deterministic_cup_fatigue(
         "sets_last_7d": sets_last_7d,
         "played_5set_last_72h": played_5set_last_72h,
         "intl_away_last_72h": intl_away_last_72h,
+        "played_5set_last_96h": played_5set_last_96h,
+        "intl_away_last_96h": intl_away_last_96h,
         "upcoming_cev_in_72h": upcoming_cev_in_72h,
-        "last_cup_match": last_cup_rec,
+        "sandwich_rotation_risk": bool(upcoming_cev_in_72h),
+        "last_cup_match": last_cup_rec or next_cup_rec,
         "next_cup_match": next_cup_rec,
         "summary_pl": "; ".join(reasons),
     }
@@ -211,6 +320,40 @@ def sync_external_cups(
     existing = read_external_cups_latest(cups_path)
     found: List[Dict[str, Any]] = []
 
+    # 1. Primary source: Official CEV 2027 Men JSON APIs (CL / CEV Cup / Challenge Cup — HTTP 200, zero Cloudflare)
+    seen_api_urls: set[str] = set()
+    for page_url, base_origin, comp in CEV_COMPETITION_PAGES:
+        try:
+            page_html = fetch_html(page_url, timeout=18)
+            api_rel_urls = _CEV_RESULT_LIST_RE.findall(page_html)
+            for raw_u in api_rel_urls:
+                clean_u = unescape(raw_u).strip()
+                if clean_u.startswith("//umbraco.cev.eu/"):
+                    full_u = base_origin + clean_u.replace("//umbraco.cev.eu", "")
+                elif clean_u.startswith("//"):
+                    full_u = "https:" + clean_u
+                else:
+                    full_u = clean_u
+                if full_u in seen_api_urls:
+                    continue
+                seen_api_urls.add(full_u)
+                try:
+                    raw_json = fetch_html(full_u, timeout=18)
+                    data = json.loads(raw_json)
+                    found.extend(
+                        parse_cev_result_list_json(
+                            data,
+                            competition=comp,
+                            source_url=page_url,
+                            club_alias_map=alias_map,
+                        )
+                    )
+                except Exception as exc_api:
+                    print(f"[CUPS] Ostrzezenie CEV API ({comp}): {exc_api}")
+        except Exception as exc:
+            print(f"[CUPS] Ostrzezenie CEV ({comp}): {exc}")
+
+    # 2. Secondary fallback: siatka.org (Puchar Polski + EU backup)
     for url, comp in ((SIATKA_EU_URL, "CEV_EU"), (SIATKA_PP_URL, "PUCHAR_POLSKI")):
         try:
             html = fetch_html(url, timeout=18)
@@ -223,6 +366,10 @@ def sync_external_cups(
             found.extend(parsed)
         except Exception as exc:
             print(f"[CUPS] Ostrzezenie ({comp}): {exc}")
+
+    # Deduplicate discovered records before diffing
+    found_dedup = {r["cup_match_key"]: r for r in found}
+    found = list(found_dedup.values())
 
     new_rows = [
         r

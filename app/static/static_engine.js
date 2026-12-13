@@ -56,7 +56,61 @@ const DEFAULT_PER_MATCH_CAP = 0.03;
 const DEFAULT_EV_HOLD_THRESHOLD = 0.15;
 const DEFAULT_EV_ANOMALY_THRESHOLD = 0.25;
 const MIN_EFF_ODDS_FOR_BET = 1.25;
+const HIGH_WIN_TAX_THRESHOLD_PLN = 2280.0;
+const DEFAULT_AKO_MAX_PCT = 0.01;
 const LEDGER_STORAGE_KEY = "pl_static_bet_ledger_v1";
+
+export const AKO_PROMO_PRESETS = {
+  totalbet_ako_0: {
+    label: "TOTALbet AKO 0% (≥3×1.30)",
+    tax_rate: 0.0,
+    min_legs: 3,
+    min_leg_odds: 1.3,
+    bonus_tiers: {},
+  },
+  betclic_ako_0: {
+    label: "Betclic 2.0 AKO 0% (≥2×1.20)",
+    tax_rate: 0.0,
+    min_legs: 2,
+    min_leg_odds: 1.2,
+    bonus_tiers: {},
+  },
+  fortuna_ako: {
+    label: "Fortuna AKO Bonus (≥1.35)",
+    tax_rate: 0.12,
+    min_legs: 2,
+    min_leg_odds: 1.35,
+    bonus_tiers: { 2: 1.1, 3: 1.1, 4: 1.15, 5: 1.15, 6: 1.2 },
+  },
+  standard_12: {
+    label: "Standard PL AKO (12%)",
+    tax_rate: 0.12,
+    min_legs: 2,
+    min_leg_odds: 1.01,
+    bonus_tiers: {},
+  },
+};
+
+export function bayesianShrinkProbs(pModel, qMkt, rdSum = 102.0, vigPct = 5.0) {
+  const rdEff = Number.isFinite(rdSum) ? rdSum : 102.0;
+  const varModel = (Math.max(rdEff, 60.0) / 100.0) ** 2;
+  const varMkt = 0.35 + 0.06 * clip(Number(vigPct || 5.0), 0.0, 15.0);
+  const wM = clip(varMkt / Math.max(varMkt + varModel, 1e-9), 0.25, 0.65);
+  const logs = pModel.map((p, i) => wM * Math.log(clip(p, 1e-6, 1 - 1e-6)) + (1 - wM) * Math.log(clip(qMkt[i], 1e-6, 1 - 1e-6)));
+  const maxL = Math.max(...logs);
+  const raw = logs.map((v) => Math.exp(v - maxL));
+  const sumR = raw.reduce((a, b) => a + b, 0) || 1.0;
+  const clipped = raw.map((v) => clip(v / sumR, 1e-6, 1 - 1e-6));
+  const sumC = clipped.reduce((a, b) => a + b, 0) || 1.0;
+  return { probs: clipped.map((v) => v / sumC), modelWeight: wM };
+}
+
+export function superPrzewagaProbs(pHome, pAway, p32, p23) {
+  return [
+    clip(Number(pHome) + Number(p23 || 0) / 6.0, 1e-6, 0.9999),
+    clip(Number(pAway) + Number(p32 || 0) / 6.0, 1e-6, 0.9999),
+  ];
+}
 
 export function minPlayableOdds(prob, market = "ml", taxRate = 0.12) {
   const mkt = String(market || "ml").toLowerCase();
@@ -626,11 +680,56 @@ export class StaticVolleyballEngine {
     const hasManual = (req.home_absent?.length || 0) + (req.away_absent?.length || 0) > 0;
     const aiMode = req.ai_mode || "off";
     const needOverlay = hasManual || aiMode !== "off";
-    const snap = needOverlay ? this.computeShock({ ...req, ou_line: req.line || 180.5 }) : m;
+    let snap = needOverlay ? this.computeShock({ ...req, ou_line: req.line || 180.5 }) : m;
     const hasShock = Boolean(needOverlay ? snap.has_shock : false);
     const aiApplied = Boolean(needOverlay ? snap.ai_applied : false);
-    const probSource = needOverlay ? snap.prob_source : "raw_1c";
+    let probSource = needOverlay ? snap.prob_source : "raw_1c";
     const rdEff = Number(needOverlay && snap.rd_sum_eff ? snap.rd_sum_eff : m.rd_sum);
+
+    // Optional Market-Implied 1C: anchor p_home to liquid ML market odds and re-derive full 1C matrix
+    let marketAnchored = false;
+    let anchorMlPHome = null;
+    const shrinkMode = String(req.shrink_mode || "raw").toLowerCase();
+    if (
+      shrinkMode === "market_implied" &&
+      Array.isArray(req.market_anchor_ml_odds) &&
+      req.market_anchor_ml_odds.length === 2 &&
+      req.market_anchor_ml_odds.every((o) => Number.isFinite(Number(o)) && Number(o) > 1.0)
+    ) {
+      const mlOdds = req.market_anchor_ml_odds.map(Number);
+      const { probs: qMl, vigPct: vigMl } = devigOdds(mlOdds, req.devig || "power");
+      const { probs: pAnc } = bayesianShrinkProbs([snap.p_home, snap.p_away], qMl, rdEff, vigMl);
+      anchorMlPHome = Number(pAnc[0].toFixed(4));
+      const setRes = predictBo5SetModel(
+        pAnc[0],
+        Number(m.core_hca_logit || 0.0),
+        rdEff,
+        this.bundle.artifacts.set_model_pl_m
+      );
+      const tpAnc = predictTotalPoints(
+        setRes.p_home,
+        m.avg_pts_per_set_ewma,
+        setRes.p_3sets,
+        setRes.p_4sets,
+        setRes.p_5sets,
+        this.bundle.artifacts.total_points_model
+      );
+      const exactLabels = ["3:0", "3:1", "3:2", "2:3", "1:3", "0:3"];
+      snap = {
+        ...snap,
+        p_home: setRes.p_home,
+        p_away: setRes.p_away,
+        p_home_m15: setRes.p_home_m15,
+        p_away_m15: setRes.p_away_m15,
+        exact_scores: exactLabels.map((s, idx) => ({ score: s, prob: setRes.p_exact[idx], side: idx < 3 ? "home" : "away" })),
+        p_3sets: setRes.p_3sets,
+        p_4sets: setRes.p_4sets,
+        p_5sets: setRes.p_5sets,
+        tp: tpAnc,
+      };
+      marketAnchored = true;
+      probSource = "market_implied_1c";
+    }
 
     let probs, labels;
     const mkt = req.market;
@@ -681,8 +780,36 @@ export class StaticVolleyballEngine {
       labels = [`over_${line.toFixed(1)}`, `under_${line.toFixed(1)}`];
     }
 
-    const devigMethod = req.devig || (mkt === "exact" || Math.min(...req.odds) < 1.3 ? "shin" : "power");
-    const { probs: qMkt, vigPct } = devigOdds(req.odds, devigMethod);
+    const rawOdds = (req.odds || []).map((o) => (o != null && Number.isFinite(Number(o)) && Number(o) > 1.0 ? Number(o) : null));
+    if (!rawOdds.some((o) => o !== null)) {
+      throw new Error("Podaj co najmniej jeden poprawny kurs dziesiętny (> 1.00).");
+    }
+    const isFullMarket = rawOdds.length === labels.length && rawOdds.every((o) => o !== null);
+
+    let devigMethod = "single_quote";
+    let qMkt = labels.map(() => null);
+    let vigPct = null;
+    if (isFullMarket) {
+      devigMethod = req.devig || (mkt === "exact" || Math.min(...rawOdds) < 1.3 ? "shin" : "power");
+      const dv = devigOdds(rawOdds, devigMethod);
+      qMkt = dv.probs;
+      vigPct = Number(dv.vigPct.toFixed(2));
+    }
+
+    const rawProbs = probs.map((p) => clip(p, 1e-6, 1.0 - 1e-6));
+    let usedProbs = [...rawProbs];
+    let modelWeight = null;
+    if (!marketAnchored && shrinkMode === "bayesian" && isFullMarket && vigPct !== null && vigPct <= 12.0) {
+      const sh = bayesianShrinkProbs(rawProbs, qMkt, rdEff, vigPct);
+      usedProbs = sh.probs;
+      modelWeight = Number(sh.modelWeight.toFixed(3));
+    }
+
+    const p32 = snap.exact_scores?.[2]?.prob ?? 0.11;
+    const p23 = snap.exact_scores?.[3]?.prob ?? 0.11;
+    const spActive = Boolean(req.super_przewaga && mkt === "ml" && usedProbs.length === 2);
+    const evalProbs = spActive ? superPrzewagaProbs(usedProbs[0], usedProbs[1], p32, p23) : [...usedProbs];
+
     const taxRate = Number(req.tax_rate ?? 0.12);
     const kellyFrac = Number(req.kelly_frac ?? 0.25);
     const bankroll = Number(req.bankroll ?? 100.0);
@@ -696,19 +823,28 @@ export class StaticVolleyballEngine {
     const maxSingle = MARKET_MAX_BET_PCT[mkt];
     const remCap = Math.max(0.0, DEFAULT_PER_MATCH_CAP - priorExp);
 
-    const selections = labels.map((lbl, i) => {
-      const p = clip(probs[i], 1e-6, 1.0 - 1e-6);
-      const oRaw = Number(req.odds[i]);
+    const selections = [];
+    for (let i = 0; i < labels.length; i++) {
+      if (rawOdds[i] === null) continue;
+      const lbl = labels[i];
+      const pRaw = rawProbs[i];
+      const pBase = usedProbs[i];
+      const p = evalProbs[i];
+      const oRaw = rawOdds[i];
       const oEff = oRaw * (1.0 - taxRate);
       const ev = p * oEff - 1.0;
       const edgeRaw = p - 1.0 / oEff;
-      const edgeMkt = p - qMkt[i];
+      const edgeMkt = qMkt[i] !== null ? p - qMkt[i] : null;
       const fFull = ev > 0 && oEff > 1.001 ? ev / (oEff - 1.0) : 0.0;
       const flags = [];
       if (ev > DEFAULT_EV_ANOMALY_THRESHOLD) flags.push("WARNING: EV>25% CHECK_LINEUPS");
       if (ev > DEFAULT_EV_HOLD_THRESHOLD) flags.push("HOLD_CHECK_LINEUPS");
       if (priorExp > 0) flags.push(`CORRELATED_MATCH_EXPOSURE(${(priorExp * 100).toFixed(2)}%)`);
       if (aiApplied) flags.push("AI_ADJUSTED");
+      if (modelWeight !== null) flags.push(`BAYESIAN_SHRINK(w=${modelWeight.toFixed(2)})`);
+      if (marketAnchored) flags.push(`MARKET_IMPLIED_1C(pH=${anchorMlPHome})`);
+      if (spActive) flags.push("SUPER_PRZEWAGA_2_0");
+
       let fStake = 0.0;
       let action = "PASS";
       if (ev > DEFAULT_EV_HOLD_THRESHOLD) {
@@ -723,24 +859,46 @@ export class StaticVolleyballEngine {
         fStake = Math.min(fAdj, maxSingle, remCap);
         action = fStake > 1e-5 ? "BET" : "CAP_REACHED";
       }
-      return {
+      const stakeUnits = Number((fStake * bankroll).toFixed(2));
+      const potPayout = stakeUnits * oEff;
+      let splitCoupons = 1;
+      if (potPayout > HIGH_WIN_TAX_THRESHOLD_PLN) {
+        splitCoupons = Math.ceil(potPayout / 2275.0);
+        flags.push(`HIGH_WIN_TAX_10PCT(>2280: rozbij na ${splitCoupons} kup.)`);
+      }
+
+      let spComparison = null;
+      if (mkt === "ml") {
+        const spPair = superPrzewagaProbs(usedProbs[0], usedProbs[1], p32, p23);
+        const pSpSide = spPair[i];
+        spComparison = {
+          ev_betclic_0_pct: Number(((pBase * oRaw - 1.0) * 100.0).toFixed(2)),
+          ev_betclic_6_pct: Number(((pBase * oRaw * 0.94 - 1.0) * 100.0).toFixed(2)),
+          ev_superbet_12_sp_pct: Number(((pSpSide * oRaw * 0.88 - 1.0) * 100.0).toFixed(2)),
+        };
+      }
+
+      selections.push({
         selection: lbl,
         p_model: Number(p.toFixed(4)),
+        p_model_raw: Number(pRaw.toFixed(4)),
         fair_odds: Number((1.0 / p).toFixed(3)),
         min_odds: minPlayableOdds(p, mkt, taxRate),
-        p_market_devig: Number(qMkt[i].toFixed(4)),
+        p_market_devig: qMkt[i] !== null ? Number(qMkt[i].toFixed(4)) : null,
         odds_raw: Number(oRaw.toFixed(3)),
         odds_eff: Number(oEff.toFixed(4)),
         ev_pct: Number((ev * 100.0).toFixed(2)),
         edge_raw_pp: Number((edgeRaw * 100.0).toFixed(2)),
-        edge_vs_mkt_pp: Number((edgeMkt * 100.0).toFixed(2)),
+        edge_vs_mkt_pp: edgeMkt !== null ? Number((edgeMkt * 100.0).toFixed(2)) : null,
         kelly_full_pct: Number((fFull * 100.0).toFixed(2)),
         stake_pct: Number((fStake * 100.0).toFixed(2)),
-        stake_units: Number((fStake * bankroll).toFixed(2)),
+        stake_units: stakeUnits,
+        split_coupons: splitCoupons,
+        sp_comparison: spComparison,
         action,
         flags,
-      };
-    });
+      });
+    }
 
     return {
       match_id: m.match_id,
@@ -748,9 +906,14 @@ export class StaticVolleyballEngine {
       away_team: m.away_team,
       market: mkt,
       devig_method: devigMethod,
-      vig_pct: Number(vigPct.toFixed(2)),
+      vig_pct: vigPct,
       tax_rate: taxRate,
       kelly_frac: kellyFrac,
+      shrink_mode: shrinkMode,
+      model_weight: modelWeight,
+      market_anchored: marketAnchored,
+      anchor_ml_p_home: anchorMlPHome,
+      super_przewaga: spActive,
       has_shock: hasShock,
       prob_source: probSource,
       ai_applied: aiApplied,
@@ -764,6 +927,160 @@ export class StaticVolleyballEngine {
       line: req.line ?? null,
       selections,
     };
+  }
+
+  computeAko(req) {
+    const legs = req.legs || [];
+    if (legs.length < 2) throw new Error("Kupon AKO wymaga co najmniej 2 zdarzeń z różnych meczów.");
+    const presetKey = String(req.promo_preset || "totalbet_ako_0").toLowerCase();
+    const preset = AKO_PROMO_PRESETS[presetKey] || AKO_PROMO_PRESETS.totalbet_ako_0;
+    const bankroll = Number(req.bankroll ?? 100.0);
+    const kellyFrac = Number(req.kelly_frac ?? 0.25);
+
+    const flags = [];
+    const mids = legs.map((l) => String(l.match_id || ""));
+    const hasDupMatch = new Set(mids).size < mids.length;
+    if (hasDupMatch) flags.push("BLOCKED_CORRELATED_LEGS: każdy typ na AKO musi pochodzić z innego meczu");
+
+    const qualifies =
+      legs.length >= preset.min_legs && legs.every((l) => Number(l.odds_raw) >= preset.min_leg_odds);
+    const effTax = qualifies ? preset.tax_rate : 0.12;
+    let bonusMult = 1.0;
+    if (qualifies && preset.bonus_tiers) {
+      for (const [reqN, mult] of Object.entries(preset.bonus_tiers)) {
+        if (legs.length >= Number(reqN)) bonusMult = Number(mult);
+      }
+    }
+    if (!qualifies) {
+      flags.push(
+        `PROMO_UNQUALIFIED: wymaga ≥${preset.min_legs} zdarzeń po kursie ≥${preset.min_leg_odds.toFixed(2)} (naliczono 12%)`
+      );
+    }
+
+    let pAko = 1.0;
+    let oRawAko = 1.0;
+    let mRdProd = 1.0;
+    let negEvLegs = 0;
+    const legRows = legs.map((l) => {
+      const pI = clip(Number(l.p_model), 1e-6, 1.0 - 1e-6);
+      const oI = Number(l.odds_raw);
+      const rdI = Number(l.rd_sum ?? 102.0);
+      const ev0 = pI * oI - 1.0;
+      const ev12 = pI * (oI * 0.88) - 1.0;
+      if (ev0 < -0.005) negEvLegs++;
+      pAko *= pI;
+      oRawAko *= oI;
+      mRdProd *= rdKellyMultiplier(rdI);
+      return {
+        match_id: String(l.match_id || ""),
+        label: String(l.label || l.selection || ""),
+        p_model: Number(pI.toFixed(4)),
+        odds_raw: Number(oI.toFixed(3)),
+        ev_0_pct: Number((ev0 * 100.0).toFixed(2)),
+        ev_12_pct: Number((ev12 * 100.0).toFixed(2)),
+        qualifies_odds: oI >= preset.min_leg_odds,
+      };
+    });
+    if (negEvLegs > 0) flags.push(`NEGATIVE_EV_LEG(${negEvLegs}): nie dokładaj nóg o ujemnym EV_0% do AKO`);
+
+    const oEffAko = oRawAko * (1.0 - effTax) * bonusMult;
+    const evAko = pAko * oEffAko - 1.0;
+    const evAko12 = pAko * (oRawAko * 0.88) - 1.0;
+    const fFull = evAko > 0 && oEffAko > 1.001 ? evAko / (oEffAko - 1.0) : 0.0;
+    const mRdAko = Math.pow(mRdProd, 1.0 / Math.sqrt(legs.length));
+
+    let action = "PASS";
+    let fStake = 0.0;
+    if (hasDupMatch) {
+      action = "BLOCKED_CORRELATED";
+    } else if (negEvLegs > 0) {
+      action = "HOLD_NEGATIVE_EV_LEG";
+    } else if (evAko > 0.35) {
+      flags.push("HOLD_CHECK_LINEUPS");
+      action = "HOLD_CHECK_LINEUPS";
+    } else if (evAko >= 0.035 && fFull > 0) {
+      fStake = Math.min(kellyFrac * 0.5 * mRdAko * fFull, DEFAULT_AKO_MAX_PCT);
+      action = fStake > 1e-5 ? "BET_AKO" : "PASS";
+    }
+
+    const stakeUnits = Number((fStake * bankroll).toFixed(2));
+    const potPayout = stakeUnits * oEffAko;
+    let splitCoupons = 1;
+    if (potPayout > HIGH_WIN_TAX_THRESHOLD_PLN) {
+      splitCoupons = Math.ceil(potPayout / 2275.0);
+      flags.push(`HIGH_WIN_TAX_10PCT(>2280: rozbij na ${splitCoupons} kup.)`);
+    }
+    let logGrowth = 0.0;
+    if (fStake > 0 && 1 + fStake * (oEffAko - 1) > 0 && 1 - fStake > 0) {
+      logGrowth = pAko * Math.log(1 + fStake * (oEffAko - 1)) + (1 - pAko) * Math.log(1 - fStake);
+    }
+    const avgSingleEv12 = legRows.reduce((a, b) => a + b.ev_12_pct, 0) / legRows.length;
+
+    return {
+      promo_preset: presetKey,
+      promo_label: preset.label,
+      qualifies_promo: qualifies,
+      eff_tax_rate: Number(effTax.toFixed(4)),
+      bonus_mult: Number(bonusMult.toFixed(3)),
+      n_legs: legs.length,
+      p_ako: Number(pAko.toFixed(4)),
+      fair_odds_ako: Number((1.0 / Math.max(pAko, 1e-6)).toFixed(2)),
+      odds_raw_ako: Number(oRawAko.toFixed(3)),
+      odds_eff_ako: Number(oEffAko.toFixed(3)),
+      ev_ako_pct: Number((evAko * 100.0).toFixed(2)),
+      ev_ako_12_pct: Number((evAko12 * 100.0).toFixed(2)),
+      avg_single_ev12_pct: Number(avgSingleEv12.toFixed(2)),
+      expected_log_growth_bps: Number((logGrowth * 10000.0).toFixed(2)),
+      stake_pct: Number((fStake * 100.0).toFixed(2)),
+      stake_units: stakeUnits,
+      split_coupons: splitCoupons,
+      action,
+      flags,
+      legs: legRows,
+    };
+  }
+
+  logAkoBet(req) {
+    const res = this.computeAko(req);
+    const entries = this._readLocalLedger();
+    const stake = Number(req.stake_units || res.stake_units || 1.0);
+    const entry = {
+      bet_id: `AKO_${Date.now().toString(36).toUpperCase()}`,
+      timestamp_utc: new Date().toISOString(),
+      match_id: `AKO:${req.legs.map((l) => l.match_id).join("|")}`,
+      date: req.legs[0]?.date || new Date().toISOString().slice(0, 10),
+      home_team: `AKO (${req.legs.length} zd.)`,
+      away_team: res.promo_label,
+      market: "ako",
+      selection: req.legs.map((l) => `${l.short_match || l.match_id}:${l.selection}`).join(" + "),
+      ako_legs: req.legs.map((l) => ({
+        match_id: l.match_id,
+        market: l.market,
+        selection: l.selection,
+        line: l.line ?? null,
+        odds_raw: Number(l.odds_raw),
+      })),
+      line: null,
+      bookmaker: req.bookmaker || res.promo_label,
+      model_mode: "AKO_1C",
+      prob_source: "ako_1c",
+      p_model: res.p_ako,
+      fair_odds: res.fair_odds_ako,
+      odds_taken: res.odds_raw_ako,
+      tax_rate: res.eff_tax_rate,
+      odds_eff: res.odds_eff_ako,
+      ev_at_bet: Number((res.ev_ako_pct / 100.0).toFixed(5)),
+      stake_units: Number(stake.toFixed(2)),
+      bankroll_at_bet: Number(req.bankroll || 100),
+      closing_odds: null,
+      p_close_devig: null,
+      clv_odds_pct: null,
+      status: "open",
+      pnl_units: null,
+    };
+    entries.push(entry);
+    this._writeLocalLedger(entries);
+    return { entry, warnings: res.flags, ledger_report: this._reportLocalLedger() };
   }
 
   logBet(req) {
@@ -927,6 +1244,52 @@ export class StaticVolleyballEngine {
 
     for (const e of entries) {
       if (e.status !== "open") continue;
+      if (e.market === "ako" && Array.isArray(e.ako_legs) && e.ako_legs.length >= 2) {
+        let anyLost = false;
+        let allResolved = true;
+        let adjOddsRaw = 1.0;
+        let nonVoidCount = 0;
+        for (const leg of e.ako_legs) {
+          const rLeg = lookup.get(String(leg.match_id || ""));
+          if (!rLeg) {
+            allResolved = false;
+            continue;
+          }
+          const outLeg = this._evaluateBetOutcome(leg, rLeg);
+          if (!outLeg) {
+            allResolved = false;
+            continue;
+          }
+          if (outLeg === "lost") anyLost = true;
+          else if (outLeg === "won") {
+            adjOddsRaw *= Number(leg.odds_raw || 1.0);
+            nonVoidCount++;
+          }
+        }
+        if (anyLost) {
+          e.status = "lost";
+          e.pnl_units = Number((-Number(e.stake_units)).toFixed(4));
+          e.settled_at_utc = nowIso;
+          pnlDelta += e.pnl_units;
+          settledNow++;
+        } else if (allResolved) {
+          if (nonVoidCount === 0) {
+            e.status = "void";
+            e.pnl_units = 0.0;
+          } else {
+            const effRatio = Number(e.odds_eff || e.odds_taken) / Math.max(Number(e.odds_taken || 1.0), 1e-6);
+            const effAdj = adjOddsRaw * effRatio;
+            e.status = "won";
+            e.pnl_units = Number((Number(e.stake_units) * (effAdj - 1.0)).toFixed(4));
+          }
+          e.settled_at_utc = nowIso;
+          pnlDelta += e.pnl_units;
+          settledNow++;
+        } else {
+          stillOpen++;
+        }
+        continue;
+      }
       const res = lookup.get(String(e.match_id || ""));
       if (!res) {
         stillOpen++;

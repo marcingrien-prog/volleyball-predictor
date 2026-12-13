@@ -33,13 +33,16 @@ MarketType = Literal["ml", "hcp_m15", "hcp_m25", "sets_ou_35", "sets_ou_45", "se
 class PriceRequest(BaseModel):
     match_id: str = Field(..., min_length=3)
     market: MarketType
-    odds: List[float] = Field(..., min_length=2, max_length=6)
+    odds: List[Optional[float]] = Field(..., min_length=1, max_length=6)
     side: Literal["home", "away"] = "home"
     line: Optional[float] = Field(default=None, ge=100.5, le=260.5)
     devig: Optional[Literal["power", "shin", "multiplicative"]] = None
     tax_rate: float = Field(default=0.12, ge=0.0, lt=0.5)
     kelly_frac: float = Field(default=0.25, gt=0.0, le=1.0)
     bankroll: float = Field(default=100.0, gt=0.0)
+    shrink_mode: Literal["raw", "bayesian", "market_implied"] = "raw"
+    market_anchor_ml_odds: Optional[List[float]] = None
+    super_przewaga: bool = False
     home_absent: List[str] = Field(default_factory=list)
     away_absent: List[str] = Field(default_factory=list)
     allow_top1_opposite_stack: bool = False
@@ -47,11 +50,34 @@ class PriceRequest(BaseModel):
 
     @field_validator("odds")
     @classmethod
-    def _validate_odds(cls, vals: List[float]) -> List[float]:
+    def _validate_odds(cls, vals: List[Optional[float]]) -> List[Optional[float]]:
+        valid = 0
         for v in vals:
+            if v is None:
+                continue
             if v <= 1.0:
-                raise ValueError(f"Wszystkie kursy dziesiętne muszą być > 1.0 (otrzymano {v}).")
+                raise ValueError(f"Wszystkie podane kursy dziesiętne muszą być > 1.0 (otrzymano {v}).")
+            valid += 1
+        if valid == 0:
+            raise ValueError("Podaj co najmniej jeden poprawny kurs dziesiętny (> 1.0).")
         return vals
+
+
+class AkoLegRequest(BaseModel):
+    match_id: str = Field(..., min_length=3)
+    market: MarketType
+    selection: str = Field(..., min_length=1)
+    odds_raw: float = Field(..., gt=1.0)
+    p_model: float = Field(..., gt=0.0, lt=1.0)
+    rd_sum: float = Field(default=102.0, gt=0.0)
+    label: str = ""
+
+
+class AkoPriceRequest(BaseModel):
+    legs: List[AkoLegRequest] = Field(..., min_length=2, max_length=10)
+    promo_preset: Literal["totalbet_ako_0", "betclic_ako_0", "fortuna_ako", "standard_12"] = "totalbet_ako_0"
+    bankroll: float = Field(default=100.0, gt=0.0)
+    kelly_frac: float = Field(default=0.25, gt=0.0, le=1.0)
 
 
 class LiveResultRequest(BaseModel):

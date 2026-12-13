@@ -56,3 +56,15 @@ jobs:
             --space-repo "$HF_SPACE_REPO" \
             --dataset-repo "$HF_DATASET_REPO" \
             $EXTRA_FLAG
+
+      - name: Send 0-PLN Post-Sync Push Alert (WhatsApp / Telegram / Discord, NOOP if unconfigured)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
+          WHATSAPP_PHONE: ${{ secrets.WHATSAPP_PHONE }}
+          WHATSAPP_CALLMEBOT_KEY: ${{ secrets.WHATSAPP_CALLMEBOT_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          python deploy/notify_alerts.py --event prematch --dataset-repo "$HF_DATASET_REPO" || true
