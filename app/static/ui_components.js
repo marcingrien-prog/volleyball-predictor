@@ -7,7 +7,7 @@
    - True 3-Modal Gaussian Density Curve (SVG + 60 FPS ClipPath O/U slider)
    ========================================================================== */
 
-export const ASSET_VERSION = "7.4";
+export const ASSET_VERSION = "7.5";
 
 export const CLUB_BRANDING = {
   pl_m_luk_lublin: {

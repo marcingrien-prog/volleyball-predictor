@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.4";
+} from "./static_engine.js?v=7.5";
 import {
   getClubMeta,
   shortClubName,
@@ -19,9 +19,9 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.4";
+} from "./ui_components.js?v=7.5";
 
-const BUNDLE_VERSION = "7.4";
+const BUNDLE_VERSION = "7.5";
 let staticEngine = null;
 
 function _loadSavedTaxRate() {
@@ -1827,11 +1827,28 @@ function renderAccuracyPanel() {
   const el = document.getElementById("ranking-accuracy-panel");
   const accMap = state.bootstrap.model_accuracy || {};
   const scopes = [
-    { key: "pl_m_2026_27_live", label: `26/27 Live (${accMap.pl_m_2026_27_live?.n || 0})` },
-    { key: "pl_m_oos", label: `PL OOS (${accMap.pl_m_oos?.n || 0})` },
-    { key: "all_oos", label: `Cały OOS (${accMap.all_oos?.n || 0})` },
-    { key: "holdout", label: `Holdout (${accMap.holdout?.n || 0})` },
+    {
+      key: "pl_m_2026_27_live",
+      label: `Ten sezon (${accMap.pl_m_2026_27_live?.n || 0})`,
+      desc: "Bieżący sezon PlusLigi 2026/27 na żywo — predykcje sprzed meczu, porównanie A/B z AI i audyt O/U.",
+    },
+    {
+      key: "pl_m_oos",
+      label: `PlusLiga 9 lat (${accMap.pl_m_oos?.n || 0})`,
+      desc: "Wieloletnia historia samej męskiej PlusLigi (2017/18–2026/27) — test bez podglądania przyszłości (OOS).",
+    },
+    {
+      key: "all_oos",
+      label: `Wszystkie ligi (${accMap.all_oos?.n || 0})`,
+      desc: "Pełna baza lig z Polski i Włoch (K+M) — duża próba do weryfikacji uczciwej kalibracji procentów modelu.",
+    },
+    {
+      key: "holdout",
+      label: `Test kontrolny (${accMap.holdout?.n || 0})`,
+      desc: "Zapieczętowany egzamin końcowy (2023/24–2026/27) odłożony przy strojeniu — dowód na brak przeuczenia.",
+    },
   ];
+  const activeScopeMeta = scopes.find((s) => s.key === state.accuracyScope) || scopes[0];
   const cur = accMap[state.accuracyScope] || accMap.pl_m_2026_27_live || {};
   const health = state.bootstrap.health || {};
   const auditLog = state.bootstrap.audit_log || [];
@@ -2007,6 +2024,9 @@ function renderAccuracyPanel() {
               `<button class="pill-btn ${state.accuracyScope === s.key ? "active" : ""}" data-acc-scope="${esc(s.key)}">${esc(s.label)}</button>`
           )
           .join("")}
+      </div>
+      <div class="summary-strip" style="font-size:12px; color:var(--muted); line-height:1.45;">
+        <strong style="color:var(--text)">${esc(activeScopeMeta.label.replace(/\s*\(\d+\)$/, ""))}:</strong> ${esc(activeScopeMeta.desc)}
       </div>
 
       <div class="kpi-grid">
