@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.6";
+} from "./static_engine.js?v=7.7";
 import {
   getClubMeta,
   shortClubName,
@@ -19,9 +19,9 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.6";
+} from "./ui_components.js?v=7.7";
 
-const BUNDLE_VERSION = "7.6";
+const BUNDLE_VERSION = "7.7";
 let staticEngine = null;
 
 function _loadSavedTaxRate() {
@@ -664,6 +664,16 @@ function renderMatchesView() {
     if (m.lineup_info?.status === "protocol_14" && chips.length < 2) {
       chips.push(`<span class="mc-prot-badge">📋 14</span>`);
     }
+    const s9 = m.stage9_consensus;
+    if (s9 && chips.length < 2) {
+      const absD = Math.abs(Number(s9.delta_vs_1c_pp || 0));
+      if (s9.agreement === "divergence" || absD >= 3.0) {
+        const sgn = (s9.delta_vs_1c_pp || 0) >= 0 ? "+" : "";
+        chips.push(`<span class="mc-s9-badge div">⚡ S9 ${sgn}${num(s9.delta_vs_1c_pp, 1)}pp</span>`);
+      } else if (s9.agreement === "strong_agree") {
+        chips.push(`<span class="mc-s9-badge ok">✓ 3/3</span>`);
+      }
+    }
 
     const minH = minPlayableOdds(pH, "ml", state.ev.taxRate);
     const minA = minPlayableOdds(pA, "ml", state.ev.taxRate);
@@ -707,6 +717,88 @@ function renderMatchesView() {
   listEl.querySelectorAll("[data-match-id]").forEach((card) => {
     card.addEventListener("click", () => openMatchDetail(card.dataset.matchId));
   });
+}
+
+// ── Stage 9 Original Volleyball Consensus Card (Vortex + BioLogistic) ───────
+
+function renderStage9ConsensusCard(m, hShort, aShort) {
+  const s9 = m.stage9_consensus;
+  if (!s9 || !s9.vortex || !s9.biologistic) return "";
+
+  const p1c = Number(m.p_home ?? 0.5);
+  const pV = Number(s9.vortex.p_home ?? 0.5);
+  const pB = Number(s9.biologistic.p_home ?? 0.5);
+  const pH = Number(s9.p_hybrid_home ?? p1c);
+  const dpp = Number(s9.delta_vs_1c_pp ?? 0);
+  const sgn = dpp >= 0 ? "+" : "";
+
+  const agreeMap = {
+    strong_agree: { cls: "ok", lbl: "✓ Pełna zgoda 3/3" },
+    agree: { cls: "ok", lbl: "✓ Zgoda faworyta 3/3" },
+    divergence: { cls: "div", lbl: "⚡ Rozbieżność modeli" },
+  };
+  const ag = agreeMap[s9.agreement] || agreeMap.agree;
+
+  const rowBar = (label, pVal, isHybrid = false) => {
+    const phPct = Math.round(pVal * 100);
+    const paPct = 100 - phPct;
+    return `
+      <div class="s9-bar-row ${isHybrid ? "is-hybrid" : ""}">
+        <div class="s9-bar-head">
+          <span class="s9-bar-lbl">${esc(label)}</span>
+          <span class="s9-bar-nums"><strong>${phPct}%</strong> · ${paPct}%</span>
+        </div>
+        <div class="s9-bar-track">
+          <div class="s9-bar-fill home" style="width:${(pVal * 100).toFixed(1)}%"></div>
+          <div class="s9-bar-fill away" style="width:${((1 - pVal) * 100).toFixed(1)}%"></div>
+        </div>
+      </div>
+    `;
+  };
+
+  const soH = Math.round(Number(s9.vortex.p_so_home ?? 0.65) * 1000) / 10;
+  const soA = Math.round(Number(s9.vortex.p_so_away ?? 0.65) * 1000) / 10;
+  const km = s9.biologistic.travel_km_away;
+  const hrs = s9.biologistic.travel_hours_away;
+  const travelTxt = km != null ? `~${km} km${hrs != null ? ` (${num(hrs, 1)} h)` : ""}` : "—";
+  const fatH = num(s9.biologistic.fatigue_home ?? 0, 2);
+  const fatA = num(s9.biologistic.fatigue_away ?? 0, 2);
+
+  return `
+    <section class="card s9-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Konsensus Autorski · Etap 9</h2>
+          <div class="s9-sub">1C + Vortex (Zagrywka/Przyjęcie) + Bio-Logistyka · 0 zł</div>
+        </div>
+        <span class="s9-status-pill ${ag.cls}">${ag.lbl}</span>
+      </div>
+
+      <div class="s9-bars">
+        ${rowBar(`Hybryda Etap 9 (${sgn}${num(dpp, 1)} pp vs 1C)`, pH, true)}
+        ${rowBar("1C · Glicko-2 (bazowy)", p1c)}
+        ${rowBar("Vortex · Łańcuch Markowa 4-fazowy", pV)}
+        ${rowBar("Bio-Logistyka · Hala, podróż, zmęczenie", pB)}
+      </div>
+
+      <div class="s9-diag-grid">
+        <div class="s9-diag-tile">
+          <span class="s9-diag-lbl">Sideout (Vortex)</span>
+          <span class="s9-diag-val">${esc(hShort)} ${num(soH, 1)}% · ${esc(aShort)} ${num(soA, 1)}%</span>
+          <span class="s9-diag-note">${esc(s9.vortex.style_note || "")}</span>
+        </div>
+        <div class="s9-diag-tile">
+          <span class="s9-diag-lbl">Logistyka gościa &amp; Zmęczenie</span>
+          <span class="s9-diag-val">${esc(travelTxt)} · Zmęcz. ${fatH} / ${fatA}</span>
+          <span class="s9-diag-note">${esc(s9.biologistic.logistics_note || "")}</span>
+        </div>
+      </div>
+
+      <div class="s9-foot">
+        Walk-forward 2026-27 (N=79): Vortex <strong>72,2%</strong> · Bio-Logistyka <strong>70,9%</strong> · Hybryda <strong>68,4%</strong> vs 1C 67,1%
+      </div>
+    </section>
+  `;
 }
 
 // ── Post-match AI recaps (prognoza vs rzeczywistość) ────────────────────────
@@ -1344,6 +1436,7 @@ function renderDetailView() {
     <!-- PANEL 1: PRZEGLĄD & AI -->
     <div id="dpanel-overview" class="detail-stack ${state.detailSubtab !== "overview" ? "hidden" : ""}">
       ${contextGuardHtml}
+      ${renderStage9ConsensusCard(m, hShort, aShort)}
       ${renderAiAnalysisCard(m)}
 
       <section class="card">

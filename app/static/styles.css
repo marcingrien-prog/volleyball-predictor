@@ -3706,3 +3706,144 @@ html[data-theme="light"] .recap-set.close { color: #B45309; }
 html[data-theme="light"] .recap-tag { color: #0E7490; }
 html[data-theme="light"] .recap-tag.ai { color: #7E22CE; }
 
+
+
+/* ── Stage 9 Original Consensus (Vortex + BioLogistic) ─────────────────── */
+.mc-s9-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.01em;
+}
+.mc-s9-badge.ok {
+  background: rgba(16, 185, 129, 0.14);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.3);
+}
+.mc-s9-badge.div {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+[data-theme="light"] .mc-s9-badge.ok {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.12);
+}
+[data-theme="light"] .mc-s9-badge.div {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.s9-card .s9-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.s9-status-pill {
+  font-size: 11px;
+  font-weight: 750;
+  padding: 4px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.s9-status-pill.ok {
+  background: rgba(16, 185, 129, 0.15);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.32);
+}
+.s9-status-pill.div {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+[data-theme="light"] .s9-status-pill.ok { color: #047857; }
+[data-theme="light"] .s9-status-pill.div { color: #b45309; }
+
+.s9-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.s9-bar-row.is-hybrid {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+}
+.s9-bar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.s9-bar-lbl {
+  color: var(--muted);
+  font-weight: 600;
+}
+.s9-bar-row.is-hybrid .s9-bar-lbl {
+  color: var(--text);
+  font-weight: 750;
+}
+.s9-bar-nums {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--text);
+}
+.s9-bar-track {
+  display: flex;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(148, 163, 184, 0.16);
+}
+.s9-bar-fill.home { background: var(--home); }
+.s9-bar-fill.away { background: var(--away); }
+
+.s9-diag-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  margin-top: 10px;
+}
+@media (min-width: 520px) {
+  .s9-diag-grid { grid-template-columns: 1fr 1fr; }
+}
+.s9-diag-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface-2, rgba(148, 163, 184, 0.07));
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.14));
+}
+.s9-diag-lbl {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.s9-diag-val {
+  font-size: 12.5px;
+  font-weight: 750;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.s9-diag-note {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.s9-foot {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, rgba(148, 163, 184, 0.12));
+  font-size: 10.5px;
+  color: var(--muted);
+}

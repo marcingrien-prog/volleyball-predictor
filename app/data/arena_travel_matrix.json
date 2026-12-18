@@ -1,0 +1,468 @@
+{
+  "metadata": {
+    "version": "1.0.0",
+    "created_for": "PlusLiga Volleyball Predictor — Stage 9 Bio-Logistics & Travel Matrix",
+    "cost_pln": 0.0,
+    "source": "Public geographic coordinates of Polish PlusLiga arenas (verified against data_live/live_set_scores_backfill_2026_27.jsonl venue_name/venue_city) and CEV 2026-27 opponent cities (data_live/external_cups_pl_m_2026_27.jsonl)",
+    "distance_model": {
+      "domestic_road_circuity_factor": 1.24,
+      "domestic_coach_avg_speed_kmh": 74.0,
+      "domestic_boarding_buffer_h": 0.5,
+      "international_flight_threshold_km": 650.0,
+      "flight_cruise_speed_kmh": 750.0,
+      "flight_airport_overhead_h": 3.25
+    },
+    "join_keys": {
+      "clubs": "club_id (matches data_clean/matches_clean.parquet home_club_id / away_club_id)",
+      "cev_venues": "opponent_norm (matches lowercased opponent in data_live/external_cups_pl_m_2026_27.jsonl)"
+    }
+  },
+  "clubs": {
+    "pl_m_asseco_resovia_rzeszow": {
+      "canonical_name": "Asseco Resovia Rzeszów",
+      "active_2026_27": true,
+      "arena_name": "Hala Podpromie",
+      "city": "Rzeszów",
+      "lat": 50.0322,
+      "lon": 22.0014,
+      "capacity": 4304,
+      "altitude_m": 205,
+      "historical_venues": []
+    },
+    "pl_m_azs_olsztyn": {
+      "canonical_name": "Indykpol AZS Olsztyn",
+      "active_2026_27": true,
+      "arena_name": "Hala Urania",
+      "city": "Olsztyn",
+      "lat": 53.7706,
+      "lon": 20.4912,
+      "capacity": 4046,
+      "altitude_m": 122,
+      "historical_venues": [
+        {
+          "seasons": ["2021-22", "2022-23"],
+          "arena_name": "Hala Widowiskowo-Sportowa w Iławie",
+          "city": "Iława",
+          "lat": 53.5964,
+          "lon": 19.5656
+        }
+      ]
+    },
+    "pl_m_barkom_kazany_lwow": {
+      "canonical_name": "Barkom Każany Lwów / Jastrzębie Barkom",
+      "active_2026_27": true,
+      "arena_name": "HWS w Jastrzębiu-Zdroju",
+      "city": "Jastrzębie-Zdrój",
+      "lat": 49.9467,
+      "lon": 18.6156,
+      "capacity": 3112,
+      "altitude_m": 255,
+      "historical_venues": [
+        {
+          "seasons": ["2022-23"],
+          "arena_name": "Hala Suche Stawy",
+          "city": "Kraków",
+          "lat": 50.0675,
+          "lon": 20.0561
+        },
+        {
+          "seasons": ["2023-24"],
+          "arena_name": "Hala WOSiR",
+          "city": "Wieluń",
+          "lat": 51.2206,
+          "lon": 18.5700
+        },
+        {
+          "seasons": ["2024-25", "2025-26"],
+          "arena_name": "Arena Jaskółka",
+          "city": "Tarnów",
+          "lat": 50.0042,
+          "lon": 20.9358
+        }
+      ]
+    },
+    "pl_m_chks_chelm": {
+      "canonical_name": "ChKS Chełm",
+      "active_2026_27": true,
+      "arena_name": "HS MOSiR Chełm",
+      "city": "Chełm",
+      "lat": 51.1322,
+      "lon": 23.4719,
+      "capacity": 1500,
+      "altitude_m": 188,
+      "historical_venues": []
+    },
+    "pl_m_cuprum_stilon_gorzow": {
+      "canonical_name": "Cuprum Stilon Gorzów",
+      "active_2026_27": true,
+      "arena_name": "Arena Gorzów",
+      "city": "Gorzów Wielkopolski",
+      "lat": 52.7325,
+      "lon": 15.2369,
+      "capacity": 5191,
+      "altitude_m": 35,
+      "historical_venues": [
+        {
+          "seasons": ["2014-15", "2015-16", "2016-17", "2017-18", "2018-19", "2019-20", "2020-21", "2021-22", "2022-23", "2023-24"],
+          "arena_name": "Hala RCS Lubin",
+          "city": "Lubin",
+          "lat": 51.4006,
+          "lon": 16.2015
+        }
+      ]
+    },
+    "pl_m_gks_katowice": {
+      "canonical_name": "GKS Katowice",
+      "active_2026_27": true,
+      "arena_name": "Arena Katowice",
+      "city": "Katowice",
+      "lat": 50.2442,
+      "lon": 18.9839,
+      "capacity": 3000,
+      "altitude_m": 270,
+      "historical_venues": [
+        {
+          "seasons": ["2016-17", "2017-18", "2018-19", "2019-20", "2020-21", "2021-22", "2022-23", "2023-24", "2024-25"],
+          "arena_name": "Hala OS Szopienice / Spodek",
+          "city": "Katowice",
+          "lat": 50.2661,
+          "lon": 19.0253
+        }
+      ]
+    },
+    "pl_m_luk_lublin": {
+      "canonical_name": "BOGDANKA LUK Lublin",
+      "active_2026_27": true,
+      "arena_name": "HSW Globus",
+      "city": "Lublin",
+      "lat": 51.2367,
+      "lon": 22.5256,
+      "capacity": 4119,
+      "altitude_m": 195,
+      "historical_venues": []
+    },
+    "pl_m_norwid_czestochowa": {
+      "canonical_name": "Norwid Częstochowa",
+      "active_2026_27": true,
+      "arena_name": "Hala Sportowa Częstochowa",
+      "city": "Częstochowa",
+      "lat": 50.8165,
+      "lon": 19.1511,
+      "capacity": 7100,
+      "altitude_m": 255,
+      "historical_venues": []
+    },
+    "pl_m_projekt_warszawa": {
+      "canonical_name": "PGE Projekt Warszawa",
+      "active_2026_27": true,
+      "arena_name": "COS Torwar",
+      "city": "Warszawa",
+      "lat": 52.2225,
+      "lon": 21.0419,
+      "capacity": 4838,
+      "altitude_m": 95,
+      "secondary_arena": {
+        "arena_name": "HWS Arena Ursynów",
+        "lat": 52.1508,
+        "lon": 21.0319,
+        "capacity": 1500
+      },
+      "historical_venues": []
+    },
+    "pl_m_skra_belchatow": {
+      "canonical_name": "PGE GiEK Skra Bełchatów",
+      "active_2026_27": true,
+      "arena_name": "Hala Energia",
+      "city": "Bełchatów",
+      "lat": 51.3688,
+      "lon": 19.3564,
+      "capacity": 2700,
+      "altitude_m": 212,
+      "historical_venues": []
+    },
+    "pl_m_slepsk_suwalki": {
+      "canonical_name": "Ślepsk Malow Suwałki",
+      "active_2026_27": true,
+      "arena_name": "Suwałki Arena",
+      "city": "Suwałki",
+      "lat": 54.0908,
+      "lon": 22.9278,
+      "capacity": 2299,
+      "altitude_m": 170,
+      "historical_venues": []
+    },
+    "pl_m_trefl_gdansk": {
+      "canonical_name": "Energa Trefl Gdańsk",
+      "active_2026_27": true,
+      "arena_name": "Ergo Arena",
+      "city": "Gdańsk",
+      "lat": 54.4264,
+      "lon": 18.5800,
+      "capacity": 11409,
+      "altitude_m": 8,
+      "historical_venues": []
+    },
+    "pl_m_warta_zawiercie": {
+      "canonical_name": "Aluron CMC Warta Zawiercie",
+      "active_2026_27": true,
+      "arena_name": "HWS w Zawierciu",
+      "city": "Zawiercie",
+      "lat": 50.4878,
+      "lon": 19.4239,
+      "capacity": 1500,
+      "altitude_m": 333,
+      "historical_venues": []
+    },
+    "pl_m_zaksa_kedzierzyn_kozle": {
+      "canonical_name": "ZAKSA Kędzierzyn-Koźle",
+      "active_2026_27": true,
+      "arena_name": "HWS Azoty im. K. Pietrzyka",
+      "city": "Kędzierzyn-Koźle",
+      "lat": 50.3361,
+      "lon": 18.2344,
+      "capacity": 3375,
+      "altitude_m": 182,
+      "historical_venues": []
+    },
+    "pl_m_jastrzebski_wegiel": {
+      "canonical_name": "Jastrzębski Węgiel",
+      "active_2026_27": false,
+      "arena_name": "HWS w Jastrzębiu-Zdroju",
+      "city": "Jastrzębie-Zdrój",
+      "lat": 49.9467,
+      "lon": 18.6156,
+      "capacity": 3112,
+      "altitude_m": 255,
+      "historical_venues": []
+    },
+    "pl_m_czarni_radom": {
+      "canonical_name": "Czarni Radom",
+      "active_2026_27": false,
+      "arena_name": "Radomskie Centrum Sportu",
+      "city": "Radom",
+      "lat": 51.4027,
+      "lon": 21.1471,
+      "capacity": 5000,
+      "altitude_m": 165,
+      "historical_venues": []
+    },
+    "pl_m_jadar_radom": {
+      "canonical_name": "Jadar Radom",
+      "active_2026_27": false,
+      "arena_name": "Hala MOSiR Radom",
+      "city": "Radom",
+      "lat": 51.4027,
+      "lon": 21.1471,
+      "capacity": 1600,
+      "altitude_m": 165,
+      "historical_venues": []
+    },
+    "pl_m_azs_czestochowa": {
+      "canonical_name": "AZS Częstochowa",
+      "active_2026_27": false,
+      "arena_name": "Hala Sportowa Częstochowa / Hala Polonia",
+      "city": "Częstochowa",
+      "lat": 50.8165,
+      "lon": 19.1511,
+      "capacity": 7100,
+      "altitude_m": 255,
+      "historical_venues": []
+    },
+    "pl_m_chemik_bydgoszcz": {
+      "canonical_name": "BKS Visła / Chemik Bydgoszcz",
+      "active_2026_27": false,
+      "arena_name": "Hala Immobile Łuczniczka",
+      "city": "Bydgoszcz",
+      "lat": 53.1235,
+      "lon": 18.0189,
+      "capacity": 6082,
+      "altitude_m": 45,
+      "historical_venues": []
+    },
+    "pl_m_mks_bedzin": {
+      "canonical_name": "MKS Będzin",
+      "active_2026_27": false,
+      "arena_name": "Będzin Arena",
+      "city": "Będzin",
+      "lat": 50.3249,
+      "lon": 19.1292,
+      "capacity": 2500,
+      "altitude_m": 268,
+      "historical_venues": []
+    },
+    "pl_m_stal_nysa": {
+      "canonical_name": "PSG Stal Nysa",
+      "active_2026_27": false,
+      "arena_name": "Hala Nysa",
+      "city": "Nysa",
+      "lat": 50.4738,
+      "lon": 17.3344,
+      "capacity": 2505,
+      "altitude_m": 195,
+      "historical_venues": []
+    },
+    "pl_m_bbts_bielsko_biala": {
+      "canonical_name": "BBTS Bielsko-Biała",
+      "active_2026_27": false,
+      "arena_name": "Hala pod Dębowcem",
+      "city": "Bielsko-Biała",
+      "lat": 49.7933,
+      "lon": 19.0172,
+      "capacity": 3053,
+      "altitude_m": 385,
+      "historical_venues": []
+    },
+    "pl_m_effector_kielce": {
+      "canonical_name": "Dafi Społem Kielce",
+      "active_2026_27": false,
+      "arena_name": "Hala Legionów",
+      "city": "Kielce",
+      "lat": 50.8586,
+      "lon": 20.6194,
+      "capacity": 4200,
+      "altitude_m": 265,
+      "historical_venues": []
+    },
+    "pl_m_stocznia_szczecin": {
+      "canonical_name": "Stocznia Szczecin",
+      "active_2026_27": false,
+      "arena_name": "Netto Arena",
+      "city": "Szczecin",
+      "lat": 53.4578,
+      "lon": 14.5022,
+      "capacity": 5403,
+      "altitude_m": 25,
+      "historical_venues": []
+    },
+    "pl_m_pamapol_wielun": {
+      "canonical_name": "Pamapol Wielton Wieluń",
+      "active_2026_27": false,
+      "arena_name": "Hala WOSiR",
+      "city": "Wieluń",
+      "lat": 51.2206,
+      "lon": 18.5700,
+      "capacity": 1200,
+      "altitude_m": 180,
+      "historical_venues": []
+    }
+  },
+  "cev_venues_2026_27": {
+    "guaguas las palmas": {
+      "club_name": "Guaguas Las Palmas",
+      "city": "Las Palmas de Gran Canaria",
+      "country": "ES",
+      "lat": 28.1235,
+      "lon": -15.4363,
+      "timezone_offset_vs_cet_h": -1.0,
+      "transport_mode": "flight_long_haul"
+    },
+    "vk cez karlovarsko": {
+      "club_name": "VK ČEZ Karlovarsko",
+      "city": "Karlovy Vary",
+      "country": "CZ",
+      "lat": 50.2305,
+      "lon": 12.8712,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "coach_or_short_flight"
+    },
+    "svg luneburg": {
+      "club_name": "SVG Lüneburg",
+      "city": "Lüneburg",
+      "country": "DE",
+      "lat": 53.2464,
+      "lon": 10.4115,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "greenyard maaseik": {
+      "club_name": "Greenyard Maaseik",
+      "city": "Maaseik",
+      "country": "BE",
+      "lat": 51.0981,
+      "lon": 5.7924,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "trentino itas": {
+      "club_name": "Trentino Itas",
+      "city": "Trento",
+      "country": "IT",
+      "lat": 46.0748,
+      "lon": 11.1217,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "lube j.p. myne civitanov": {
+      "club_name": "Cucine Lube Civitanova",
+      "city": "Civitanova Marche",
+      "country": "IT",
+      "lat": 43.3064,
+      "lon": 13.7286,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "mladost zagreb": {
+      "club_name": "HAOK Mladost Zagreb",
+      "city": "Zagreb",
+      "country": "HR",
+      "lat": 45.8150,
+      "lon": 15.9819,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "tours vb": {
+      "club_name": "Tours VB",
+      "city": "Tours",
+      "country": "FR",
+      "lat": 47.3941,
+      "lon": 0.6848,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_medium"
+    },
+    "rana verona": {
+      "club_name": "Rana Verona",
+      "city": "Verona",
+      "country": "IT",
+      "lat": 45.4384,
+      "lon": 10.9916,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "paris volley": {
+      "club_name": "Paris Volley",
+      "city": "Paris",
+      "country": "FR",
+      "lat": 48.8566,
+      "lon": 2.3522,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_medium"
+    },
+    "helios grizzlys giesen": {
+      "club_name": "Helios Grizzlys Giesen",
+      "city": "Hildesheim / Giesen",
+      "country": "DE",
+      "lat": 52.1548,
+      "lon": 9.9579,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    }
+  },
+  "neutral_venues": {
+    "tauron_arena_krakow": {
+      "arena_name": "TAURON Arena Kraków",
+      "city": "Kraków",
+      "lat": 50.0675,
+      "lon": 19.9911,
+      "capacity": 15030,
+      "events": ["TAURON Puchar Polski 2026 Final Four", "TAURON Puchar Polski 2027 Final Four"]
+    },
+    "hala_czestochowa_supercup": {
+      "arena_name": "Hala Sportowa Częstochowa",
+      "city": "Częstochowa",
+      "lat": 50.8165,
+      "lon": 19.1511,
+      "capacity": 7100,
+      "events": ["AL-KO Superpuchar Polski 2026"]
+    }
+  }
+}

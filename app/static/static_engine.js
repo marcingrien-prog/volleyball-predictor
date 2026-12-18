@@ -161,6 +161,18 @@ function logit(p) {
   return Math.log(pc / (1.0 - pc));
 }
 
+export const STAGE9_WEIGHTS = { c1: 0.55, vortex: 0.27, bio: 0.18 };
+
+export function stage9HybridProbs(p1cHome, pVortexHome, pBioHome) {
+  const wSum = STAGE9_WEIGHTS.c1 + STAGE9_WEIGHTS.vortex + STAGE9_WEIGHTS.bio;
+  const z =
+    (STAGE9_WEIGHTS.c1 / wSum) * logit(p1cHome) +
+    (STAGE9_WEIGHTS.vortex / wSum) * logit(pVortexHome) +
+    (STAGE9_WEIGHTS.bio / wSum) * logit(pBioHome);
+  const ph = clip(sigmoid(z), 1e-5, 1.0 - 1e-5);
+  return { p_home: ph, p_away: 1.0 - ph };
+}
+
 function erfApprox(x) {
   const sign = x < 0 ? -1 : 1;
   const ax = Math.abs(x);

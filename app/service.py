@@ -53,6 +53,7 @@ from app.post_match_recaps import (
     merge_recap,
     read_post_match_recaps_latest,
 )
+from app.stage9_consensus import compute_stage9_consensus_for_upcoming
 from app.persistence import LivePersistenceSync
 from app.runtime_paths import ensure_portable_project_root
 from app.schemas import (
@@ -249,6 +250,7 @@ class VolleyballAppService:
         self._team_box_stats: Dict[str, Dict[str, Any]] = {}
         self._settled_results_2026_27: Dict[str, Dict[str, Any]] = {}
         self._recap_diagnostics: Dict[str, Dict[str, Any]] = {}
+        self._stage9_consensus: Dict[str, Dict[str, Any]] = {}
 
     def initialize(self) -> None:
         """Startup initialization: pull remote live files if configured, ensure fresh forecasts, warm cache."""
@@ -443,12 +445,20 @@ class VolleyballAppService:
             elif st == "played" and mid in settled_results and rec.get("set_scores"):
                 settled_results[mid]["set_scores"] = list(rec["set_scores"])
 
+        stage9_consensus: Dict[str, Dict[str, Any]] = {}
+        try:
+            if self._upcoming_df is not None and len(self._upcoming_df) > 0:
+                stage9_consensus = compute_stage9_consensus_for_upcoming(played, self._upcoming_df)
+        except Exception as exc:
+            logger.warning("Stage-9 consensus skipped: %s", exc)
+
         with self._cache_lock:
             self._club_map = club_map
             self._team_stats = team_stats
             self._h2h_index = h2h_pairs
             self._model_accuracy = model_accuracy
             self._settled_results_2026_27 = settled_results
+            self._stage9_consensus = stage9_consensus
 
     def _load_static_accuracy_benchmarks(self) -> Dict[str, Any]:
         bench_path = Path(__file__).resolve().parent / "model_accuracy_benchmarks.json"
@@ -869,6 +879,7 @@ class VolleyballAppService:
         ai_rec = self._ai_insights.get(mid)
         ai_badge = build_ai_badge(ai_rec)
         payload["ai_badge"] = ai_badge
+        payload["stage9_consensus"] = self._stage9_consensus.get(mid)
         eff_p_h = float(ai_badge["ai_p_home"]) if (ai_badge and ai_badge.get("has_material_shift") and ai_badge.get("ai_p_home") is not None) else p_home
         payload["is_premium_zone"] = bool(max(eff_p_h, 1.0 - eff_p_h) >= 0.65 and rd_sum <= 112.0)
 
