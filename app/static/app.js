@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.10";
+} from "./static_engine.js?v=7.11";
 import {
   getClubMeta,
   shortClubName,
@@ -19,9 +19,9 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.10";
+} from "./ui_components.js?v=7.11";
 
-const BUNDLE_VERSION = "7.10";
+const BUNDLE_VERSION = "7.11";
 let staticEngine = null;
 
 function _loadSavedTaxRate() {
@@ -403,11 +403,12 @@ async function openMatchDetail(matchId, pushHist = true) {
   }
 }
 
-function jumpToEvFromDetail(market = "ml", side = "home", line = null) {
+function jumpToEvFromDetail(market = "ml", side = "home", line = null, shrinkMode = null) {
   if (state.detailData) {
     state.ev.matchId = state.detailData.match_id;
     state.ev.market = market;
     state.ev.side = side || "home";
+    if (shrinkMode) state.ev.shrinkMode = shrinkMode;
     if (line != null) state.ev.line = Number(line);
     else state.ev.line = state.detailOuLine;
     state.ev.homeAbsent = [...state.shockDraft.home];
@@ -865,9 +866,63 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
         ${w2DiagHtml}
       </div>
 
-      <div class="s9-foot">
-        Walk-forward 2026-27 (N=79): Autorskie 0% Glicko <strong>72.2%</strong> · Hybryda Fala 2 <strong>70.9%</strong> (RPS 0.1476) vs 1C 67.1%
+      <div class="s9-foot s9-foot-row">
+        <span>Walk-forward 2026-27 (N=79): Autorskie 0% Glicko <strong>72.2%</strong> · Hybryda <strong>70.9%</strong> vs 1C 67.1%</span>
+        <button class="s9-anchor-btn" data-tap-ev="hcp_m15" data-tap-side="home" data-tap-shrink="market_implied">⚖️ Zakotwicz do rynku (Market-Implied 1C) →</button>
       </div>
+    </section>
+  `;
+}
+
+function renderExactSpecialistCard(m, hShort, aShort) {
+  const sp = m.stage9_consensus?.exact_specialist;
+  if (!sp || !sp.set_probs) return "";
+
+  const keys = ["3:0", "3:1", "3:2", "2:3", "1:3", "0:3"];
+  const pillsHtml = keys
+    .map((k) => {
+      const p = Number(sp.set_probs[k] ?? 0);
+      const isTop = k === sp.top_exact_score;
+      const sideCls = k.startsWith("3:") ? "home" : "away";
+      return `
+        <div class="dco-score-pill ${sideCls} ${isTop ? "is-top" : ""}">
+          <span class="dco-score-lbl">${k}</span>
+          <span class="dco-score-val">${Math.round(p * 1000) / 10}%</span>
+        </div>
+      `;
+    })
+    .join("");
+
+  const fmtSign = (v) => {
+    const n = Number(v || 0);
+    return `${n >= 0 ? "+" : ""}${n.toFixed(2)}`;
+  };
+
+  return `
+    <section class="card dco-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Specjalista Wyników · Deuce-Collapse</h2>
+          <div class="s9-sub">10-stanowe drzewo psychologiczne · rekord 2026-27 RPS 0.1461</div>
+        </div>
+        <span class="s9-status-pill ok">Lider: ${esc(sp.top_exact_score)} (${pct(sp.top_exact_prob)})</span>
+      </div>
+      <div class="dco-scores-grid">${pillsHtml}</div>
+      <div class="dco-psych-grid">
+        <div class="s9-diag-tile">
+          <span class="s9-diag-lbl">Domykanie (2:0/2:1)</span>
+          <span class="s9-diag-val">${esc(hShort)} ${fmtSign(sp.home_kappa_close)} · ${esc(aShort)} ${fmtSign(sp.away_kappa_close)}</span>
+        </div>
+        <div class="s9-diag-tile">
+          <span class="s9-diag-lbl">Odporność po secie</span>
+          <span class="s9-diag-val">${esc(hShort)} ${fmtSign(sp.home_rho_res)} · ${esc(aShort)} ${fmtSign(sp.away_rho_res)}</span>
+        </div>
+        <div class="s9-diag-tile">
+          <span class="s9-diag-lbl">Nerwy tie-break (P(5s)=${pct(sp.p_5sets)})</span>
+          <span class="s9-diag-val">${esc(hShort)} ${fmtSign(sp.home_tau_tb)} · ${esc(aShort)} ${fmtSign(sp.away_tau_tb)}</span>
+        </div>
+      </div>
+      <div class="s9-foot">${esc(sp.psych_note || "")}</div>
     </section>
   `;
 }
@@ -1577,6 +1632,8 @@ function renderDetailView() {
         ${exactContextHtml}
       </section>
 
+      ${renderExactSpecialistCard(m, hShort, aShort)}
+
       <section class="card">
         <div class="card-header">
           <h2 class="card-title">Długość Meczu (Sety)</h2>
@@ -1736,7 +1793,7 @@ function renderDetailView() {
     btn.addEventListener("click", () => {
       const mkt = btn.dataset.tapEv;
       const side = btn.dataset.tapSide || "home";
-      jumpToEvFromDetail(mkt, side, mkt === "ou" ? state.detailOuLine : null);
+      jumpToEvFromDetail(mkt, side, mkt === "ou" ? state.detailOuLine : null, btn.dataset.tapShrink || null);
     });
   });
 

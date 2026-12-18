@@ -31,6 +31,7 @@ from app.stage9_models.biologistic_hysteresis import (
     BioLogisticHysteresis,
 )
 from app.stage9_models.cross_league_roster_field import CrossLeagueRosterField
+from app.stage9_models.deuce_collapse_oscillator import DeuceCollapseOscillator
 from app.stage9_models.hodge_graph_field import VolleyHodgeField
 from app.stage9_models.vortex_rally_engine import VortexRallyEquilibrium
 
@@ -384,6 +385,27 @@ def compute_match_risk_profile(
     }
 
 
+def _build_psych_note(
+    hk: float, ak: float, hr: float, ar: float, ht: float, at: float
+) -> str:
+    parts: List[str] = []
+    if hk - ak >= 0.08:
+        parts.append("gospodarz lepiej domyka prowadzenie (2:0/2:1)")
+    elif ak - hk >= 0.08:
+        parts.append("gość lepiej domyka prowadzenie (2:0/2:1)")
+    if hr - ar >= 0.08:
+        parts.append("wyższa odporność gospodarza po przegranym secie")
+    elif ar - hr >= 0.08:
+        parts.append("wyższa odporność gościa po przegranym secie")
+    if ht - at >= 0.08:
+        parts.append("przewaga nerwów gospodarza w tie-breaku")
+    elif at - ht >= 0.08:
+        parts.append("przewaga nerwów gościa w tie-breaku")
+    if not parts:
+        return "Zbliżony profil psychologiczny i odporność obu drużyn"
+    return " · ".join(parts[:2]).capitalize()
+
+
 def _build_roster_note(churn_h: float, churn_a: float, it_h: int, it_a: int) -> str:
     parts: List[str] = []
     if it_h + it_a > 0:
@@ -421,6 +443,7 @@ def compute_stage9_consensus_for_upcoming(
     vortex = VortexRallyEquilibrium()
     bio = BioLogisticHysteresis()
     hodge = VolleyHodgeField()
+    dco = DeuceCollapseOscillator()
     cross: Optional[CrossLeagueRosterField] = None
     try:
         cross = CrossLeagueRosterField()
@@ -430,6 +453,7 @@ def compute_stage9_consensus_for_upcoming(
     beta_vortex = _fit_online_with_causal_beta(vortex, records)
     beta_bio = _fit_online_with_causal_beta(bio, records)
     _fit_online_self_calibrated(hodge, records)
+    _fit_online_self_calibrated(dco, records)
     if cross is not None:
         _fit_online_self_calibrated(cross, records)
 
@@ -453,6 +477,7 @@ def compute_stage9_consensus_for_upcoming(
         vp = vortex.predict(clean_req)
         bp = bio.predict(clean_req)
         hp = hodge.predict(clean_req)
+        dp = dco.predict(clean_req)
         cp = cross.predict(clean_req) if cross is not None else None
 
         p_v_raw = _clip_prob(float(vp["p_home"]), 1e-4)
@@ -520,6 +545,30 @@ def compute_stage9_consensus_for_upcoming(
             r_eff=r_eff,
         )
 
+        d_diag = dp.get("diagnostics") or {}
+        d_sp = dp.get("set_probs") or {}
+        d_top_score, d_top_prob = max(d_sp.items(), key=lambda kv: kv[1]) if d_sp else ("3:1", 0.25)
+        hk_c = float(d_diag.get("home_kappa_close", 0.0))
+        ak_c = float(d_diag.get("away_kappa_close", 0.0))
+        hr_r = float(d_diag.get("home_rho_res", 0.0))
+        ar_r = float(d_diag.get("away_rho_res", 0.0))
+        ht_t = float(d_diag.get("home_tau_tb", 0.0))
+        at_t = float(d_diag.get("away_tau_tb", 0.0))
+        exact_specialist = {
+            "p_home": round(_clip_prob(float(dp["p_home"]), 1e-5), 4),
+            "top_exact_score": str(d_top_score),
+            "top_exact_prob": round(float(d_top_prob), 4),
+            "p_5sets": round(float(d_diag.get("p_5set", float(d_sp.get("3:2", 0.12)) + float(d_sp.get("2:3", 0.12)))), 4),
+            "set_probs": {k: round(float(v), 4) for k, v in d_sp.items()},
+            "home_kappa_close": round(hk_c, 3),
+            "away_kappa_close": round(ak_c, 3),
+            "home_rho_res": round(hr_r, 3),
+            "away_rho_res": round(ar_r, 3),
+            "home_tau_tb": round(ht_t, 3),
+            "away_tau_tb": round(at_t, 3),
+            "psych_note": _build_psych_note(hk_c, ak_c, hr_r, ar_r, ht_t, at_t),
+        }
+
         out[mid] = {
             "p_hybrid_home": round(p_hyb_h, 4),
             "p_hybrid_away": round(p_hyb_a, 4),
@@ -528,6 +577,7 @@ def compute_stage9_consensus_for_upcoming(
             "votes_home": votes_home,
             "total_engines": total_engines,
             "risk_profile": risk_profile,
+            "exact_specialist": exact_specialist,
             "vortex": {
                 "p_home": round(p_v_cal, 4),
                 "p_so_home": round(p_so_h, 4),

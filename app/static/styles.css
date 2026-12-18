@@ -3997,3 +3997,80 @@ html[data-theme="light"] .s9-risk-banner.minefield .s9-risk-title { color: #be12
   color: var(--muted);
   line-height: 1.35;
 }
+
+
+/* ── v7.11: Deuce-Collapse Exact Specialist & 1-Tap Market-Implied Anchor ─ */
+.s9-foot-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.s9-anchor-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--home);
+  font-size: 12px;
+  font-weight: 750;
+  cursor: pointer;
+}
+html[data-theme="light"] .s9-anchor-btn {
+  background: rgba(2, 132, 199, 0.10);
+  border-color: rgba(2, 132, 199, 0.35);
+  color: #0369a1;
+}
+.dco-scores-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 10px;
+}
+.dco-score-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 7px 6px;
+  border-radius: 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+.dco-score-pill.is-top {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.42);
+}
+html[data-theme="light"] .dco-score-pill.is-top {
+  background: #0e131b;
+  border-color: #0e131b;
+}
+.dco-score-lbl {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text);
+}
+.dco-score-val {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.dco-score-pill.is-top .dco-score-lbl { color: #34d399; }
+.dco-score-pill.is-top .dco-score-val { color: #e2e8f0; }
+html[data-theme="light"] .dco-score-pill.is-top .dco-score-lbl { color: #ffffff; }
+html[data-theme="light"] .dco-score-pill.is-top .dco-score-val { color: #00e5b8; }
+
+.dco-psych-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 7px;
+  margin-top: 9px;
+}
+@media (min-width: 520px) {
+  .dco-psych-grid { grid-template-columns: repeat(3, 1fr); }
+}
