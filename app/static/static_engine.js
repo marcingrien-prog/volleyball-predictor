@@ -163,13 +163,26 @@ function logit(p) {
 }
 
 export const STAGE9_WEIGHTS = { c1: 0.55, vortex: 0.27, bio: 0.18 };
+export const STAGE9_W2_WEIGHTS = { c1: 0.45, vortex: 0.18, bio: 0.12, hodge: 0.15, cross: 0.10 };
 
-export function stage9HybridProbs(p1cHome, pVortexHome, pBioHome) {
-  const wSum = STAGE9_WEIGHTS.c1 + STAGE9_WEIGHTS.vortex + STAGE9_WEIGHTS.bio;
-  const z =
-    (STAGE9_WEIGHTS.c1 / wSum) * logit(p1cHome) +
-    (STAGE9_WEIGHTS.vortex / wSum) * logit(pVortexHome) +
-    (STAGE9_WEIGHTS.bio / wSum) * logit(pBioHome);
+export function stage9HybridProbs(p1cHome, pVortexHome, pBioHome, pHodgeHome = null, pCrossHome = null) {
+  let z = 0.0;
+  if (pHodgeHome !== null && pCrossHome !== null) {
+    const w = STAGE9_W2_WEIGHTS;
+    const wSum = w.c1 + w.vortex + w.bio + w.hodge + w.cross;
+    z =
+      (w.c1 / wSum) * logit(p1cHome) +
+      (w.vortex / wSum) * logit(pVortexHome) +
+      (w.bio / wSum) * logit(pBioHome) +
+      (w.hodge / wSum) * logit(pHodgeHome) +
+      (w.cross / wSum) * logit(pCrossHome);
+  } else {
+    const wSum = STAGE9_WEIGHTS.c1 + STAGE9_WEIGHTS.vortex + STAGE9_WEIGHTS.bio;
+    z =
+      (STAGE9_WEIGHTS.c1 / wSum) * logit(p1cHome) +
+      (STAGE9_WEIGHTS.vortex / wSum) * logit(pVortexHome) +
+      (STAGE9_WEIGHTS.bio / wSum) * logit(pBioHome);
+  }
   const ph = clip(sigmoid(z), 1e-5, 1.0 - 1e-5);
   return { p_home: ph, p_away: 1.0 - ph };
 }

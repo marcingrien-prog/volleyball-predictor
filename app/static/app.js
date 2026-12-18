@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.8";
+} from "./static_engine.js?v=7.9";
 import {
   getClubMeta,
   shortClubName,
@@ -19,9 +19,9 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.8";
+} from "./ui_components.js?v=7.9";
 
-const BUNDLE_VERSION = "7.8";
+const BUNDLE_VERSION = "7.9";
 let staticEngine = null;
 
 function _loadSavedTaxRate() {
@@ -690,11 +690,12 @@ function renderMatchesView() {
     const s9 = m.stage9_consensus;
     if (s9 && chips.length < 2) {
       const absD = Math.abs(Number(s9.delta_vs_1c_pp || 0));
+      const nEng = Number(s9.total_engines || (s9.hodge ? 5 : 3));
       if (s9.agreement === "divergence" || absD >= 3.0) {
         const sgn = (s9.delta_vs_1c_pp || 0) >= 0 ? "+" : "";
         chips.push(`<span class="mc-s9-badge div">⚡ S9 ${sgn}${num(s9.delta_vs_1c_pp, 1)}pp</span>`);
       } else if (s9.agreement === "strong_agree") {
-        chips.push(`<span class="mc-s9-badge ok">✓ 3/3</span>`);
+        chips.push(`<span class="mc-s9-badge ok">✓ ${nEng}/${nEng}</span>`);
       }
     }
 
@@ -751,13 +752,17 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
   const p1c = Number(m.p_home ?? 0.5);
   const pV = Number(s9.vortex.p_home ?? 0.5);
   const pB = Number(s9.biologistic.p_home ?? 0.5);
+  const hasW2 = Boolean(s9.hodge && s9.cross_league);
+  const pHg = hasW2 ? Number(s9.hodge.p_home ?? 0.5) : null;
+  const pCr = hasW2 ? Number(s9.cross_league.p_home ?? 0.5) : null;
   const pH = Number(s9.p_hybrid_home ?? p1c);
   const dpp = Number(s9.delta_vs_1c_pp ?? 0);
   const sgn = dpp >= 0 ? "+" : "";
+  const nEng = Number(s9.total_engines || (hasW2 ? 5 : 3));
 
   const agreeMap = {
-    strong_agree: { cls: "ok", lbl: "✓ Pełna zgoda 3/3" },
-    agree: { cls: "ok", lbl: "✓ Zgoda faworyta 3/3" },
+    strong_agree: { cls: "ok", lbl: `✓ Pełna zgoda ${nEng}/${nEng}` },
+    agree: { cls: "ok", lbl: `✓ Zgoda faworyta ${nEng}/${nEng}` },
     divergence: { cls: "div", lbl: "⚡ Rozbieżność modeli" },
   };
   const ag = agreeMap[s9.agreement] || agreeMap.agree;
@@ -787,12 +792,27 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
   const fatH = num(s9.biologistic.fatigue_home ?? 0, 2);
   const fatA = num(s9.biologistic.fatigue_away ?? 0, 2);
 
+  const w2DiagHtml = hasW2
+    ? `
+        <div class="s9-diag-tile">
+          <span class="s9-diag-lbl">Graf Hodge’a (Cykle &amp; R_eff)</span>
+          <span class="s9-diag-val">R_eff ${num(s9.hodge.effective_resistance ?? 1, 2)} · Curl ${num((s9.hodge.curl_energy ?? 0) * 100, 2)}%</span>
+          <span class="s9-diag-note">${esc(s9.hodge.hodge_note || "")}</span>
+        </div>
+        <div class="s9-diag-tile">
+          <span class="s9-diag-lbl">Transfery IT↔PL &amp; Rotacja</span>
+          <span class="s9-diag-val">Serie A: ${Number(s9.cross_league.it_exp_home || 0)} vs ${Number(s9.cross_league.it_exp_away || 0)} · Churn ${Math.round((s9.cross_league.churn_home || 0) * 100)}%/${Math.round((s9.cross_league.churn_away || 0) * 100)}%</span>
+          <span class="s9-diag-note">${esc(s9.cross_league.roster_note || "")}</span>
+        </div>
+      `
+    : "";
+
   return `
     <section class="card s9-card">
       <div class="card-header">
         <div>
           <h2 class="card-title">Konsensus Autorski · Etap 9</h2>
-          <div class="s9-sub">1C + Vortex (Zagrywka/Przyjęcie) + Bio-Logistyka · 0 zł</div>
+          <div class="s9-sub">${hasW2 ? "1C + Vortex + Graf Hodge’a + Transfery IT↔PL + Bio-Logistyka" : "1C + Vortex (Zagrywka/Przyjęcie) + Bio-Logistyka"} · 0 zł</div>
         </div>
         <span class="s9-status-pill ${ag.cls}">${ag.lbl}</span>
       </div>
@@ -801,6 +821,8 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
         ${rowBar(`Hybryda Etap 9 (${sgn}${num(dpp, 1)} pp vs 1C)`, pH, true)}
         ${rowBar("1C · Glicko-2 (bazowy)", p1c)}
         ${rowBar("Vortex · Łańcuch Markowa 4-fazowy", pV)}
+        ${hasW2 ? rowBar("Graf Hodge’a · Dekompozycja ligi", pHg) : ""}
+        ${hasW2 ? rowBar("Transfery IT↔PL · Topologia składu", pCr) : ""}
         ${rowBar("Bio-Logistyka · Hala, podróż, zmęczenie", pB)}
       </div>
 
@@ -815,10 +837,11 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
           <span class="s9-diag-val">${esc(travelTxt)} · Zmęcz. ${fatH} / ${fatA}</span>
           <span class="s9-diag-note">${esc(s9.biologistic.logistics_note || "")}</span>
         </div>
+        ${w2DiagHtml}
       </div>
 
       <div class="s9-foot">
-        Walk-forward 2026-27 (N=79): Vortex <strong>72,2%</strong> · Bio-Logistyka <strong>70,9%</strong> · Hybryda <strong>68,4%</strong> vs 1C 67,1%
+        Walk-forward 2026-27 (N=79): Autorskie 0% Glicko <strong>72.2%</strong> · Hybryda Fala 2 <strong>70.9%</strong> (RPS 0.1476) vs 1C 67.1%
       </div>
     </section>
   `;

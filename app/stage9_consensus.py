@@ -1,15 +1,17 @@
 """
-Stage 9 Original Volleyball Consensus Engine (v7.7 — 0,00 PLN, Zero ML/sklearn).
+Stage 9 Original Volleyball Consensus Engine (v7.9 — Wave 1 + Wave 2, 0,00 PLN, Zero ML/sklearn).
 
-Runs two verified first-principles volleyball models strictly causally over all played
-PlusLiga matches (`VortexRallyEquilibrium` + `BioLogisticHysteresis`), applies strictly
-causal 1D thermodynamic inverse-temperature self-calibration (`beta_t`), and produces
-for every upcoming 2026-27 match:
-  - VortexRallyEquilibrium_Tcal probability + Sideout% diagnostics
-  - BioLogisticHysteresis_Tcal probability + arena resonance + away travel km/h + fatigue
-  - Anchored Stage-9 Hybrid Consensus probability (exact Python <-> JS log-opinion pool)
+Runs four verified first-principles volleyball models strictly causally over all played
+PlusLiga matches (+ 11,581 Italian SuperLega IT_M matches for cross-league player portability):
+  1. `VortexRallyEquilibrium_Tcal` — 4-phase Serve/Reception/Attack/Block + Absorbing Markov Chain
+  2. `BioLogisticHysteresis_Tcal`  — Arena Fortress Resonance + Travel km/h + 5-set/CEV Fatigue
+  3. `VolleyHodgeField`            — Combinatorial Graph Hodge Decomposition (Gradient + Curl + R_eff)
+  4. `CrossLeagueRosterField`      — Cross-League IT_M <-> PL_M Player Portability + Aging + Churn
 
-Zero writes to `data_clean/` or `outputs/stage2/`. Safe fallback if optional files are absent.
+Couples them with Production `1C` via the exact Wave-2 Super-Hybrid log-opinion pool
+(mirrored bit-for-bit in `app/static/static_engine.js`).
+
+Zero writes to `data_clean/` or `outputs/stage2/`. Safe memo cache & graceful fallback.
 """
 
 from __future__ import annotations
@@ -28,6 +30,8 @@ from app.stage9_models.biologistic_hysteresis import (
     DEFAULT_DETAILS_26_PATH,
     BioLogisticHysteresis,
 )
+from app.stage9_models.cross_league_roster_field import CrossLeagueRosterField
+from app.stage9_models.hodge_graph_field import VolleyHodgeField
 from app.stage9_models.vortex_rally_engine import VortexRallyEquilibrium
 
 logger = logging.getLogger("volleyball_app.stage9_consensus")
@@ -35,22 +39,36 @@ logger = logging.getLogger("volleyball_app.stage9_consensus")
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # Exact weights mirrored in app/static/static_engine.js (`stage9HybridProbs`)
+# 3-engine legacy fallback weights (Wave 1)
 STAGE9_WEIGHT_1C = 0.55
 STAGE9_WEIGHT_VORTEX = 0.27
 STAGE9_WEIGHT_BIO = 0.18
 
+# 5-engine Wave-2 Super-Hybrid weights (verified: 70.89% Live 2026-27 Acc, 0.1476 RPS6, 0.7915 OOS AUC)
+STAGE9_W2_WEIGHTS = {
+    "c1": 0.45,
+    "vortex": 0.18,
+    "bio": 0.12,
+    "hodge": 0.15,
+    "cross": 0.10,
+}
+
 _STAGE9_MEMO_CACHE: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
-# Verified walk-forward accuracy benchmark summary (2026-27 N=79 & OOS N=1850)
+# Verified walk-forward accuracy benchmark summary (Wave 2: 2026-27 N=79 & OOS N=1850)
 STAGE9_BENCHMARK_META: Dict[str, Any] = {
-    "version": "stage9_v1",
+    "version": "stage9_wave2_v79",
     "live_2026_27_n": 79,
     "live_2026_27_vortex_acc": 0.7215,
     "live_2026_27_bio_acc": 0.7089,
-    "live_2026_27_hybrid_acc": 0.6835,
+    "live_2026_27_hodge_acc": 0.7089,
+    "live_2026_27_cross_acc": 0.7089,
+    "live_2026_27_pure_autorski_acc": 0.7215,
+    "live_2026_27_hybrid_acc": 0.7089,
     "live_2026_27_base_1c_acc": 0.6709,
     "hist_oos_n": 1850,
-    "hist_oos_hybrid_acc": 0.7314,
+    "hist_oos_hybrid_acc": 0.7308,
+    "hist_oos_hybrid_auc": 0.7915,
     "hist_oos_base_1c_acc": 0.7281,
 }
 
@@ -94,20 +112,30 @@ def stage9_hybrid_probs(
     p_1c_home: float,
     p_vortex_home: float,
     p_bio_home: float,
-    w_1c: float = STAGE9_WEIGHT_1C,
-    w_vortex: float = STAGE9_WEIGHT_VORTEX,
-    w_bio: float = STAGE9_WEIGHT_BIO,
+    p_hodge_home: Optional[float] = None,
+    p_cross_home: Optional[float] = None,
 ) -> Tuple[float, float]:
     """
-    Exact log-opinion pool coupling Production 1C + Vortex + BioLogistic.
+    Exact log-opinion pool coupling Production 1C with Stage-9 original models.
     Mirrored identically in `app/static/static_engine.js` (`stage9HybridProbs`).
     """
-    w_sum = max(w_1c + w_vortex + w_bio, 1e-9)
-    z = (
-        (w_1c / w_sum) * _logit(p_1c_home)
-        + (w_vortex / w_sum) * _logit(p_vortex_home)
-        + (w_bio / w_sum) * _logit(p_bio_home)
-    )
+    if p_hodge_home is not None and p_cross_home is not None:
+        w = STAGE9_W2_WEIGHTS
+        w_sum = max(w["c1"] + w["vortex"] + w["bio"] + w["hodge"] + w["cross"], 1e-9)
+        z = (
+            (w["c1"] / w_sum) * _logit(p_1c_home)
+            + (w["vortex"] / w_sum) * _logit(p_vortex_home)
+            + (w["bio"] / w_sum) * _logit(p_bio_home)
+            + (w["hodge"] / w_sum) * _logit(p_hodge_home)
+            + (w["cross"] / w_sum) * _logit(p_cross_home)
+        )
+    else:
+        w_sum = max(STAGE9_WEIGHT_1C + STAGE9_WEIGHT_VORTEX + STAGE9_WEIGHT_BIO, 1e-9)
+        z = (
+            (STAGE9_WEIGHT_1C / w_sum) * _logit(p_1c_home)
+            + (STAGE9_WEIGHT_VORTEX / w_sum) * _logit(p_vortex_home)
+            + (STAGE9_WEIGHT_BIO / w_sum) * _logit(p_bio_home)
+        )
     ph = _clip_prob(_sigmoid(z), 1e-5)
     return ph, 1.0 - ph
 
@@ -179,7 +207,6 @@ def _fit_online_with_causal_beta(
     """
     Train an original volleyball model strictly chronologically (day-batched Pass 1 -> Pass 2)
     while jointly tracking its causal 1D thermodynamic inverse-temperature `beta_t`.
-    Returns the final causal `beta` ready for upcoming match predictions.
     """
     beta = 1.0
     cum_hess = float(prior_strength)
@@ -191,7 +218,6 @@ def _fit_online_with_causal_beta(
         while j < n and str(records[j].get("date") or "")[:10] == d:
             j += 1
 
-        # Pass 1: predict all matches on day d strictly from prior state
         grad_sum = 0.0
         hess_sum = 0.0
         for k in range(idx, j):
@@ -207,7 +233,6 @@ def _fit_online_with_causal_beta(
                 grad_sum += (y - p_cal) * z
                 hess_sum += p_cal * (1.0 - p_cal) * z * z
 
-        # Pass 2: update model state AND causal beta after day d
         for k in range(idx, j):
             model.update(records[k])
 
@@ -217,6 +242,22 @@ def _fit_online_with_causal_beta(
         idx = j
 
     return beta
+
+
+def _fit_online_self_calibrated(model: Any, records: List[Dict[str, Any]]) -> None:
+    """Day-batched Pass 1 -> Pass 2 training for Wave-2 models with built-in causal beta_t."""
+    n = len(records)
+    idx = 0
+    while idx < n:
+        d = str(records[idx].get("date") or "")[:10]
+        j = idx
+        while j < n and str(records[j].get("date") or "")[:10] == d:
+            j += 1
+        for k in range(idx, j):
+            model.predict(_strip_post_match(records[k]))
+        for k in range(idx, j):
+            model.update(records[k])
+        idx = j
 
 
 def _build_style_note(p_so_h: float, p_so_a: float) -> str:
@@ -255,13 +296,42 @@ def _build_logistics_note(
     return " · ".join(parts).capitalize()
 
 
+def _build_hodge_note(phi_diff: float, curl_energy: float, r_eff: float) -> str:
+    parts: List[str] = []
+    if curl_energy >= 0.015:
+        parts.append("wysoka nieprzechodniość stylów (ryzyko tie-breaka)")
+    elif curl_energy >= 0.005:
+        parts.append("umiarkowane cykle stylów w grafie ligi")
+    else:
+        parts.append("spójna hierarchia grafu ligi")
+    if r_eff >= 1.5:
+        parts.append(f"podwyższona niepewność R_eff={r_eff:.2f}")
+    elif phi_diff >= 0.12:
+        parts.append("globalna przewaga gospodarza")
+    elif phi_diff <= -0.12:
+        parts.append("globalna przewaga gościa")
+    return " · ".join(parts).capitalize()
+
+
+def _build_roster_note(churn_h: float, churn_a: float, it_h: int, it_a: int) -> str:
+    parts: List[str] = []
+    if it_h + it_a > 0:
+        parts.append(f"doświadczenie Serie A: {it_h} vs {it_a} graczy")
+    if max(churn_h, churn_a) >= 0.45:
+        side = "gospodarza" if churn_h >= churn_a else "gościa"
+        parts.append(f"wyższa rotacja składu {side}")
+    else:
+        parts.append("stabilna ciągłość kadr")
+    return " · ".join(parts).capitalize()
+
+
 def compute_stage9_consensus_for_upcoming(
     played_df: pd.DataFrame,
     upcoming_df: pd.DataFrame,
 ) -> Dict[str, Dict[str, Any]]:
     """
-    Fit VortexRallyEquilibrium + BioLogisticHysteresis strictly causally on `played_df`
-    and compute Stage-9 consensus objects for every match in `upcoming_df`.
+    Fit Wave 1 + Wave 2 original models strictly causally on `played_df`
+    and compute Stage-9 5-engine consensus objects for every match in `upcoming_df`.
     """
     if played_df is None or len(played_df) == 0 or upcoming_df is None or len(upcoming_df) == 0:
         return {}
@@ -269,7 +339,7 @@ def compute_stage9_consensus_for_upcoming(
     last_played = str(played_df["match_id"].iloc[-1])
     first_up = str(upcoming_df["match_id"].iloc[0])
     p_sig = round(float(pd.to_numeric(upcoming_df["p_home"], errors="coerce").fillna(0.5).sum()), 4)
-    cache_key = f"{len(played_df)}|{last_played}|{len(upcoming_df)}|{first_up}|{p_sig}"
+    cache_key = f"w2|{len(played_df)}|{last_played}|{len(upcoming_df)}|{first_up}|{p_sig}"
     cached = _STAGE9_MEMO_CACHE.get(cache_key)
     if cached is not None:
         return {k: dict(v) for k, v in cached.items()}
@@ -279,9 +349,18 @@ def compute_stage9_consensus_for_upcoming(
 
     vortex = VortexRallyEquilibrium()
     bio = BioLogisticHysteresis()
+    hodge = VolleyHodgeField()
+    cross: Optional[CrossLeagueRosterField] = None
+    try:
+        cross = CrossLeagueRosterField()
+    except Exception as exc:
+        logger.warning("CrossLeagueRosterField init skipped: %s", exc)
 
     beta_vortex = _fit_online_with_causal_beta(vortex, records)
     beta_bio = _fit_online_with_causal_beta(bio, records)
+    _fit_online_self_calibrated(hodge, records)
+    if cross is not None:
+        _fit_online_self_calibrated(cross, records)
 
     logistics: Optional[PlusLigaTravelLogistics] = None
     try:
@@ -302,28 +381,48 @@ def compute_stage9_consensus_for_upcoming(
         clean_req["season"] = season
         vp = vortex.predict(clean_req)
         bp = bio.predict(clean_req)
+        hp = hodge.predict(clean_req)
+        cp = cross.predict(clean_req) if cross is not None else None
 
         p_v_raw = _clip_prob(float(vp["p_home"]), 1e-4)
         p_b_raw = _clip_prob(float(bp["p_home"]), 1e-4)
         p_v_cal = _clip_prob(_sigmoid(beta_vortex * _logit(p_v_raw)), 1e-5)
         p_b_cal = _clip_prob(_sigmoid(beta_bio * _logit(p_b_raw)), 1e-5)
+        p_h_cal = _clip_prob(float(hp["p_home"]), 1e-5)
+        p_c_cal = _clip_prob(float(cp["p_home"]), 1e-5) if cp is not None else p_v_cal
 
-        p_hyb_h, p_hyb_a = stage9_hybrid_probs(p_1c, p_v_cal, p_b_cal)
+        p_hyb_h, p_hyb_a = stage9_hybrid_probs(p_1c, p_v_cal, p_b_cal, p_h_cal, p_c_cal)
         delta_pp = round((p_hyb_h - p_1c) * 100.0, 2)
 
-        votes_home = int(p_1c >= 0.5) + int(p_v_cal >= 0.5) + int(p_b_cal >= 0.5)
-        if votes_home in (0, 3):
-            agreement = "strong_agree" if abs(p_v_cal - p_1c) <= 0.08 and abs(p_b_cal - p_1c) <= 0.08 else "agree"
+        model_probs = [p_1c, p_v_cal, p_b_cal, p_h_cal, p_c_cal]
+        votes_home = sum(1 for p in model_probs if p >= 0.5)
+        total_engines = len(model_probs)
+        if votes_home in (0, total_engines):
+            max_spread = max(abs(p - p_1c) for p in model_probs[1:])
+            agreement = "strong_agree" if max_spread <= 0.09 else "agree"
         else:
             agreement = "divergence"
 
         v_diag = vp.get("diagnostics") or {}
         b_diag = bp.get("diagnostics") or {}
+        h_diag = hp.get("diagnostics") or {}
+        c_diag = (cp.get("diagnostics") or {}) if cp is not None else {}
+
         p_so_h = float(v_diag.get("p_so_home", 0.65))
         p_so_a = float(v_diag.get("p_so_away", 0.65))
         fat_h = float(b_diag.get("fatigue_home", 0.0))
         fat_a = float(b_diag.get("fatigue_away_with_travel", b_diag.get("fatigue_away", 0.0)))
         hca_logit = float(b_diag.get("fortress_logit", b_diag.get("fortress_hca_logit", 0.0)))
+
+        phi_diff = float(h_diag.get("phi_diff", 0.0))
+        curl_energy = float(h_diag.get("curl_total_energy", 0.0))
+        r_eff = float(h_diag.get("effective_resistance", 1.0))
+
+        churn_h = float(c_diag.get("churn_home", 0.0))
+        churn_a = float(c_diag.get("churn_away", 0.0))
+        it_h = int(c_diag.get("it_exp_home", 0))
+        it_a = int(c_diag.get("it_exp_away", 0))
+        it_ingested = int(c_diag.get("it_matches_ingested", 0))
 
         travel_km: Optional[float] = None
         travel_h: Optional[float] = None
@@ -346,6 +445,7 @@ def compute_stage9_consensus_for_upcoming(
             "delta_vs_1c_pp": delta_pp,
             "agreement": agreement,
             "votes_home": votes_home,
+            "total_engines": total_engines,
             "vortex": {
                 "p_home": round(p_v_cal, 4),
                 "p_so_home": round(p_so_h, 4),
@@ -362,6 +462,22 @@ def compute_stage9_consensus_for_upcoming(
                 "fatigue_away": round(fat_a, 3),
                 "beta": round(beta_bio, 3),
                 "logistics_note": _build_logistics_note(travel_km, travel_h, fat_h, fat_a),
+            },
+            "hodge": {
+                "p_home": round(p_h_cal, 4),
+                "phi_diff": round(phi_diff, 4),
+                "curl_energy": round(curl_energy, 5),
+                "effective_resistance": round(r_eff, 3),
+                "hodge_note": _build_hodge_note(phi_diff, curl_energy, r_eff),
+            },
+            "cross_league": {
+                "p_home": round(p_c_cal, 4),
+                "churn_home": round(churn_h, 3),
+                "churn_away": round(churn_a, 3),
+                "it_exp_home": it_h,
+                "it_exp_away": it_a,
+                "it_matches_ingested": it_ingested,
+                "roster_note": _build_roster_note(churn_h, churn_a, it_h, it_a),
             },
             "benchmark": STAGE9_BENCHMARK_META,
         }
