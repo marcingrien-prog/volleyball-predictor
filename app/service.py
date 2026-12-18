@@ -12,6 +12,7 @@ Architectural invariants enforced:
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import threading
@@ -44,7 +45,13 @@ from app.external_data_store import (
     compute_deterministic_cup_fatigue,
     read_external_cups_latest,
     read_prematch_lineups_latest,
+    read_set_scores_backfill,
     read_team_stats_latest,
+)
+from app.post_match_recaps import (
+    build_post_match_diagnostics,
+    merge_recap,
+    read_post_match_recaps_latest,
 )
 from app.persistence import LivePersistenceSync
 from app.runtime_paths import ensure_portable_project_root
@@ -60,6 +67,8 @@ from app.schemas import (
 )
 
 ensure_portable_project_root()
+
+logger = logging.getLogger("volleyball_app.service")
 from src.stage2.bet_ledger import (
     DEFAULT_LEDGER_PATH,
     log_bet as engine_log_bet,
@@ -239,6 +248,7 @@ class VolleyballAppService:
         self._external_cups: Dict[str, Dict[str, Any]] = {}
         self._team_box_stats: Dict[str, Dict[str, Any]] = {}
         self._settled_results_2026_27: Dict[str, Dict[str, Any]] = {}
+        self._recap_diagnostics: Dict[str, Dict[str, Any]] = {}
 
     def initialize(self) -> None:
         """Startup initialization: pull remote live files if configured, ensure fresh forecasts, warm cache."""
@@ -620,6 +630,20 @@ class VolleyballAppService:
                 }
             )
 
+        # Post-match recaps (deterministic diagnostics vs. strictly causal pre-match forecast)
+        try:
+            tp_mean_by_idx: Dict[int, float] = {}
+            if ou_audit.get("n", 0) > 0:
+                ou_idx = np.flatnonzero(ou_mask)
+                for k, ii in enumerate(ou_idx):
+                    tp_mean_by_idx[int(ii)] = float(mu_ou[k])
+            self._recap_diagnostics = self._build_recap_diagnostics(
+                p26, p_h, p_ex, tp_mean_by_idx
+            )
+        except Exception as exc:  # never break accuracy on recap failure
+            logger.warning("Post-match recap diagnostics failed: %s", exc)
+            self._recap_diagnostics = {}
+
         return {
             "label": "PlusLiga 2026-27 (Live)",
             "subtitle": f"Bieżący sezon na żywo (stan po {n} meczach)",
@@ -646,6 +670,72 @@ class VolleyballAppService:
             "per_score": per_score,
             "recent_checked": recent_checked,
         }
+
+    def _build_recap_diagnostics(
+        self,
+        p26: pd.DataFrame,
+        p_h: np.ndarray,
+        p_ex: np.ndarray,
+        tp_mean_by_idx: Dict[int, float],
+    ) -> Dict[str, Dict[str, Any]]:
+        sets_by_mid: Dict[str, List[str]] = {}
+        mvp_by_mid: Dict[str, str] = {}
+        for mid, rec in read_set_scores_backfill().items():
+            if rec.get("set_scores"):
+                sets_by_mid[mid] = list(rec["set_scores"])
+            if rec.get("mvp"):
+                mvp_by_mid[mid] = str(rec["mvp"])
+        for rec in read_live_records(self.config.live_results_path):
+            mid = str(rec.get("match_id") or "")
+            if mid and str(rec.get("status") or "").lower() == "played" and rec.get("set_scores"):
+                sets_by_mid[mid] = list(rec["set_scores"])
+
+        out: Dict[str, Dict[str, Any]] = {}
+        for i in range(len(p26)):
+            r = p26.iloc[i]
+            mid = str(r["match_id"])
+            date = str(r["date"])
+            ai_rec = self._ai_insights.get(mid)
+            ai_snap = None
+            if ai_rec and ai_rec.get("eligible_for_ab") and (ai_rec.get("ai_1c") or {}).get("p_home") is not None:
+                ai1 = ai_rec["ai_1c"]
+                ai_snap = {
+                    "p_home": ai1.get("p_home"),
+                    "delta_pp": ai1.get("delta_p_home_pp") or 0.0,
+                    "factors": [f.get("label_pl") for f in (ai_rec.get("factors_accepted") or []) if isinstance(f, dict)],
+                }
+            hc, ac = str(r["home_club_id"]), str(r["away_club_id"])
+            fat_h = compute_deterministic_cup_fatigue(club_id=hc, match_date=date, cups_by_key=self._external_cups)
+            fat_a = compute_deterministic_cup_fatigue(club_id=ac, match_date=date, cups_by_key=self._external_cups)
+            # Upcoming-sandwich warnings are future facts relative to date -> keep (they are known pre-match)
+            diag = build_post_match_diagnostics(
+                match_id=mid,
+                date=date,
+                home_team=str(r["home_team"]),
+                away_team=str(r["away_team"]),
+                home_club_id=hc,
+                away_club_id=ac,
+                home_sets=int(r["home_sets"]),
+                away_sets=int(r["away_sets"]),
+                set_scores=sets_by_mid.get(mid),
+                p_home=float(p_h[i]),
+                p_exact=[float(x) for x in p_ex[i]],
+                tp_mean=tp_mean_by_idx.get(i),
+                ai_snapshot=ai_snap,
+                fatigue_home=fat_h,
+                fatigue_away=fat_a,
+                protocol=self._prematch_lineups.get(mid),
+                mvp=mvp_by_mid.get(mid),
+            )
+            out[mid] = diag
+        return out
+
+    def get_post_match_recaps(self) -> Dict[str, Dict[str, Any]]:
+        """Deterministic diagnostics merged with stored (validated) Gemini narratives, newest first."""
+        self._ensure_ready()
+        stored = read_post_match_recaps_latest()
+        merged = {mid: merge_recap(d, stored.get(mid)) for mid, d in self._recap_diagnostics.items()}
+        return dict(sorted(merged.items(), key=lambda kv: (kv[1]["date"], kv[0]), reverse=True))
 
     def _get_h2h_summary(self, home_cid: str, away_cid: str) -> Dict[str, Any]:
         key = (home_cid, away_cid) if home_cid < away_cid else (away_cid, home_cid)

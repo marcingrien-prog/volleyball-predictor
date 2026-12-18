@@ -57,6 +57,18 @@ jobs:
             --dataset-repo "$HF_DATASET_REPO" \
             $EXTRA_FLAG
 
+      - name: Post-match AI recaps (Gemini free tier optional, deterministic otherwise, 0 PLN)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          HF_SPACE_REPO: ${{ vars.HF_SPACE_REPO || 'Stopiszon/plusliga-predictor' }}
+          HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
+        run: |
+          python deploy/sync_post_match_recaps.py \
+            --days 10 --max-llm 8 \
+            --space-repo "$HF_SPACE_REPO" \
+            --dataset-repo "$HF_DATASET_REPO" || true
+
       - name: Send 0-PLN Post-Sync Push Alert (WhatsApp / Telegram / Discord, NOOP if unconfigured)
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}

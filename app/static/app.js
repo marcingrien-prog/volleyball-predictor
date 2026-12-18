@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.5";
+} from "./static_engine.js?v=7.6";
 import {
   getClubMeta,
   shortClubName,
@@ -19,9 +19,9 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.5";
+} from "./ui_components.js?v=7.6";
 
-const BUNDLE_VERSION = "7.5";
+const BUNDLE_VERSION = "7.6";
 let staticEngine = null;
 
 function _loadSavedTaxRate() {
@@ -58,6 +58,8 @@ const state = {
   shockDraft: { home: [], away: [], allowStack: false, side: "home" },
   matchFilter: "all", // all | next7 | premium | hits | ai_shifted | YYYY-MM-DD
   matchSearch: "",
+  matchesMode: "upcoming", // upcoming | played
+  recaps: null,
   rankingSubtab: "table", // table | accuracy | add-result
   accuracyScope: "pl_m_2026_27_live", // pl_m_2026_27_live | pl_m_oos | all_oos | holdout
   auditCache: null,
@@ -223,6 +225,7 @@ async function handleStaticApi(path, options = {}) {
   const body = options.body ? JSON.parse(options.body) : {};
 
   if (path === "/api/bootstrap") return eng.getBootstrap();
+  if (path === "/api/recaps") return eng.getRecaps();
   if (path.startsWith("/api/match/")) {
     return eng.getMatchDetail(decodeURIComponent(path.slice("/api/match/".length)));
   }
@@ -297,6 +300,7 @@ async function loadBootstrap(silent = false, forceReload = false) {
   const refreshBtn = document.getElementById("btn-refresh");
   refreshBtn.classList.add("spin");
   try {
+    if (forceReload) state.recaps = null;
     state.bootstrap = await apiFetch("/api/bootstrap", { forceReload });
     // Auto-settle localStorage bets against settled_results in static PWA mode
     let autoSettledMsg = "";
@@ -494,6 +498,26 @@ function formatDayBannerPL(dateStr) {
 }
 
 function renderMatchesView() {
+  const modeBar = document.getElementById("matches-mode-bar");
+  if (modeBar) {
+    modeBar.querySelectorAll("[data-matches-mode]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.matchesMode === state.matchesMode);
+      b.onclick = () => {
+        if (state.matchesMode === b.dataset.matchesMode) return;
+        state.matchesMode = b.dataset.matchesMode;
+        renderMatchesView();
+      };
+    });
+  }
+  const pillsHost = document.getElementById("filter-pills");
+  if (state.matchesMode === "played") {
+    pillsHost?.classList.add("hidden");
+    document.getElementById("accuracy-trust-strip")?.classList.add("hidden");
+    renderRecapsList();
+    return;
+  }
+  pillsHost?.classList.remove("hidden");
+
   const accLive = state.bootstrap.model_accuracy?.pl_m_2026_27_live;
   const stripEl = document.getElementById("accuracy-trust-strip");
   if (stripEl && accLive && accLive.n > 0) {
@@ -683,6 +707,182 @@ function renderMatchesView() {
   listEl.querySelectorAll("[data-match-id]").forEach((card) => {
     card.addEventListener("click", () => openMatchDetail(card.dataset.matchId));
   });
+}
+
+// ── Post-match AI recaps (prognoza vs rzeczywistość) ────────────────────────
+
+async function ensureRecaps() {
+  if (state.recaps) return state.recaps;
+  try {
+    const res = await apiFetch("/api/recaps");
+    state.recaps = res.recaps || {};
+  } catch (err) {
+    state.recaps = {};
+  }
+  return state.recaps;
+}
+
+function recapSets(n) {
+  return n === 1 ? "set" : n >= 2 && n <= 4 ? "sety" : "setów";
+}
+
+async function renderRecapsList() {
+  const countEl = document.getElementById("match-count-badge");
+  const listEl = document.getElementById("matches-list");
+  listEl.innerHTML = `<div class="empty-state">Ładowanie podsumowań meczów...</div>`;
+  const recaps = await ensureRecaps();
+  if (state.matchesMode !== "played") return;
+  const q = state.matchSearch.trim().toLowerCase();
+  const list = Object.values(recaps).filter(
+    (r) => !q || r.home_team.toLowerCase().includes(q) || r.away_team.toLowerCase().includes(q) || r.date.includes(q)
+  );
+  countEl.textContent = String(list.length);
+  if (!list.length) {
+    listEl.innerHTML = `<div class="empty-state">Brak rozegranych meczów spełniających kryteria.</div>`;
+    return;
+  }
+  const stats = { as_expected: 0, winner_ok: 0, surprise: 0, upset: 0 };
+  list.forEach((r) => (stats[r.verdict.key] = (stats[r.verdict.key] || 0) + 1));
+  const summary = `
+    <div class="summary-strip recap-summary">
+      <span>✓ Zgodnie z prognozą: <strong>${stats.as_expected}</strong></span>
+      <span>≈ Inny przebieg: <strong>${stats.winner_ok}</strong></span>
+      <span>⚡ Niespodzianki: <strong>${stats.surprise}</strong></span>
+      <span>🔥 Sensacje: <strong>${stats.upset}</strong></span>
+    </div>`;
+  let lastDate = null;
+  const parts = [summary];
+  for (const r of list) {
+    if (r.date !== lastDate) {
+      lastDate = r.date;
+      parts.push(`<div class="day-header"><span>${esc(formatDayBannerPL(r.date))}</span></div>`);
+    }
+    const a = r.actual;
+    const p = r.pre;
+    const hWin = a.winner_side === "home";
+    parts.push(`
+      <article class="recap-card v-${esc(r.verdict.key)}" data-recap-id="${esc(r.match_id)}">
+        <div class="recap-card-head">
+          <span class="recap-verdict v-${esc(r.verdict.key)}">${esc(r.verdict.icon)} ${esc(r.verdict.label_pl)}</span>
+          ${r.narrative?.mode === "gemini" ? `<span class="recap-ai-tag">✦ AI</span>` : ""}
+        </div>
+        <div class="recap-card-teams">
+          <span class="${hWin ? "is-winner" : ""}">${esc(shortClubName(r.home_club_id, r.home_team))}</span>
+          <span class="hist-score">${esc(a.score)}</span>
+          <span class="${!hWin ? "is-winner" : ""}">${esc(shortClubName(r.away_club_id, r.away_team))}</span>
+        </div>
+        <div class="recap-card-sub muted-xs">
+          Przed meczem: ${esc(shortTeam(p.fav_team))} ${p.fav_prob_pct}% · typ ${esc(p.top_exact)}
+        </div>
+      </article>`);
+  }
+  listEl.innerHTML = parts.join("");
+  listEl.querySelectorAll("[data-recap-id]").forEach((c) => {
+    c.addEventListener("click", () => openRecapSheet(c.dataset.recapId));
+  });
+}
+
+function buildRecapHtml(r) {
+  const a = r.actual;
+  const p = r.pre;
+  const h = shortClubName(r.home_club_id, r.home_team);
+  const aw = shortClubName(r.away_club_id, r.away_team);
+  const nar = r.narrative || {};
+  const impactDot = (imp) => (imp === "high" ? "🔴" : imp === "medium" ? "🟡" : "⚪");
+  const setChips = (a.sets || [])
+    .map(
+      (s) =>
+        `<span class="recap-set ${s.close ? "close" : ""}" title="${s.close ? "Końcówka na styku" : ""}">${esc(s.score)}${s.close ? " •" : ""}</span>`
+    )
+    .join("");
+  const rows = [
+    ["Faworyt / zwycięzca", `${esc(shortTeam(p.fav_team))} (${p.fav_prob_pct}%)`, `${esc(shortTeam(a.winner_team))}${r.winner_hit ? " ✓" : " ✕"}`],
+    ["Wynik", `typ ${esc(p.top_exact)} (${p.top_exact_prob_pct}%)`, `${esc(a.score)}${r.exact_hit ? " 🎯" : ""}`],
+    ["Liczba setów", `najpewniej ${p.pred_sets_mode}`, `${a.n_sets}`],
+  ];
+  if (a.total_points != null && p.tp_mean != null) {
+    rows.push(["Suma punktów", `ok. ${Math.round(p.tp_mean)}`, `${a.total_points}`]);
+  }
+  const rowsHtml = rows
+    .map(
+      ([lbl, pre, real]) => `
+      <div class="recap-cmp-row">
+        <span class="recap-cmp-lbl">${lbl}</span>
+        <span class="recap-cmp-pre">${pre}</span>
+        <span class="recap-cmp-real">${real}</span>
+      </div>`
+    )
+    .join("");
+  const signalsHtml = (r.signals || [])
+    .filter((s) => s.key !== "exact_prob")
+    .map(
+      (s) =>
+        `<li><span class="recap-tag">${esc(s.tag)}</span> ${impactDot(s.impact)} ${esc(s.text_pl)}</li>`
+    )
+    .join("");
+  const factorsHtml = (r.key_factors || [])
+    .map(
+      (f) =>
+        `<li><span class="recap-tag ai">${esc(f.tag)}</span> ${esc(f.text_pl)}${
+          f.source_ids?.length ? ` <span class="muted-xs">[${esc(f.source_ids.join(", "))}]</span>` : ""
+        }</li>`
+    )
+    .join("");
+  const srcHtml = (r.sources || [])
+    .map(
+      (s) =>
+        `<a class="recap-src" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.id)} · ${esc(s.domain || "")} — ${esc((s.title || "").slice(0, 70))}</a>`
+    )
+    .join("");
+
+  return `
+    <div class="recap-hero v-${esc(r.verdict.key)}">
+      <div class="recap-verdict v-${esc(r.verdict.key)}">${esc(r.verdict.icon)} ${esc(r.verdict.label_pl)}</div>
+      <div class="recap-headline">${esc(nar.headline_pl || "")}</div>
+      <div class="recap-score-line"><span>${esc(h)}</span><strong>${esc(a.score)}</strong><span>${esc(aw)}</span></div>
+      <div class="recap-sets">${setChips}</div>
+      ${a.mvp ? `<div class="muted-xs" style="margin-top:6px">MVP meczu: <strong>${esc(a.mvp)}</strong></div>` : ""}
+    </div>
+
+    <div class="recap-section">
+      <div class="recap-h">Prognoza przed meczem vs rzeczywistość</div>
+      <div class="recap-cmp-row head"><span></span><span>Prognoza</span><span>Rzeczywistość</span></div>
+      ${rowsHtml}
+      <p class="recap-p">${esc(nar.summary_pl || "")}</p>
+    </div>
+
+    <div class="recap-section">
+      <div class="recap-h">Dlaczego taki przebieg?</div>
+      ${nar.mode === "gemini" && nar.why_pl ? `<p class="recap-p">${esc(nar.why_pl)}</p>` : ""}
+      ${factorsHtml ? `<ul class="recap-list">${factorsHtml}</ul>` : ""}
+      ${signalsHtml ? `<ul class="recap-list">${signalsHtml}</ul>` : `<p class="recap-p">${esc(nar.why_pl || "Przebieg zgodny z oczekiwaniami.")}</p>`}
+      ${srcHtml ? `<div class="recap-srcs">${srcHtml}</div>` : ""}
+    </div>
+
+    <div class="recap-section recap-lesson">
+      <div class="recap-h">Wniosek dla modelu</div>
+      <p class="recap-p">${esc(r.lesson?.text_pl || nar.lesson_pl || "")}</p>
+    </div>
+
+    <div class="muted-xs recap-foot">
+      ${nar.mode === "gemini" ? "✦ Opis wygenerowany przez AI wyłącznie na podstawie zweryfikowanych danych i artykułów." : "Automatyczna analiza danych meczu (prognoza sprzed gwizdka vs wynik i punkty setów)."}
+      Prognoza zamrożona przed meczem — bez podglądania wyniku.
+    </div>`;
+}
+
+async function openRecapSheet(matchId) {
+  const recaps = await ensureRecaps();
+  const r = recaps[matchId];
+  if (!r) {
+    showToast("Brak podsumowania dla tego meczu", true);
+    return;
+  }
+  document.getElementById("recap-sheet-sub").textContent = formatDatePL(r.date);
+  document.getElementById("recap-sheet-body").innerHTML = buildRecapHtml(r);
+  openModal("modal-recap");
+  try {
+    history.pushState({ recap: matchId }, "", window.location.hash || window.location.pathname);
+  } catch {}
 }
 
 // ── Screen 2: Match Details (Full 1C Stats, Heatmap, Dynamic O/U, Shock) ───
@@ -1898,7 +2098,7 @@ function renderAccuracyPanel() {
           ${cur.recent_checked
             .map(
               (m) => `
-            <div class="checked-row">
+            <div class="checked-row" data-recap-id="${esc(m.match_id)}" style="cursor:pointer">
               <div class="checked-top">
                 <span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(shortTeam(m.home_team))} – ${esc(shortTeam(m.away_team))}</span>
                 <span class="hist-score">${esc(m.actual_score)}</span>
@@ -2134,6 +2334,10 @@ function renderAccuracyPanel() {
       state.accuracyScope = btn.dataset.accScope;
       renderAccuracyPanel();
     });
+  });
+
+  el.querySelectorAll("[data-recap-id]").forEach((row) => {
+    row.addEventListener("click", () => openRecapSheet(row.dataset.recapId));
   });
 
   document.getElementById("btn-force-rerun")?.addEventListener("click", async () => {

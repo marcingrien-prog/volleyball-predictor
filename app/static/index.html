@@ -7,10 +7,10 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>PlusLiga · Stage 3 — Prognozy 1C</title>
-  <link rel="manifest" href="/manifest.webmanifest?v=7.5" />
-  <link rel="icon" href="/static/icon-192.png?v=7.5" type="image/png" />
-  <link rel="apple-touch-icon" href="/static/icon-192.png?v=7.5" />
-  <link rel="stylesheet" href="/static/styles.css?v=7.5" />
+  <link rel="manifest" href="/manifest.webmanifest?v=7.6" />
+  <link rel="icon" href="/static/icon-192.png?v=7.6" type="image/png" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png?v=7.6" />
+  <link rel="stylesheet" href="/static/styles.css?v=7.6" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -56,6 +56,10 @@
     <main id="main-content" class="main-content">
       <!-- TAB 1: MECZE (UPCOMING LIST) -->
       <section id="view-matches" class="view-section">
+        <div id="matches-mode-bar" class="subtab-bar">
+          <button class="subtab-btn active" data-matches-mode="upcoming">Nadchodzące</button>
+          <button class="subtab-btn" data-matches-mode="played">Rozegrane · analiza</button>
+        </div>
         <div id="accuracy-trust-strip" class="accuracy-strip hidden" role="button" tabindex="0"></div>
         <div id="filter-pills" class="filter-pills" role="tablist" aria-label="Filtry meczów"></div>
         <div class="search-row">
@@ -191,6 +195,21 @@
   </div>
 
   <!-- BOTTOM SHEET: CLOSING ODDS (CLV) -->
+  <!-- BOTTOM SHEET: POST-MATCH AI RECAP -->
+  <div id="modal-recap" class="sheet-overlay hidden" role="dialog" aria-modal="true">
+    <div class="sheet-card recap-sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h2 class="sheet-title">Podsumowanie meczu</h2>
+          <p id="recap-sheet-sub" class="sheet-sub"></p>
+        </div>
+        <button class="icon-btn" data-close-modal="modal-recap" aria-label="Zamknij">✕</button>
+      </div>
+      <div id="recap-sheet-body" class="sheet-body"></div>
+    </div>
+  </div>
+
   <div id="modal-closing" class="sheet-overlay hidden" role="dialog" aria-modal="true">
     <div class="sheet-card">
       <div class="sheet-handle"></div>
@@ -287,6 +306,6 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=7.5" type="module"></script>
+  <script src="/static/app.js?v=7.6" type="module"></script>
 </body>
 </html>

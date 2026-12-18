@@ -71,6 +71,7 @@ def build_static_bundle(dst: Path) -> None:
         "bootstrap": boot,
         "matches_detailed": matches_detailed,
         "ai_insights": ai_insights_bundle,
+        "post_match_recaps": svc.get_post_match_recaps(),
         "players": players_all,
         "artifacts": {
             "set_model_pl_m": art["final_set_models"]["PL_M"],

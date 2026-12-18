@@ -94,6 +94,10 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     def api_audit():
         return service.get_audit_and_qa()
 
+    @app.get("/api/recaps")
+    def api_recaps():
+        return {"recaps": service.get_post_match_recaps()}
+
     @app.get("/api/accuracy")
     def api_accuracy():
         return service.get_model_accuracy()

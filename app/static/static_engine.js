@@ -408,6 +408,11 @@ export class StaticVolleyballEngine {
     }
     this.players = bundle.players || [];
     this.aiInsights = bundle.ai_insights || {};
+    this.recaps = bundle.post_match_recaps || {};
+  }
+
+  getRecaps() {
+    return { recaps: this.recaps };
   }
 
   _readLocalLedger() {
