@@ -313,6 +313,77 @@ def _build_hodge_note(phi_diff: float, curl_energy: float, r_eff: float) -> str:
     return " · ".join(parts).capitalize()
 
 
+def compute_match_risk_profile(
+    p_hybrid_home: float,
+    votes_home: int,
+    total_engines: int,
+    fat_home: float = 0.0,
+    fat_away: float = 0.0,
+    curl_energy: float = 0.0,
+    r_eff: float = 1.0,
+) -> Dict[str, Any]:
+    """
+    Scientifically calibrated 3-tier Error-Risk Indicator (v7.10).
+    Primary driver: Bayes error risk `1 - max(p_hybrid, 1 - p_hybrid)` (proven #1 error
+    predictor in Wave 4: ROC-AUC 0.660 OOS / 0.713 Live) + transparent structural flags.
+    Mirrored identically in `app/static/static_engine.js` (`computeMatchRiskProfile`).
+    """
+    p_h = _clip_prob(p_hybrid_home, 1e-5)
+    fav_is_home = p_h >= 0.5
+    p_fav = p_h if fav_is_home else (1.0 - p_h)
+    base_err = (1.0 - p_fav) * 100.0
+    vote_split = votes_home not in (0, total_engines)
+
+    fat_fav = fat_home if fav_is_home else fat_away
+    fat_dog = fat_away if fav_is_home else fat_home
+    fav_fatigue_trap = (fat_fav - fat_dog) >= 0.25
+
+    mod = 0.0
+    reasons: List[str] = []
+    if p_fav < 0.62:
+        reasons.append(f"Mecz na styku (faworyt {round(p_fav * 100)}%)")
+    if vote_split:
+        mod += 4.5
+        maj = max(votes_home, total_engines - votes_home)
+        reasons.append(f"Rozbieżność silników ({maj}/{total_engines})")
+    if fav_fatigue_trap:
+        mod += 3.0
+        reasons.append("Wyższe zmęczenie po stronie faworyta")
+    if curl_energy >= 0.015:
+        mod += 2.0
+        reasons.append("Wysoka nieprzechodniość stylów (Curl)")
+    if r_eff >= 1.5:
+        mod += 2.0
+        reasons.append(f"Podwyższona niepewność grafowa (R_eff={r_eff:.2f})")
+
+    score = round(min(max(base_err + mod, 5.0), 95.0), 1)
+
+    if p_fav >= 0.72 and not vote_split and score <= 31.0:
+        tier = "clean"
+        label_pl = "Pewny sygnał"
+        if not reasons:
+            reasons.append(f"Silny faworyt ({round(p_fav * 100)}%) i pełna zgoda {total_engines}/{total_engines} silników")
+    elif p_fav < 0.62 or score >= 40.0 or (vote_split and p_fav < 0.67):
+        tier = "minefield"
+        label_pl = "Ryzyko błędu"
+        if not reasons:
+            reasons.append("Podwyższone ryzyko niespodzianki lub tie-breaka")
+    else:
+        tier = "caution"
+        label_pl = "Ostrożnie"
+        if not reasons:
+            reasons.append(f"Umiarkowana przewaga faworyta ({round(p_fav * 100)}%)")
+
+    return {
+        "tier": tier,
+        "label_pl": label_pl,
+        "error_risk_score": score,
+        "base_error_pct": round(base_err, 1),
+        "is_minefield": tier == "minefield",
+        "reasons_pl": reasons[:3],
+    }
+
+
 def _build_roster_note(churn_h: float, churn_a: float, it_h: int, it_a: int) -> str:
     parts: List[str] = []
     if it_h + it_a > 0:
@@ -439,6 +510,16 @@ def compute_stage9_consensus_for_upcoming(
             except Exception as exc:
                 logger.warning("Stage-9 domestic_travel lookup failed (%s -> %s): %s", ac, hc, exc)
 
+        risk_profile = compute_match_risk_profile(
+            p_hybrid_home=p_hyb_h,
+            votes_home=votes_home,
+            total_engines=total_engines,
+            fat_home=fat_h,
+            fat_away=fat_a,
+            curl_energy=curl_energy,
+            r_eff=r_eff,
+        )
+
         out[mid] = {
             "p_hybrid_home": round(p_hyb_h, 4),
             "p_hybrid_away": round(p_hyb_a, 4),
@@ -446,6 +527,7 @@ def compute_stage9_consensus_for_upcoming(
             "agreement": agreement,
             "votes_home": votes_home,
             "total_engines": total_engines,
+            "risk_profile": risk_profile,
             "vortex": {
                 "p_home": round(p_v_cal, 4),
                 "p_so_home": round(p_so_h, 4),

@@ -187,6 +187,43 @@ export function stage9HybridProbs(p1cHome, pVortexHome, pBioHome, pHodgeHome = n
   return { p_home: ph, p_away: 1.0 - ph };
 }
 
+export function computeMatchRiskProfile(
+  pHybridHome,
+  votesHome,
+  totalEngines,
+  { fatHome = 0, fatAway = 0, curlEnergy = 0, rEff = 1 } = {}
+) {
+  const pH = clip(Number(pHybridHome ?? 0.5), 1e-5, 1.0 - 1e-5);
+  const favIsHome = pH >= 0.5;
+  const pFav = favIsHome ? pH : 1.0 - pH;
+  const baseErr = (1.0 - pFav) * 100.0;
+  const voteSplit = votesHome !== 0 && votesHome !== totalEngines;
+  const fatFav = favIsHome ? Number(fatHome || 0) : Number(fatAway || 0);
+  const fatDog = favIsHome ? Number(fatAway || 0) : Number(fatHome || 0);
+  let mod = 0.0;
+  if (voteSplit) mod += 4.5;
+  if (fatFav - fatDog >= 0.25) mod += 3.0;
+  if (Number(curlEnergy || 0) >= 0.015) mod += 2.0;
+  if (Number(rEff || 1) >= 1.5) mod += 2.0;
+  const score = Number(clip(baseErr + mod, 5.0, 95.0).toFixed(1));
+  let tier = "caution";
+  let labelPl = "Ostrożnie";
+  if (pFav >= 0.72 && !voteSplit && score <= 31.0) {
+    tier = "clean";
+    labelPl = "Pewny sygnał";
+  } else if (pFav < 0.62 || score >= 40.0 || (voteSplit && pFav < 0.67)) {
+    tier = "minefield";
+    labelPl = "Ryzyko błędu";
+  }
+  return {
+    tier,
+    label_pl: labelPl,
+    error_risk_score: score,
+    base_error_pct: Number(baseErr.toFixed(1)),
+    is_minefield: tier === "minefield",
+  };
+}
+
 function erfApprox(x) {
   const sign = x < 0 ? -1 : 1;
   const ax = Math.abs(x);

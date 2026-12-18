@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.9";
+} from "./static_engine.js?v=7.10";
 import {
   getClubMeta,
   shortClubName,
@@ -19,9 +19,9 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.9";
+} from "./ui_components.js?v=7.10";
 
-const BUNDLE_VERSION = "7.9";
+const BUNDLE_VERSION = "7.10";
 let staticEngine = null;
 
 function _loadSavedTaxRate() {
@@ -486,6 +486,8 @@ function getFilteredMatches() {
     const firstDate = new Date(all[0].date + "T00:00:00");
     const cutoff = new Date(firstDate.getTime() + 7 * 86400000);
     list = list.filter((m) => new Date(m.date + "T00:00:00") <= cutoff);
+  } else if (state.matchFilter === "no_mines") {
+    list = list.filter((m) => !m.stage9_consensus?.risk_profile?.is_minefield);
   } else if (state.matchFilter === "hits") {
     list = list.filter((m) => m.is_hit);
   } else if (state.matchFilter === "premium") {
@@ -560,12 +562,14 @@ function renderMatchesView() {
   const all = state.bootstrap.matches || [];
   const uniqueDates = [...new Set(all.map((m) => m.date))].slice(0, 6);
   const hitCount = all.filter((m) => m.is_hit).length;
+  const safeCount = all.filter((m) => !m.stage9_consensus?.risk_profile?.is_minefield).length;
   const premiumCount = all.filter((m) => m.is_premium_zone).length;
   const aiShiftCount = all.filter((m) => m.ai_badge?.has_material_shift).length;
 
   const pills = [
     { key: "all", label: `Wszystkie (${all.length})`, cls: "" },
     { key: "next7", label: "7 dni", cls: "" },
+    { key: "no_mines", label: `🛡️ Bez min (${safeCount})`, cls: "safe-pill" },
     { key: "premium", label: `🎯 Pewne 65%+ (${premiumCount})`, cls: "premium-pill" },
     { key: "hits", label: `★ Hity (${hitCount})`, cls: "hit-pill" },
     ...(aiShiftCount > 0 ? [{ key: "ai_shifted", label: `✦ Korekty AI (${aiShiftCount})`, cls: "ai-pill" }] : []),
@@ -688,12 +692,17 @@ function renderMatchesView() {
       chips.push(`<span class="mc-prot-badge">📋 14</span>`);
     }
     const s9 = m.stage9_consensus;
-    if (s9 && chips.length < 2) {
+    const rp = s9?.risk_profile;
+    if (rp && rp.tier === "minefield" && chips.length < 2) {
+      chips.push(`<span class="mc-risk-badge minefield">🔴 Ryzyko ${Math.round(rp.error_risk_score)}%</span>`);
+    } else if (s9 && chips.length < 2) {
       const absD = Math.abs(Number(s9.delta_vs_1c_pp || 0));
       const nEng = Number(s9.total_engines || (s9.hodge ? 5 : 3));
       if (s9.agreement === "divergence" || absD >= 3.0) {
         const sgn = (s9.delta_vs_1c_pp || 0) >= 0 ? "+" : "";
         chips.push(`<span class="mc-s9-badge div">⚡ S9 ${sgn}${num(s9.delta_vs_1c_pp, 1)}pp</span>`);
+      } else if (rp && rp.tier === "clean") {
+        chips.push(`<span class="mc-risk-badge clean">🟢 Pewny ${nEng}/${nEng}</span>`);
       } else if (s9.agreement === "strong_agree") {
         chips.push(`<span class="mc-s9-badge ok">✓ ${nEng}/${nEng}</span>`);
       }
@@ -807,6 +816,20 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
       `
     : "";
 
+  const rp = s9.risk_profile;
+  const riskIcon = rp?.tier === "clean" ? "🟢" : rp?.tier === "minefield" ? "🔴" : "🟡";
+  const riskBannerHtml = rp
+    ? `
+      <div class="s9-risk-banner ${esc(rp.tier)}">
+        <div class="s9-risk-top">
+          <span class="s9-risk-title">${riskIcon} ${esc(rp.label_pl)}</span>
+          <span class="s9-risk-score">Ryzyko błędu: <strong>~${Math.round(rp.error_risk_score)}%</strong></span>
+        </div>
+        ${rp.reasons_pl?.length ? `<div class="s9-risk-reasons">${esc(rp.reasons_pl.join(" · "))}</div>` : ""}
+      </div>
+    `
+    : "";
+
   return `
     <section class="card s9-card">
       <div class="card-header">
@@ -816,6 +839,8 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
         </div>
         <span class="s9-status-pill ${ag.cls}">${ag.lbl}</span>
       </div>
+
+      ${riskBannerHtml}
 
       <div class="s9-bars">
         ${rowBar(`Hybryda Etap 9 (${sgn}${num(dpp, 1)} pp vs 1C)`, pH, true)}
