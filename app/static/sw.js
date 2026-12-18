@@ -1,33 +1,35 @@
-const CACHE_NAME = "plusliga-oled-v7.7";
+const CACHE_NAME = "plusliga-oled-v7.8";
 const APP_SHELL = [
   "/",
-  "/manifest.webmanifest?v=7.7",
-  "/static/styles.css?v=7.7",
-  "/static/app.js?v=7.7",
-  "/static/ui_components.js?v=7.7",
-  "/static/static_engine.js?v=7.7",
-  "/static/icon.svg?v=7.7",
-  "/static/icon-192.png?v=7.7",
-  "/static/icon-512.png?v=7.7",
-  "/static/logos/pl_m_luk_lublin.png?v=7.7",
-  "/static/logos/pl_m_warta_zawiercie.png?v=7.7",
-  "/static/logos/pl_m_projekt_warszawa.png?v=7.7",
-  "/static/logos/pl_m_asseco_resovia_rzeszow.png?v=7.7",
-  "/static/logos/pl_m_zaksa_kedzierzyn_kozle.png?v=7.7",
-  "/static/logos/pl_m_skra_belchatow.png?v=7.7",
-  "/static/logos/pl_m_trefl_gdansk.png?v=7.7",
-  "/static/logos/pl_m_slepsk_suwalki.png?v=7.7",
-  "/static/logos/pl_m_azs_olsztyn.png?v=7.7",
-  "/static/logos/pl_m_barkom_kazany_lwow.png?v=7.7",
-  "/static/logos/pl_m_norwid_czestochowa.png?v=7.7",
-  "/static/logos/pl_m_chks_chelm.png?v=7.7",
-  "/static/logos/pl_m_cuprum_stilon_gorzow.png?v=7.7",
-  "/static/logos/pl_m_gks_katowice.png?v=7.7"
+  "/manifest.webmanifest?v=7.8",
+  "/static/styles.css?v=7.8",
+  "/static/app.js?v=7.8",
+  "/static/ui_components.js?v=7.8",
+  "/static/static_engine.js?v=7.8",
+  "/static/icon.svg?v=7.8",
+  "/static/icon-192.png?v=7.8",
+  "/static/icon-512.png?v=7.8",
+  "/static/logos/pl_m_luk_lublin.png?v=7.8",
+  "/static/logos/pl_m_warta_zawiercie.png?v=7.8",
+  "/static/logos/pl_m_projekt_warszawa.png?v=7.8",
+  "/static/logos/pl_m_asseco_resovia_rzeszow.png?v=7.8",
+  "/static/logos/pl_m_zaksa_kedzierzyn_kozle.png?v=7.8",
+  "/static/logos/pl_m_skra_belchatow.png?v=7.8",
+  "/static/logos/pl_m_trefl_gdansk.png?v=7.8",
+  "/static/logos/pl_m_slepsk_suwalki.png?v=7.8",
+  "/static/logos/pl_m_azs_olsztyn.png?v=7.8",
+  "/static/logos/pl_m_barkom_kazany_lwow.png?v=7.8",
+  "/static/logos/pl_m_norwid_czestochowa.png?v=7.8",
+  "/static/logos/pl_m_chks_chelm.png?v=7.8",
+  "/static/logos/pl_m_cuprum_stilon_gorzow.png?v=7.8",
+  "/static/logos/pl_m_gks_katowice.png?v=7.8"
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).catch(() => {})
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(APP_SHELL.map((asset) => cache.add(asset)))
+    )
   );
   self.skipWaiting();
 });
@@ -74,6 +76,17 @@ self.addEventListener("fetch", (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(req))
+      .catch(() =>
+        caches.match(req).then((cached) => {
+          if (cached) return cached;
+          if (url.pathname === "/static/bundle.json") {
+            return caches.match("/static/bundle.json", { ignoreSearch: true });
+          }
+          if (req.mode === "navigate") {
+            return caches.match("/");
+          }
+          return Response.error();
+        })
+      )
   );
 });

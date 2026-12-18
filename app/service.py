@@ -1322,14 +1322,14 @@ class VolleyballAppService:
                 p_anc_h = float(p_anc_arr[0])
                 anchor_ml_p_home = round(p_anc_h, 4)
                 hca_eff = float(row.get("core_hca_logit", 0.0))
-                set_res = self._set_model.predict(
+                set_res = self._set_model.predict_from_match_prob(
                     np.array([p_anc_h], dtype=np.float64),
-                    np.array([hca_eff], dtype=np.float64),
-                    np.array([rd_eff], dtype=np.float64),
+                    hca_match_logit=np.array([hca_eff], dtype=np.float64),
+                    rd_rss=np.array([rd_eff], dtype=np.float64),
                 )
                 snap = dict(snap)
                 snap["p_home"] = float(set_res["p_home"][0])
-                snap["p_away"] = float(set_res["p_away"][0])
+                snap["p_away"] = 1.0 - snap["p_home"]
                 snap["p_home_m15"] = float(set_res["p_home_m15"][0])
                 snap["p_away_m15"] = float(set_res["p_away_m15"][0])
                 for idx, (_, col) in enumerate(EXACT_COLS):
@@ -1338,23 +1338,25 @@ class VolleyballAppService:
                 snap["p_4sets"] = float(set_res["p_4sets"][0])
                 snap["p_5sets"] = float(set_res["p_5sets"][0])
                 if self._tp_model is not None:
+                    avg_pps_val = float(row.get("avg_pts_per_set_ewma", 45.2))
                     tp_df = pd.DataFrame(
                         [
                             {
                                 "gender": "M",
                                 "country": "PL",
-                                "tier": 1,
+                                "division_tier": 1,
+                                "is_post_covid": 1,
                                 "season": "2026-27",
-                                "avg_pts_per_set_ewma": float(row.get("avg_pts_per_set_ewma", 45.2)),
                             }
                         ]
                     )
-                    tp_out = self._tp_model.predict(
+                    tp_out = self._tp_model.predict_params(
                         tp_df,
                         np.array([snap["p_home"]], dtype=np.float64),
                         np.array([snap["p_3sets"]], dtype=np.float64),
                         np.array([snap["p_4sets"]], dtype=np.float64),
                         np.array([snap["p_5sets"]], dtype=np.float64),
+                        avg_pps=np.array([avg_pps_val], dtype=np.float64),
                     )
                     for k in ("tp_w3", "tp_w4", "tp_w5", "tp_mu3", "tp_mu4", "tp_mu5", "tp_sd3", "tp_sd4", "tp_sd5"):
                         snap[k] = float(tp_out[k][0])

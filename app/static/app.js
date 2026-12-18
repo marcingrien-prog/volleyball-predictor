@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.7";
+} from "./static_engine.js?v=7.8";
 import {
   getClubMeta,
   shortClubName,
@@ -19,9 +19,9 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.7";
+} from "./ui_components.js?v=7.8";
 
-const BUNDLE_VERSION = "7.7";
+const BUNDLE_VERSION = "7.8";
 let staticEngine = null;
 
 function _loadSavedTaxRate() {
@@ -44,9 +44,23 @@ function _loadAutoBankrollFlag() {
   }
 }
 
+function _safeStorageGet(key, fallback = "") {
+  try {
+    const v = localStorage.getItem(key);
+    return v !== null ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function _loadSavedBankroll() {
+  const v = Number(_safeStorageGet("pl_bankroll", "100"));
+  return Number.isFinite(v) && v > 0 ? v : 100;
+}
+
 const state = {
   bootstrap: null,
-  theme: localStorage.getItem("pl_theme") || "dark", // dark (Arena Broadcast) | light (Court Paper Editorial)
+  theme: _safeStorageGet("pl_theme", "dark") || "dark", // dark (Arena Broadcast) | light (Court Paper Editorial)
   activeTab: "matches", // matches | ranking | ev | ledger
   detailMatchId: null,
   detailData: null,
@@ -74,9 +88,9 @@ const state = {
     shrinkMode: "raw", // raw | bayesian | market_implied
     anchorMlOdds: ["", ""],
     superPrzewaga: false,
-    baseBankroll: Number(localStorage.getItem("pl_bankroll") || 100),
+    baseBankroll: _loadSavedBankroll(),
     autoBankroll: _loadAutoBankrollFlag(),
-    bankroll: Number(localStorage.getItem("pl_bankroll") || 100),
+    bankroll: _loadSavedBankroll(),
     oddsInputs: ["", ""],
     homeAbsent: [],
     awayAbsent: [],
@@ -96,11 +110,16 @@ const state = {
     status: "played",
     score: "3:1",
   },
-  pin: localStorage.getItem("pl_app_pin") || "",
+  pin: _safeStorageGet("pl_app_pin", ""),
   deferredInstallPrompt: null,
 };
 
 // ── Utilities ───────────────────────────────────────────────────────────────
+
+function safeHref(url) {
+  const s = String(url || "").trim();
+  return /^https?:\/\//i.test(s) ? s : "#";
+}
 
 function esc(str) {
   return String(str ?? "")
@@ -368,14 +387,18 @@ async function openMatchDetail(matchId, pushHist = true) {
   const container = document.getElementById("detail-content");
   container.innerHTML = `<div class="empty-state">Ładowanie pełnych statystyk i prognoz 1C...</div>`;
 
+  const reqId = matchId;
   try {
-    state.detailData = await apiFetch(`/api/match/${encodeURIComponent(matchId)}`);
+    const data = await apiFetch(`/api/match/${encodeURIComponent(matchId)}`);
+    if (state.detailMatchId !== reqId) return;
+    state.detailData = data;
     const hasAi = Boolean(state.detailData?.ai_analysis && state.detailData.ai_analysis.ai_1c?.p_home != null);
     const isShadow = state.bootstrap?.health?.ai_calibration_mode === "shadow";
     state.detailModelMode = hasAi && !isShadow ? "ai" : "raw";
     renderDetailView();
     window.scrollTo({ top: 0, behavior: "instant" });
   } catch (err) {
+    if (state.detailMatchId !== reqId) return;
     container.innerHTML = `<div class="alert-box danger">${esc(err.message)}</div>`;
   }
 }
@@ -923,7 +946,7 @@ function buildRecapHtml(r) {
   const srcHtml = (r.sources || [])
     .map(
       (s) =>
-        `<a class="recap-src" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.id)} · ${esc(s.domain || "")} — ${esc((s.title || "").slice(0, 70))}</a>`
+        `<a class="recap-src" href="${esc(safeHref(s.url))}" target="_blank" rel="noopener noreferrer">${esc(s.id)} · ${esc(s.domain || "")} — ${esc((s.title || "").slice(0, 70))}</a>`
     )
     .join("");
 
@@ -1096,7 +1119,7 @@ function renderAiAnalysisCard(m) {
     ? sources
         .map(
           (s) => `
-        <a class="ai-source-link" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">
+        <a class="ai-source-link" href="${esc(safeHref(s.url))}" target="_blank" rel="noopener noreferrer">
           <div style="min-width:0; flex:1;">
             <div class="ai-source-meta">${esc(s.domain || "źródło")} ${s.published_at_utc ? `· ${esc(formatUtcShort(s.published_at_utc))}` : ""}</div>
             <div class="ai-source-title">${esc(s.title)}</div>
@@ -3427,7 +3450,7 @@ function renderLedgerView() {
             <div class="ev-sel-top">
               <div>
                 <div style="font-size:13.5px; font-weight:700">${esc(shortTeam(b.home_team))} vs ${esc(shortTeam(b.away_team))}</div>
-                <div class="muted-xs">${esc(b.date)} · ${esc(b.bookmaker)} · ${esc(b.market.toUpperCase())}: <strong>${esc(b.selection)}</strong></div>
+                <div class="muted-xs">${esc(b.date)} · ${esc(b.bookmaker)} · ${esc(String(b.market || "").toUpperCase())}: <strong>${esc(b.selection)}</strong></div>
               </div>
               <span class="bet-status ${esc(b.status)}">${esc(b.status)}</span>
             </div>

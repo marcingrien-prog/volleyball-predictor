@@ -7,7 +7,7 @@
    - True 3-Modal Gaussian Density Curve (SVG + 60 FPS ClipPath O/U slider)
    ========================================================================== */
 
-export const ASSET_VERSION = "7.7";
+export const ASSET_VERSION = "7.8";
 
 export const CLUB_BRANDING = {
   pl_m_luk_lublin: {
@@ -414,7 +414,7 @@ export function renderOuDensitySvg(tp, cutLine) {
 
   return `
     <div class="ou-density-wrap">
-      <svg class="ou-density-svg" viewBox="0 0 ${OU_W} ${OU_H}" preserveAspectRatio="none" aria-hidden="true">
+      <svg class="ou-density-svg" viewBox="0 0 ${OU_W} ${OU_H}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
         <defs>
           <linearGradient id="ou-grad-under" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="var(--away)" stop-opacity="0.45"/>

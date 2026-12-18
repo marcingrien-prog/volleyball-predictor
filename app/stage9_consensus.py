@@ -299,6 +299,7 @@ def compute_stage9_consensus_for_upcoming(
         p_1c = _clip_prob(float(row["p_home"]), 1e-5)
 
         clean_req = _strip_post_match(row)
+        clean_req["season"] = season
         vp = vortex.predict(clean_req)
         bp = bio.predict(clean_req)
 
@@ -321,19 +322,23 @@ def compute_stage9_consensus_for_upcoming(
         p_so_h = float(v_diag.get("p_so_home", 0.65))
         p_so_a = float(v_diag.get("p_so_away", 0.65))
         fat_h = float(b_diag.get("fatigue_home", 0.0))
-        fat_a = float(b_diag.get("fatigue_away", 0.0))
-        hca_logit = float(b_diag.get("fortress_hca_logit", 0.0))
+        fat_a = float(b_diag.get("fatigue_away_with_travel", b_diag.get("fatigue_away", 0.0)))
+        hca_logit = float(b_diag.get("fortress_logit", b_diag.get("fortress_hca_logit", 0.0)))
 
         travel_km: Optional[float] = None
         travel_h: Optional[float] = None
         if logistics is not None:
             try:
-                trip = logistics.domestic_trip(ac, hc, season=season)
+                trip = logistics.domestic_travel(ac, hc, season=season)
                 if trip:
-                    travel_km = round(float(trip["road_km"]), 0)
-                    travel_h = round(float(trip["travel_hours"]), 1)
-            except Exception:
-                pass
+                    km_v = float(trip.get("est_road_km", float("nan")))
+                    hr_v = float(trip.get("est_travel_hours", float("nan")))
+                    if math.isfinite(km_v):
+                        travel_km = round(km_v, 0)
+                    if math.isfinite(hr_v):
+                        travel_h = round(hr_v, 1)
+            except Exception as exc:
+                logger.warning("Stage-9 domestic_travel lookup failed (%s -> %s): %s", ac, hc, exc)
 
         out[mid] = {
             "p_hybrid_home": round(p_hyb_h, 4),

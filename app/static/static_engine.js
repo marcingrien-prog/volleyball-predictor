@@ -114,7 +114,8 @@ export function ouLineDensity(tp, line) {
 export function bayesianShrinkProbs(pModel, qMkt, rdSum = 102.0, vigPct = 5.0) {
   const rdEff = Number.isFinite(rdSum) ? rdSum : 102.0;
   const varModel = (Math.max(rdEff, 60.0) / 100.0) ** 2;
-  const varMkt = 0.35 + 0.06 * clip(Number(vigPct || 5.0), 0.0, 15.0);
+  const vigVal = vigPct !== null && vigPct !== undefined && Number.isFinite(Number(vigPct)) ? Number(vigPct) : 5.0;
+  const varMkt = 0.35 + 0.06 * clip(vigVal, 0.0, 15.0);
   const wM = clip(varMkt / Math.max(varMkt + varModel, 1e-9), 0.25, 0.65);
   const logs = pModel.map((p, i) => wM * Math.log(clip(p, 1e-6, 1 - 1e-6)) + (1 - wM) * Math.log(clip(qMkt[i], 1e-6, 1 - 1e-6)));
   const maxL = Math.max(...logs);
@@ -430,14 +431,18 @@ export class StaticVolleyballEngine {
   _readLocalLedger() {
     try {
       const raw = localStorage.getItem(LEDGER_STORAGE_KEY);
-      return raw ? JSON.parse(raw) : [];
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
   }
 
   _writeLocalLedger(entries) {
-    localStorage.setItem(LEDGER_STORAGE_KEY, JSON.stringify(entries));
+    try {
+      localStorage.setItem(LEDGER_STORAGE_KEY, JSON.stringify(entries));
+    } catch {}
   }
 
   _openExposurePct(matchId) {
@@ -450,13 +455,21 @@ export class StaticVolleyballEngine {
     const entries = this._readLocalLedger();
     if (!entries.length) return { n_total: 0, n_open: 0, n_settled: 0, n_with_clv: 0, overall: {} };
     const settled = entries.filter((e) => ["won", "lost", "void"].includes(e.status));
+    const decidedArr = settled.filter((e) => e.status === "won" || e.status === "lost");
     const clvArr = entries.filter((e) => e.clv_odds_pct != null);
-    const staked = settled.reduce((a, b) => a + Number(b.stake_units || 0), 0);
+    const staked = decidedArr.reduce((a, b) => a + Number(b.stake_units || 0), 0);
     const pnl = settled.reduce((a, b) => a + Number(b.pnl_units || 0), 0);
     const wins = settled.filter((e) => e.status === "won").length;
-    const decided = settled.filter((e) => e.status === "won" || e.status === "lost").length;
+    const decided = decidedArr.length;
+    const settledOrd = [...settled].sort((a, b) => {
+      const d = String(a.date || "").localeCompare(String(b.date || ""));
+      if (d !== 0) return d;
+      return String(a.settled_at_utc || a.timestamp_utc || "").localeCompare(
+        String(b.settled_at_utc || b.timestamp_utc || "")
+      );
+    });
     let cum = 0, peak = 0, maxDd = 0;
-    for (const s of settled) {
+    for (const s of settledOrd) {
       cum += Number(s.pnl_units || 0);
       if (cum > peak) peak = cum;
       if (peak - cum > maxDd) maxDd = peak - cum;
@@ -1403,9 +1416,18 @@ export class StaticVolleyballEngine {
     const byId = new Map(existing.map((e) => [String(e.bet_id), e]));
     let added = 0;
     for (const item of incoming) {
-      if (!item || !item.bet_id || !item.match_id) continue;
+      if (!item || typeof item !== "object" || !item.bet_id || !item.match_id) continue;
+      if (!item.market || !item.selection) continue;
+      const sanitized = {
+        ...item,
+        market: String(item.market),
+        selection: String(item.selection),
+        status: ["open", "won", "lost", "void"].includes(String(item.status)) ? String(item.status) : "open",
+        stake_units: Number.isFinite(Number(item.stake_units)) ? Number(item.stake_units) : 0,
+        ev_at_bet: Number.isFinite(Number(item.ev_at_bet)) ? Number(item.ev_at_bet) : 0,
+      };
       if (!byId.has(String(item.bet_id))) added++;
-      byId.set(String(item.bet_id), item);
+      byId.set(String(item.bet_id), sanitized);
     }
     const merged = [...byId.values()].sort((a, b) =>
       String(a.timestamp_utc || "").localeCompare(String(b.timestamp_utc || ""))

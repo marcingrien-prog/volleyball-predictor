@@ -542,13 +542,10 @@ def evaluate_factors_with_guardrails(
             _reject("REJECT_OLD_SEASON_PATTERN")
             continue
 
-        # Gate 2d: Entity Binding (club + player)
+        # Gate 2d: Entity Binding (club + player) — strictly verified sources ONLY (never LLM-generated text!)
         target_aliases = home_aliases if f.side == "home" else away_aliases
         evidence_corpus = norm_ascii(
-            " ".join(
-                [f.evidence_quote, f.label_pl]
-                + [f"{s.title} {s.snippet}" for s in valid_sources]
-            )
+            " ".join(f"{s.title} {s.snippet}" for s in valid_sources)
         )
         if not any(al in evidence_corpus for al in target_aliases):
             _reject("REJECT_ENTITY_CLUB_MISMATCH")

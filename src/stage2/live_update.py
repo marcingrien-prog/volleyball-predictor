@@ -241,6 +241,7 @@ def run_pl_m_live_update(
         upcoming_df = pd.DataFrame(
             {
                 "match_id": sched["match_id"].values,
+                "season": "2026-27",
                 "date": sched["date"].astype(str).values,
                 "time": sched["time"].fillna("").astype(str).values,
                 "round": sched["round"].values,

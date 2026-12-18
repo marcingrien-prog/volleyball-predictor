@@ -470,6 +470,8 @@ def main() -> None:
             persistence.push_file(DEFAULT_PREMATCH_LINEUPS_PATH, "Sync pre-whistle lineups")
         if DEFAULT_EXTERNAL_CUPS_PATH.exists():
             persistence.push_file(DEFAULT_EXTERNAL_CUPS_PATH, "Sync CEV/PP cups")
+        if DEFAULT_AI_CALIBRATION_STATE_PATH.exists():
+            persistence.push_file(DEFAULT_AI_CALIBRATION_STATE_PATH, "Sync AI A/B calibration state")
         print(f"[SYNC-PUSH] Zaktualizowano prywatny Dataset: {args.dataset_repo}")
 
     if args.space_repo and (updated > 0 or args.force_publish):

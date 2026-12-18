@@ -404,7 +404,9 @@ class NovelVolleyballModel(ABC):
         self._current_season: Optional[str] = None
 
     def maybe_transition_season(self, season: str) -> None:
-        s = str(season)
+        s = str(season or "").strip()
+        if not s:
+            return
         if self._current_season is not None and s != self._current_season:
             self.on_new_season(s)
         self._current_season = s

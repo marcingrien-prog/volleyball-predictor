@@ -2753,7 +2753,7 @@ input:focus, select:focus {
 /* Sticky 3-Tab Sub-Navigation in Match Details */
 .detail-subtabs {
   position: sticky;
-  top: 56px;
+  top: calc(60px + env(safe-area-inset-top, 0px));
   z-index: 20;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -3137,6 +3137,8 @@ html[data-theme="light"] {
   --amber-border: rgba(217, 119, 6, 0.38);
   --danger: #E11D48;
   --danger-bg: rgba(225, 29, 72, 0.10);
+  --ai: #6D28D9;
+  --ai-strong: #5B21B6;
   --gauge-track: rgba(255, 255, 255, 0.14);
 }
 
@@ -3209,8 +3211,17 @@ html[data-theme="light"] .card-hero-v7 .hero7-top-chip {
   border-color: rgba(255, 255, 255, 0.16);
   color: #F8FAFC;
 }
+html[data-theme="light"] .card-hero-v7 {
+  --home: #00E5B8;
+  --away: #38BDF8;
+}
 html[data-theme="light"] .card-hero-v7 .hero-gauge-pcts .g-home { color: #00E5B8; }
 html[data-theme="light"] .card-hero-v7 .hero-gauge-pcts .g-away { color: #38BDF8; }
+html[data-theme="light"] .card-hero-v7 .min-odds-pill {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #F8FAFC;
+}
 html[data-theme="light"] .card-hero-v7 .gauge-inner-label { fill: #94A3B8; }
 html[data-theme="light"] .card-hero-v7 .club-medallion,
 html[data-theme="light"] .hit-featured-card .club-medallion {
@@ -3554,7 +3565,7 @@ html[data-theme="light"] .ako-leg-row {
 .recap-card-teams .is-winner { color: var(--text); font-weight: 700; }
 .recap-card-sub { margin-top: 5px; }
 
-.recap-sheet { max-height: 88vh; }
+.recap-sheet { max-height: 88dvh; }
 .recap-hero {
   background: var(--card-2);
   border: 1px solid var(--border);
@@ -3717,6 +3728,7 @@ html[data-theme="light"] .recap-tag.ai { color: #7E22CE; }
   font-size: 10px;
   font-weight: 750;
   letter-spacing: 0.01em;
+  white-space: nowrap;
 }
 .mc-s9-badge.ok {
   background: rgba(16, 185, 129, 0.14);
@@ -3737,6 +3749,11 @@ html[data-theme="light"] .recap-tag.ai { color: #7E22CE; }
   background: rgba(245, 158, 11, 0.14);
 }
 
+.s9-card .card-header {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
 .s9-card .s9-sub {
   font-size: 11px;
   color: var(--muted);
@@ -3778,6 +3795,7 @@ html[data-theme="light"] .recap-tag.ai { color: #7E22CE; }
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   font-size: 12px;
   margin-bottom: 4px;
 }
@@ -3793,6 +3811,7 @@ html[data-theme="light"] .recap-tag.ai { color: #7E22CE; }
   font-variant-numeric: tabular-nums;
   font-size: 12px;
   color: var(--text);
+  flex-shrink: 0;
 }
 .s9-bar-track {
   display: flex;
@@ -3819,8 +3838,8 @@ html[data-theme="light"] .recap-tag.ai { color: #7E22CE; }
   gap: 3px;
   padding: 8px 10px;
   border-radius: 10px;
-  background: var(--surface-2, rgba(148, 163, 184, 0.07));
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.14));
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
 }
 .s9-diag-lbl {
   font-size: 10.5px;
@@ -3846,4 +3865,57 @@ html[data-theme="light"] .recap-tag.ai { color: #7E22CE; }
   border-top: 1px solid var(--border, rgba(148, 163, 184, 0.12));
   font-size: 10.5px;
   color: var(--muted);
+}
+
+
+/* ── Audit v7.8: Light Mode (Court Paper) Contrast & Mobile UX Hardening ── */
+html[data-theme="light"] .card-title { color: var(--text); }
+html[data-theme="light"] .card-ai .card-title { color: #00E5B8; }
+html[data-theme="light"] .toast {
+  background: #0E131B;
+  color: #F8FAFC;
+  border-color: #1E293B;
+}
+html[data-theme="light"] .pill-btn { color: var(--muted); }
+html[data-theme="light"] .pill-btn.active { color: #FFFFFF; }
+html[data-theme="light"] .mini-chip { color: var(--text); }
+html[data-theme="light"] .season-badge {
+  background: rgba(255, 255, 255, 0.12);
+  color: #E2E8F0;
+  border-color: rgba(255, 255, 255, 0.18);
+}
+html[data-theme="light"] .alert-box.warn { color: #92400E; }
+html[data-theme="light"] .alert-box.danger { color: #9F1239; }
+html[data-theme="light"] .alert-box.ok { color: #065F46; }
+html[data-theme="light"] .preset-chip { color: var(--text); }
+html[data-theme="light"] .active-chip { color: #92400E; }
+html[data-theme="light"] .shock-banner-title { color: #92400E; }
+html[data-theme="light"] .shock-banner-tags { color: #78350F; }
+html[data-theme="light"] .seg-btn.tax-pl.active { color: #92400E; }
+html[data-theme="light"] .seg-btn.tax-zero.active { color: #047857; }
+html[data-theme="light"] .acc-context-note strong { color: var(--text); }
+html[data-theme="light"] .ai-status-pill { color: #5B21B6; }
+html[data-theme="light"] .recap-ai-tag { color: #6D28D9; }
+html[data-theme="light"] .mc-ai-badge.major { color: #92400E; }
+html[data-theme="light"] .hit-pill.top2 { color: #92400E; }
+
+.hcp-sub-row {
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.sheet-body {
+  overscroll-behavior: contain;
+}
+.icon-btn {
+  min-width: 40px;
+  min-height: 40px;
+}
+.pill-btn,
+.dsub-btn,
+.subtab-btn {
+  min-height: 38px;
+}
+.ou-density-svg {
+  height: auto;
+  aspect-ratio: 320 / 88;
 }

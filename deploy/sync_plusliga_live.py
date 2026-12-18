@@ -1141,6 +1141,11 @@ def main() -> None:
                 DEFAULT_LIVE_PMS_PATH,
                 f"Sync 2026-27 live club rosters & player ranks ({pms_updated} players)",
             )
+        if DEFAULT_AI_CALIBRATION_STATE_PATH.exists():
+            persistence.push_file(
+                DEFAULT_AI_CALIBRATION_STATE_PATH,
+                "Sync AI A/B calibration state",
+            )
         print(f"[SYNC-PUSH] Zaktualizowano prywatny Dataset: {args.dataset_repo}")
 
     upd = run_pl_m_live_update(

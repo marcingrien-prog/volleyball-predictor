@@ -11,7 +11,7 @@ import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Tuple, Sequence
 
 import numpy as np
 import pandas as pd
@@ -294,15 +294,18 @@ def report_ledger(ledger_path: Path = DEFAULT_LEDGER_PATH) -> Dict[str, Any]:
     has_clv = df.loc[df["clv_odds_pct"].notna()].copy()
 
     def _agg(sub: pd.DataFrame) -> Dict[str, Any]:
-        s_set = sub.loc[sub["status"].isin(["won", "lost", "void"])]
+        s_set = sub.loc[sub["status"].isin(["won", "lost", "void"])].copy()
+        s_dec = s_set.loc[s_set["status"].isin(["won", "lost"])]
         s_clv = sub.loc[sub["clv_odds_pct"].notna()]
-        staked = float(s_set["stake_units"].sum()) if len(s_set) else 0.0
+        staked = float(s_dec["stake_units"].sum()) if len(s_dec) else 0.0
         pnl = float(s_set["pnl_units"].fillna(0.0).sum()) if len(s_set) else 0.0
         wins = int((s_set["status"] == "won").sum())
-        decided = int(s_set["status"].isin(["won", "lost"]).sum())
-        # Max drawdown on cumulative realized PnL
+        decided = int(len(s_dec))
+        # Max drawdown on chronologically sorted realized PnL
         if len(s_set):
-            cum = s_set["pnl_units"].fillna(0.0).cumsum().to_numpy(dtype=np.float64)
+            sort_cols = [c for c in ("date", "settled_at_utc", "timestamp_utc") if c in s_set.columns]
+            s_ord = s_set.sort_values(sort_cols, kind="mergesort", na_position="last") if sort_cols else s_set
+            cum = s_ord["pnl_units"].fillna(0.0).cumsum().to_numpy(dtype=np.float64)
             peak = np.maximum.accumulate(np.concatenate([[0.0], cum]))[1:]
             max_dd = float(np.max(peak - cum))
         else:
