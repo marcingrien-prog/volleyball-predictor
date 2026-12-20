@@ -384,26 +384,35 @@ def load_static_player_biometrics(
     return out
 
 
-_CROSS_LEAGUE_PMS_CACHE: Dict[Tuple[str, str], Tuple[Dict[str, List[_PmsTuple]], List[_ItEvent]]] = {}
+_CROSS_LEAGUE_PMS_CACHE: Dict[Tuple[str, str, str], Tuple[Dict[str, List[_PmsTuple]], List[_ItEvent]]] = {}
 
 
 def load_cross_league_pms_data(
     pms_parquet: Path = DEFAULT_PMS_PARQUET,
     matches_parquet: Path = DEFAULT_MATCHES_PARQUET,
+    target_league: str = "PL_M",
 ) -> Tuple[Dict[str, List[_PmsTuple]], List[_ItEvent]]:
     """
     Load PL_M and IT_M player match stats from `player_match_stats_clean.parquet` (read-only)
-    and IT_M match chronology from `matches_clean.parquet` (read-only).
+    and external-league match chronology from `matches_clean.parquet` (read-only).
+
+    When `target_league == "PL_M"` (default): target is PL_M, external feed is IT_M.
+    When `target_league == "IT_M"`: target is IT_M, external feed is PL_M.
 
     Returns:
-      - pl_pms_by_match: dict[match_id -> list[_PmsTuple]]  (ONLY accessed inside update()!)
-      - it_timeline: date-sorted list[_ItEvent]            (ONLY consumed with it_date < cur_date!)
+      - target_pms_by_match: dict[match_id -> list[_PmsTuple]]  (ONLY accessed inside update()!)
+      - ext_timeline: date-sorted list[_ItEvent]               (ONLY consumed with ext_date < cur_date!)
     """
-    cache_key = (str(pms_parquet), str(matches_parquet))
+    t_league = str(target_league)
+    cache_key = (str(pms_parquet), str(matches_parquet), t_league)
     if cache_key in _CROSS_LEAGUE_PMS_CACHE:
         return _CROSS_LEAGUE_PMS_CACHE[cache_key]
     if not pms_parquet.exists():
         return {}, []
+
+    target_country = "IT" if t_league == "IT_M" else "PL"
+    ext_country = "PL" if t_league == "IT_M" else "IT"
+    ext_league = "PL_M" if t_league == "IT_M" else "IT_M"
 
     import pandas as pd
     import pyarrow.parquet as pq
@@ -539,12 +548,12 @@ def load_cross_league_pms_data(
             float(blk_tch[i]),
         )
         mid = mid_arr[i]
-        if ctry_arr[i] == "IT":
+        if ctry_arr[i] == ext_country:
             it_pms_by_match.setdefault(mid, []).append(rec)
-        elif ctry_arr[i] == "PL":
+        elif ctry_arr[i] == target_country:
             pl_pms_by_match.setdefault(mid, []).append(rec)
 
-    # Build date-ordered IT_M timeline from matches_clean.parquet
+    # Build date-ordered external-league timeline from matches_clean.parquet
     it_timeline: List[_ItEvent] = []
     if it_pms_by_match and matches_parquet.exists():
         m_schema = set(pq.read_schema(matches_parquet).names)
@@ -565,9 +574,9 @@ def load_cross_league_pms_data(
         ]
         m_filters = []
         if "country" in m_schema and "gender" in m_schema:
-            m_filters = [("country", "==", "IT"), ("gender", "==", "M")]
+            m_filters = [("country", "==", ext_country), ("gender", "==", "M")]
         elif "league_id" in m_schema:
-            m_filters = [("league_id", "==", "IT_M")]
+            m_filters = [("league_id", "==", ext_league)]
 
         mdf = pd.read_parquet(
             matches_parquet,
@@ -637,9 +646,9 @@ class CrossLeagueRosterField(NovelVolleyballModel):
         pms_parquet_path: Path = DEFAULT_PMS_PARQUET,
         matches_parquet_path: Path = DEFAULT_MATCHES_PARQUET,
         rosters_parquet_path: Path = DEFAULT_ROSTERS_PARQUET,
-        # Cross-league IT_M -> PL_M portability physics
-        gamma_it_to_pl: float = 1.12,
-        delta_it_to_pl: float = 0.14,
+        # Cross-league portability physics (defaults: IT_M->PL_M = 1.12/+0.14; PL_M->IT_M = 0.89/-0.12)
+        gamma_it_to_pl: Optional[float] = None,
+        delta_it_to_pl: Optional[float] = None,
         # Base volleyball rally physics
         base_sideout_prob: float = 0.655,
         home_venue_logit: float = 0.022,
@@ -686,8 +695,12 @@ class CrossLeagueRosterField(NovelVolleyballModel):
         temp_prior_hess: float = 18.0,
         temp_beta_min: float = 0.55,
         temp_beta_max: float = 1.45,
+        target_league: str = "PL_M",
     ) -> None:
         super().__init__()
+        self.target_league = str(target_league)
+        self._target_country = "IT" if self.target_league == "IT_M" else "PL"
+        self._ext_country = "PL" if self.target_league == "IT_M" else "IT"
 
         if pl_pms_by_match is not None and it_timeline is not None:
             self._pl_pms_by_match = pl_pms_by_match
@@ -696,6 +709,7 @@ class CrossLeagueRosterField(NovelVolleyballModel):
             self._pl_pms_by_match, self._it_timeline = load_cross_league_pms_data(
                 pms_parquet=pms_parquet_path,
                 matches_parquet=matches_parquet_path,
+                target_league=self.target_league,
             )
         else:
             self._pl_pms_by_match = {}
@@ -713,8 +727,18 @@ class CrossLeagueRosterField(NovelVolleyballModel):
         self._it_club_core: Dict[str, float] = {}
 
         # Parameters
-        self.gamma_it_to_pl = float(gamma_it_to_pl)
-        self.delta_it_to_pl = float(delta_it_to_pl)
+        if gamma_it_to_pl is None:
+            gamma_val = 0.89 if self.target_league == "IT_M" else 1.12
+        else:
+            gamma_val = float(gamma_it_to_pl)
+        if delta_it_to_pl is None:
+            delta_val = -0.12 if self.target_league == "IT_M" else 0.14
+        else:
+            delta_val = float(delta_it_to_pl)
+        self.gamma_it_to_pl = gamma_val
+        self.delta_it_to_pl = delta_val
+        self.gamma_transfer = gamma_val
+        self.delta_transfer = delta_val
         self.theta_0 = logit(base_sideout_prob)
         self.home_venue_logit = float(home_venue_logit)
         self.covid_venue_mult = float(covid_venue_mult)
@@ -979,20 +1003,23 @@ class CrossLeagueRosterField(NovelVolleyballModel):
 
         st_sc.update(sc_ps)
 
-        # 3. Cross-league strength translation (IT_M SuperLega -> PL_M-equivalent skill units)
-        if league == "IT":
-            g = self.gamma_it_to_pl
-            # Full-time SuperLega contributors earn positive league-strength baseline lift
+        # 3. Cross-league strength translation (external league -> target league skill units)
+        if league == self._ext_country:
+            g = self.gamma_transfer
+            # Full-time external-league contributors earn calibrated league-strength translation
             play_share = min(1.0, sp / float(max(tot_sets, 3)))
-            d = self.delta_it_to_pl * play_share
+            d = self.delta_transfer * play_share
             obs_rec = g * obs_rec + d
             obs_att = g * obs_att + d
             obs_sb = g * obs_sb + d
             obs_flr = g * obs_flr + d
             base_lr = self.player_lr_it
-            pst.it_sets += sp
         else:
             base_lr = self.player_lr_pl
+
+        if league == "IT":
+            pst.it_sets += sp
+        else:
             pst.pl_sets += sp
 
         lr = base_lr * min(1.0, sp / 3.0)
@@ -1034,7 +1061,7 @@ class CrossLeagueRosterField(NovelVolleyballModel):
                     continue
                 self._ingest_player_record(
                     rec=rec,
-                    league="IT",
+                    league=self._ext_country,
                     opp_core=opp_c,
                     team_margin_bonus=t_bonus,
                     tot_sets=tot_sets,
@@ -1090,7 +1117,8 @@ class CrossLeagueRosterField(NovelVolleyballModel):
             if pst is None or pst.sets_total < 1.0:
                 continue
 
-            if pst.it_sets >= 10.0:
+            ext_sets = pst.pl_sets if self._ext_country == "PL" else pst.it_sets
+            if ext_sets >= 10.0:
                 it_exp_players += 1
 
             # Bayesian sample-size shrinkage + causal biological aging projection
@@ -1499,7 +1527,7 @@ class CrossLeagueRosterField(NovelVolleyballModel):
 
                 self._ingest_player_record(
                     rec=rec,
-                    league="PL",
+                    league=self._target_country,
                     opp_core=opp_core,
                     team_margin_bonus=team_margin_bonus,
                     tot_sets=tot_sets,

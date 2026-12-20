@@ -91,6 +91,29 @@ def build_static_bundle(dst: Path) -> None:
         json.dumps(bundle, ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8",
     )
+
+    # Also build lazy-loaded Italian SuperLega (IT_M) static bundle (0 PLN, zero PL_M boot overhead!)
+    try:
+        from app.it_service import build_it_m_bootstrap
+        it_boot = build_it_m_bootstrap()
+        it_boot["health"]["static_mode"] = True
+        it_boot["health"]["storage_backend"] = "browser_localStorage"
+        it_bundle = {
+            "league_id": "IT_M",
+            "bootstrap": it_boot,
+            "matches_detailed": list((it_boot.get("match_details") or {}).values()),
+            "ai_insights": {},
+            "post_match_recaps": {},
+            "players": [],
+            "artifacts": it_boot.get("artifacts") or {},
+        }
+        (static_dst / "bundle_it_m.json").write_text(
+            json.dumps(it_bundle, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+    except Exception as exc:
+        print(f"[WARN] Could not build bundle_it_m.json: {exc}")
+
     (dst / "README.md").write_text(STATIC_SPACE_README, encoding="utf-8")
 
 

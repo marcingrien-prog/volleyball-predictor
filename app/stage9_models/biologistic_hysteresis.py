@@ -117,8 +117,10 @@ class BioLogisticHysteresis(NovelVolleyballModel):
         season_fortress_carryover: float = 0.80,
         base_dispersion: float = 0.24,
         load_external_cups: bool = True,
+        league_id: str = "PL_M",
     ) -> None:
         super().__init__()
+        self.league_id = str(league_id)
         self.theta_0 = logit(base_sideout_prob)
         self.base_home_logit = float(base_home_logit)
         self.covid_venue_mult = float(covid_venue_mult)
@@ -138,12 +140,16 @@ class BioLogisticHysteresis(NovelVolleyballModel):
         self.season_fortress_carryover = float(season_fortress_carryover)
         self.base_dispersion = float(base_dispersion)
 
-        self.logistics = PlusLigaTravelLogistics() if PlusLigaTravelLogistics is not None else None
+        self.logistics = (
+            PlusLigaTravelLogistics(league_id=self.league_id)
+            if PlusLigaTravelLogistics is not None
+            else None
+        )
         self.clubs: Dict[str, _ClubBioState] = {}
         self._cup_events_by_club: Dict[str, List[_CupEvent]] = {}
         self._attendance_26_by_match: Dict[str, int] = {}
 
-        if load_external_cups:
+        if load_external_cups and self.league_id == "PL_M":
             self._load_cup_schedules()
             self._load_attendance_26()
 

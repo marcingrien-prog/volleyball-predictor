@@ -376,11 +376,11 @@ function predictBo5SetModel(pHome, hcaMatchLogit, rdRss, cfg) {
 
 // ── ThreeModalTotalPointsModel (Exact Ridge Port) ───────────────────────────
 
-function predictTotalPoints(pHome, avgPps, w3, w4, w5, tpModelCfg) {
+function predictTotalPoints(pHome, avgPps, w3, w4, w5, tpModelCfg, isPl = 1) {
   const absLogit = Math.min(Math.abs(logit(pHome)), 3.0);
   const ppsCentered = Number.isFinite(avgPps) ? clip(avgPps - 45.2, -4.0, 4.0) : 0.0;
-  // PL_M Tier 1 post-covid feature vector: [is_men=1, is_pl=1, is_t2=0, is_t3=0, post_covid=1, |z|, |z|^2, 1*|z|, pps_c]
-  const x = [1, 1, 0, 0, 1, absLogit, absLogit * absLogit, absLogit, ppsCentered];
+  // Tier 1 post-covid feature vector: [is_men=1, is_pl, is_t2=0, is_t3=0, post_covid=1, |z|, |z|^2, 1*|z|, pps_c]
+  const x = [1, isPl ? 1 : 0, 0, 0, 1, absLogit, absLogit * absLogit, absLogit, ppsCentered];
   const TP_BOUNDS = { 3: [105.0, 160.0], 4: [155.0, 210.0], 5: [185.0, 240.0] };
   const mu = [3, 4, 5].map((k) => {
     const m = tpModelCfg.models[String(k)];

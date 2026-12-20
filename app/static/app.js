@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.16";
+} from "./static_engine.js?v=7.17";
 import {
   getClubMeta,
   shortClubName,
@@ -26,10 +26,11 @@ import {
   renderGhostCrest,
   renderAccuracyRingSvg,
   resolveMatchPalette,
-} from "./ui_components.js?v=7.16";
+} from "./ui_components.js?v=7.17";
 
-const BUNDLE_VERSION = "7.16";
+const BUNDLE_VERSION = "7.17";
 let staticEngine = null;
+const staticEnginesByLeague = { PL_M: null, IT_M: null };
 
 function _loadSavedTaxRate() {
   try {
@@ -67,6 +68,7 @@ function _loadSavedBankroll() {
 
 const state = {
   bootstrap: null,
+  activeLeague: _safeStorageGet("vb_active_league", "PL_M") === "IT_M" ? "IT_M" : "PL_M",
   theme: _safeStorageGet("pl_theme", "dark") || "dark", // dark (Arena Broadcast) | light (Court Paper Editorial)
   activeTab: "matches", // matches | ranking | ev | ledger
   detailMatchId: null,
@@ -234,45 +236,52 @@ function applyTheme(theme) {
   }
 }
 
-async function ensureStaticEngine(forceReload = false) {
-  if (staticEngine && !forceReload) return staticEngine;
+async function ensureStaticEngine(forceReload = false, league = state.activeLeague) {
+  const lg = league === "IT_M" ? "IT_M" : "PL_M";
+  if (staticEnginesByLeague[lg] && !forceReload) {
+    staticEngine = staticEnginesByLeague[lg];
+    return staticEngine;
+  }
   const bust = forceReload ? `&t=${Date.now()}` : "";
-  const res = await fetch(`/static/bundle.json?v=${BUNDLE_VERSION}${bust}`, {
+  const file = lg === "IT_M" ? "bundle_it_m.json" : "bundle.json";
+  const res = await fetch(`/static/${file}?v=${BUNDLE_VERSION}${bust}`, {
     cache: forceReload ? "no-store" : "no-cache",
   });
-  if (!res.ok) throw new Error("Brak pliku danych /static/bundle.json");
+  if (!res.ok) throw new Error(`Brak pliku danych /static/${file}`);
   const bundle = await res.json();
-  staticEngine = new StaticVolleyballEngine(bundle);
+  staticEnginesByLeague[lg] = new StaticVolleyballEngine(bundle);
+  staticEngine = staticEnginesByLeague[lg];
   return staticEngine;
 }
 
 async function handleStaticApi(path, options = {}) {
-  const eng = await ensureStaticEngine(Boolean(options.forceReload));
+  const eng = await ensureStaticEngine(Boolean(options.forceReload), state.activeLeague);
   const method = (options.method || "GET").toUpperCase();
   const body = options.body ? JSON.parse(options.body) : {};
+  const cleanPath = path.split("?")[0];
 
-  if (path === "/api/bootstrap") return eng.getBootstrap();
-  if (path === "/api/recaps") return eng.getRecaps();
-  if (path.startsWith("/api/match/")) {
-    return eng.getMatchDetail(decodeURIComponent(path.slice("/api/match/".length)));
+  if (cleanPath === "/api/bootstrap") return eng.getBootstrap();
+  if (cleanPath === "/api/recaps") return eng.getRecaps();
+  if (cleanPath.startsWith("/api/match/")) {
+    return eng.getMatchDetail(decodeURIComponent(cleanPath.slice("/api/match/".length)));
   }
-  if (path.startsWith("/api/players")) {
+  if (cleanPath.startsWith("/api/players")) {
     const url = new URL(path, window.location.origin);
     return eng.searchPlayers(url.searchParams.get("q") || "", Number(url.searchParams.get("limit") || 12));
   }
-  if (path === "/api/shock" && method === "POST") return eng.computeShock(body);
-  if (path === "/api/price" && method === "POST") return eng.computePrice(body);
-  if (path === "/api/ako" && method === "POST") return eng.computeAko(body);
-  if (path === "/api/bets" && method === "POST") return eng.logBet(body);
-  if (path.match(/^\/api\/bets\/([^/]+)\/closing$/) && method === "POST") {
-    const betId = decodeURIComponent(path.match(/^\/api\/bets\/([^/]+)\/closing$/)[1]);
+  if (cleanPath === "/api/shock" && method === "POST") return eng.computeShock(body);
+  if (cleanPath === "/api/price" && method === "POST") return eng.computePrice(body);
+  if (cleanPath === "/api/ako" && method === "POST") return eng.computeAko(body);
+  if (cleanPath === "/api/bets" && method === "POST") return eng.logBet(body);
+  if (cleanPath.match(/^\/api\/bets\/([^/]+)\/closing$/) && method === "POST") {
+    const betId = decodeURIComponent(cleanPath.match(/^\/api\/bets\/([^/]+)\/closing$/)[1]);
     return eng.setClosingOdds(betId, body);
   }
-  if (path.match(/^\/api\/bets\/([^/]+)$/) && method === "DELETE") {
-    const betId = decodeURIComponent(path.match(/^\/api\/bets\/([^/]+)$/)[1]);
+  if (cleanPath.match(/^\/api\/bets\/([^/]+)$/) && method === "DELETE") {
+    const betId = decodeURIComponent(cleanPath.match(/^\/api\/bets\/([^/]+)$/)[1]);
     return eng.deleteBet(betId);
   }
-  if (path === "/api/bets/settle" && method === "POST") {
+  if (cleanPath === "/api/bets/settle" && method === "POST") {
     return eng.autoSettleLedger();
   }
   throw new Error("Ta operacja wymaga trybu lokalnego PC (FastAPI).");
@@ -291,7 +300,7 @@ async function apiFetch(path, options = {}) {
     return handleStaticApi(path, options);
   }
   const ct = res.headers.get("content-type") || "";
-  if (path === "/api/bootstrap" && (!res.ok || !ct.includes("application/json"))) {
+  if (path.startsWith("/api/bootstrap") && (!res.ok || !ct.includes("application/json"))) {
     return handleStaticApi(path, options);
   }
   const data = await res.json().catch(() => ({}));
@@ -328,7 +337,10 @@ async function loadBootstrap(silent = false, forceReload = false) {
   refreshBtn.classList.add("spin");
   try {
     if (forceReload) state.recaps = null;
-    state.bootstrap = await apiFetch("/api/bootstrap", { forceReload });
+    state.bootstrap = await apiFetch(`/api/bootstrap?league=${encodeURIComponent(state.activeLeague)}`, { forceReload });
+    document.querySelectorAll("#league-switcher [data-league]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.league === state.activeLeague);
+    });
     // Auto-settle localStorage bets against settled_results in static PWA mode
     let autoSettledMsg = "";
     if (staticEngine) {
@@ -458,16 +470,17 @@ function updateViewVisibility() {
     topSub.classList.remove("hidden");
     metaPill.classList.add("hidden");
   } else {
+    const leagueLabel = state.activeLeague === "IT_M" ? "SuperLega" : "PlusLiga";
     const titles = {
-      matches: `PlusLiga <span class="title-dot">·</span> <span class="title-stage">Analiza</span>`,
-      ranking: `Ranking <span class="title-dot">·</span> <span class="title-stage">PlusLiga</span>`,
-      ev: `Analiza <span class="title-dot">·</span> <span class="title-stage">PlusLiga</span>`,
+      matches: `${leagueLabel} <span class="title-dot">·</span> <span class="title-stage">Analiza</span>`,
+      ranking: `Ranking <span class="title-dot">·</span> <span class="title-stage">${leagueLabel}</span>`,
+      ev: `Analiza <span class="title-dot">·</span> <span class="title-stage">${leagueLabel}</span>`,
       ledger: `Dziennik <span class="title-dot">·</span> <span class="title-stage">Ty vs Model</span>`,
     };
     topTitle.innerHTML = titles[state.activeTab] || titles.matches;
     topSub.classList.add("hidden");
-    metaPill.classList.remove("hidden");
-    metaPill.textContent = "2026-27";
+    metaPill.classList.add("hidden");
+    document.getElementById("league-switcher")?.classList.remove("hidden");
   }
 }
 
@@ -4577,6 +4590,34 @@ function initEvents() {
   document.getElementById("accuracy-trust-strip")?.addEventListener("click", () => {
     state.rankingSubtab = "accuracy";
     setActiveTab("ranking");
+  });
+
+  document.querySelectorAll("#league-switcher [data-league]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const nextLg = btn.dataset.league === "IT_M" ? "IT_M" : "PL_M";
+      if (state.activeLeague === nextLg) return;
+      state.activeLeague = nextLg;
+      try {
+        localStorage.setItem("vb_active_league", nextLg);
+      } catch {}
+      state.detailMatchId = null;
+      state.detailData = null;
+      state.matchFilter = "all";
+      state.matchSearch = "";
+      state.matchesMode = "upcoming";
+      _playoffSimCache = null;
+      const inp = document.getElementById("match-search");
+      if (inp) {
+        inp.value = "";
+        inp.placeholder =
+          nextLg === "IT_M"
+            ? "Szukaj klubu (np. Perugia, Trentino, Lube, Milano)..."
+            : "Szukaj drużyny (np. Lublin, ZAKSA, Zawiercie)...";
+      }
+      if (window.location.hash) history.replaceState(null, "", window.location.pathname);
+      await loadBootstrap(true);
+      showToast(nextLg === "IT_M" ? "Przełączono na 🇮🇹 SuperLega (Włochy)" : "Przełączono na 🇵🇱 PlusLiga (Polska)");
+    });
   });
 
   document.querySelectorAll("[data-ranking-sub]").forEach((btn) => {

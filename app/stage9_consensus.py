@@ -145,10 +145,11 @@ def _strip_post_match(rec: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in rec.items() if k not in _POST_MATCH_FORBIDDEN}
 
 
-def _attach_boxscores_and_details(played_df: pd.DataFrame) -> pd.DataFrame:
+def _attach_boxscores_and_details(played_df: pd.DataFrame, league_id: str = "PL_M") -> pd.DataFrame:
     """Attach strictly post-match boxscores, set_scores, and attendance for model.update()."""
     df = played_df.sort_values(["date", "match_id"], kind="mergesort").reset_index(drop=True).copy()
     pq_path = PROJECT_ROOT / "data_clean" / "matches_clean.parquet"
+    country = "PL" if league_id == "PL_M" else "IT"
     hs_map: Dict[str, Any] = {}
     as_map: Dict[str, Any] = {}
     ss_map: Dict[str, Any] = {}
@@ -159,7 +160,7 @@ def _attach_boxscores_and_details(played_df: pd.DataFrame) -> pd.DataFrame:
             extra = pd.read_parquet(
                 pq_path,
                 columns=["match_id", "home_stats", "away_stats", "set_scores", "attendance"],
-                filters=[("country", "==", "PL"), ("gender", "==", "M")],
+                filters=[("country", "==", country), ("gender", "==", "M")],
             ).drop_duplicates(subset=["match_id"], keep="last")
             hs_map = dict(zip(extra["match_id"].astype(str), extra["home_stats"]))
             as_map = dict(zip(extra["match_id"].astype(str), extra["away_stats"]))
@@ -168,7 +169,7 @@ def _attach_boxscores_and_details(played_df: pd.DataFrame) -> pd.DataFrame:
         except Exception as exc:
             logger.warning("Could not attach parquet boxscores for Stage-9 consensus: %s", exc)
 
-    if DEFAULT_DETAILS_26_PATH.exists():
+    if league_id == "PL_M" and DEFAULT_DETAILS_26_PATH.exists():
         try:
             for ln in DEFAULT_DETAILS_26_PATH.read_text(encoding="utf-8").splitlines():
                 s = ln.strip()
@@ -406,10 +407,13 @@ def _build_psych_note(
     return " · ".join(parts[:2]).capitalize()
 
 
-def _build_roster_note(churn_h: float, churn_a: float, it_h: int, it_a: int) -> str:
+def _build_roster_note(
+    churn_h: float, churn_a: float, it_h: int, it_a: int, league_id: str = "PL_M"
+) -> str:
     parts: List[str] = []
     if it_h + it_a > 0:
-        parts.append(f"doświadczenie Serie A: {it_h} vs {it_a} graczy")
+        ext_label = "PlusLigi" if league_id == "IT_M" else "Serie A"
+        parts.append(f"doświadczenie {ext_label}: {it_h} vs {it_a} graczy")
     if max(churn_h, churn_a) >= 0.45:
         side = "gospodarza" if churn_h >= churn_a else "gościa"
         parts.append(f"wyższa rotacja składu {side}")
@@ -421,6 +425,7 @@ def _build_roster_note(churn_h: float, churn_a: float, it_h: int, it_a: int) -> 
 def compute_stage9_consensus_for_upcoming(
     played_df: pd.DataFrame,
     upcoming_df: pd.DataFrame,
+    league_id: str = "PL_M",
 ) -> Dict[str, Dict[str, Any]]:
     """
     Fit Wave 1 + Wave 2 original models strictly causally on `played_df`
@@ -429,24 +434,25 @@ def compute_stage9_consensus_for_upcoming(
     if played_df is None or len(played_df) == 0 or upcoming_df is None or len(upcoming_df) == 0:
         return {}
 
+    league_id = str(league_id)
     last_played = str(played_df["match_id"].iloc[-1])
     first_up = str(upcoming_df["match_id"].iloc[0])
     p_sig = round(float(pd.to_numeric(upcoming_df["p_home"], errors="coerce").fillna(0.5).sum()), 4)
-    cache_key = f"w2|{len(played_df)}|{last_played}|{len(upcoming_df)}|{first_up}|{p_sig}"
+    cache_key = f"w2|{league_id}|{len(played_df)}|{last_played}|{len(upcoming_df)}|{first_up}|{p_sig}"
     cached = _STAGE9_MEMO_CACHE.get(cache_key)
     if cached is not None:
         return {k: dict(v) for k, v in cached.items()}
 
-    enriched = _attach_boxscores_and_details(played_df)
+    enriched = _attach_boxscores_and_details(played_df, league_id=league_id)
     records = enriched.to_dict(orient="records")
 
     vortex = VortexRallyEquilibrium()
-    bio = BioLogisticHysteresis()
+    bio = BioLogisticHysteresis(league_id=league_id)
     hodge = VolleyHodgeField()
     dco = DeuceCollapseOscillator()
     cross: Optional[CrossLeagueRosterField] = None
     try:
-        cross = CrossLeagueRosterField()
+        cross = CrossLeagueRosterField(target_league=league_id)
     except Exception as exc:
         logger.warning("CrossLeagueRosterField init skipped: %s", exc)
 
@@ -459,7 +465,7 @@ def compute_stage9_consensus_for_upcoming(
 
     logistics: Optional[PlusLigaTravelLogistics] = None
     try:
-        logistics = PlusLigaTravelLogistics()
+        logistics = PlusLigaTravelLogistics(league_id=league_id)
     except Exception:
         logistics = None
 
@@ -609,7 +615,7 @@ def compute_stage9_consensus_for_upcoming(
                 "it_exp_home": it_h,
                 "it_exp_away": it_a,
                 "it_matches_ingested": it_ingested,
-                "roster_note": _build_roster_note(churn_h, churn_a, it_h, it_a),
+                "roster_note": _build_roster_note(churn_h, churn_a, it_h, it_a, league_id=league_id),
             },
             "benchmark": STAGE9_BENCHMARK_META,
         }

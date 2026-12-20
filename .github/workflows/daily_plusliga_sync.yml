@@ -39,6 +39,13 @@ jobs:
         run: |
           python deploy/sync_external_cups.py --dataset-repo "$HF_DATASET_REPO" || true
 
+      - name: Sync Italian SuperLega (IT_M 2026-27) from legavolley.it (0 PLN)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
+        run: |
+          python deploy/sync_superlega_live.py --dataset-repo "$HF_DATASET_REPO" --max-boxscores 60 || true
+
       - name: Sync PlusLiga results, re-run Glicko-2 (1C), and publish Static Space
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}

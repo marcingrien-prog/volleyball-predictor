@@ -1,0 +1,367 @@
+{
+  "metadata": {
+    "version": "1.0.0",
+    "created_for": "Italian SuperLega (IT_M) Volleyball Predictor — Bio-Logistics & Travel Matrix",
+    "cost_pln": 0.0,
+    "source": "Public geographic coordinates of Italian SuperLega Credem Banca arenas and CEV 2026-27 European opponent cities",
+    "distance_model": {
+      "domestic_road_circuity_factor": 1.24,
+      "domestic_coach_avg_speed_kmh": 78.0,
+      "domestic_boarding_buffer_h": 0.5,
+      "international_flight_threshold_km": 650.0,
+      "flight_cruise_speed_kmh": 750.0,
+      "flight_airport_overhead_h": 3.25
+    },
+    "join_keys": {
+      "clubs": "club_id (matches data_clean/matches_clean.parquet home_club_id / away_club_id)",
+      "cev_venues": "opponent_norm (matches lowercased opponent in CEV external cups overlay)"
+    }
+  },
+  "clubs": {
+    "it_m_sir_safety_perugia": {
+      "canonical_name": "Sir Susa Vim Perugia",
+      "active_2026_27": true,
+      "arena_name": "PalaBarton Energy (PalaEvangelisti)",
+      "city": "Perugia",
+      "lat": 43.1061,
+      "lon": 12.3578,
+      "capacity": 5300,
+      "altitude_m": 400,
+      "historical_venues": []
+    },
+    "it_m_itas_trentino": {
+      "canonical_name": "Itas Trentino",
+      "active_2026_27": true,
+      "arena_name": "ilT quotidiano Arena (PalaTrento)",
+      "city": "Trento",
+      "lat": 46.0467,
+      "lon": 11.1192,
+      "capacity": 4360,
+      "altitude_m": 194,
+      "historical_venues": []
+    },
+    "it_m_cucine_lube_civitanova": {
+      "canonical_name": "Cucine Lube Civitanova",
+      "active_2026_27": true,
+      "arena_name": "Eurosuole Forum",
+      "city": "Civitanova Marche",
+      "lat": 43.3064,
+      "lon": 13.7114,
+      "capacity": 4000,
+      "altitude_m": 8,
+      "historical_venues": [
+        {
+          "seasons": ["2008-09", "2009-10", "2010-11", "2011-12", "2012-13", "2013-14"],
+          "arena_name": "PalaFontescodella",
+          "city": "Macerata",
+          "lat": 43.2981,
+          "lon": 13.4533
+        }
+      ]
+    },
+    "it_m_gas_sales_bluenergy_piacenza": {
+      "canonical_name": "Gas Sales Bluenergy Piacenza",
+      "active_2026_27": true,
+      "arena_name": "PalaBancaSport",
+      "city": "Piacenza",
+      "lat": 45.0353,
+      "lon": 9.7136,
+      "capacity": 3700,
+      "altitude_m": 61,
+      "historical_venues": []
+    },
+    "it_m_powervolley_milano": {
+      "canonical_name": "Allianz Milano",
+      "active_2026_27": true,
+      "arena_name": "Allianz Cloud (PalaLido)",
+      "city": "Milano",
+      "lat": 45.4792,
+      "lon": 9.1464,
+      "capacity": 5420,
+      "altitude_m": 122,
+      "secondary_arena": {
+        "arena_name": "Unipol Forum",
+        "lat": 45.4017,
+        "lon": 9.1419,
+        "capacity": 12700
+      },
+      "historical_venues": []
+    },
+    "it_m_verona_volley": {
+      "canonical_name": "Rana Verona",
+      "active_2026_27": true,
+      "arena_name": "Pala AGSM AIM (PalaOlimpia)",
+      "city": "Verona",
+      "lat": 45.4353,
+      "lon": 10.9678,
+      "capacity": 5350,
+      "altitude_m": 59,
+      "historical_venues": []
+    },
+    "it_m_modena_volley": {
+      "canonical_name": "Valsa Group Modena",
+      "active_2026_27": true,
+      "arena_name": "PalaPanini",
+      "city": "Modena",
+      "lat": 44.6367,
+      "lon": 10.9589,
+      "capacity": 4968,
+      "altitude_m": 34,
+      "historical_venues": []
+    },
+    "it_m_vero_volley_monza": {
+      "canonical_name": "Mint Vero Volley Monza",
+      "active_2026_27": true,
+      "arena_name": "Opiquad Arena (Arena di Monza)",
+      "city": "Monza",
+      "lat": 45.5881,
+      "lon": 9.3025,
+      "capacity": 4500,
+      "altitude_m": 162,
+      "historical_venues": []
+    },
+    "it_m_pallavolo_padova": {
+      "canonical_name": "Sonepar Padova",
+      "active_2026_27": true,
+      "arena_name": "Kioene Arena (PalaFabris)",
+      "city": "Padova",
+      "lat": 45.4192,
+      "lon": 11.9197,
+      "capacity": 3916,
+      "altitude_m": 12,
+      "historical_venues": []
+    },
+    "it_m_top_volley_latina_cisterna_volley": {
+      "canonical_name": "Cisterna Volley",
+      "active_2026_27": true,
+      "arena_name": "Palasport di Cisterna di Latina",
+      "city": "Cisterna di Latina",
+      "lat": 41.5881,
+      "lon": 12.8317,
+      "capacity": 7047,
+      "altitude_m": 77,
+      "historical_venues": [
+        {
+          "seasons": ["2009-10", "2010-11", "2011-12", "2012-13", "2013-14", "2014-15", "2015-16", "2016-17", "2017-18", "2018-19"],
+          "arena_name": "PalaBianchini",
+          "city": "Latina",
+          "lat": 41.4667,
+          "lon": 12.9036
+        }
+      ]
+    },
+    "it_m_cuneo_volley": {
+      "canonical_name": "MA Acqua S.Bernardo Cuneo",
+      "active_2026_27": true,
+      "arena_name": "Palasport di Cuneo (PalaCastagnaretta)",
+      "city": "Cuneo",
+      "lat": 44.3653,
+      "lon": 7.5150,
+      "capacity": 4700,
+      "altitude_m": 534,
+      "historical_venues": []
+    },
+    "it_m_tinet_prata_di_pordenone": {
+      "team_name": "Tinet Prata di Pordenone",
+      "city": "Prata di Pordenone",
+      "arena": "PalaPrata",
+      "lat": 45.8936,
+      "lon": 12.5878,
+      "capacity": 1600,
+      "altitude_m": 17,
+      "active_2026_27": true,
+      "historical_venues": {}
+    },
+    "it_m_m_g_grottazzolina": {
+      "canonical_name": "Yuasa Battery Grottazzolina",
+      "active_2026_27": true,
+      "arena_name": "PalaSavelli",
+      "city": "Porto San Giorgio",
+      "lat": 43.1886,
+      "lon": 13.7908,
+      "capacity": 3800,
+      "altitude_m": 4,
+      "historical_venues": [
+        {
+          "seasons": ["2016-17", "2017-18", "2018-19", "2022-23", "2023-24"],
+          "arena_name": "PalaGrotta",
+          "city": "Grottazzolina",
+          "lat": 43.1103,
+          "lon": 13.6008
+        }
+      ]
+    },
+    "it_m_prisma_taranto_volley": {
+      "canonical_name": "Gioiella Prisma Taranto",
+      "active_2026_27": false,
+      "arena_name": "PalaMazzola",
+      "city": "Taranto",
+      "lat": 40.4642,
+      "lon": 17.2603,
+      "capacity": 5000,
+      "altitude_m": 15,
+      "historical_venues": []
+    },
+    "it_m_porto_robur_costa_ravenna": {
+      "canonical_name": "Consar Ravenna",
+      "active_2026_27": false,
+      "arena_name": "Pala De André",
+      "city": "Ravenna",
+      "lat": 44.4267,
+      "lon": 12.2261,
+      "capacity": 3500,
+      "altitude_m": 4,
+      "historical_venues": []
+    },
+    "it_m_atlantide_pallavolo_brescia": {
+      "canonical_name": "Gruppo Consoli Sferc Brescia",
+      "active_2026_27": false,
+      "arena_name": "Centro Sportivo San Filippo",
+      "city": "Brescia",
+      "lat": 45.5528,
+      "lon": 10.1939,
+      "capacity": 2500,
+      "altitude_m": 149,
+      "historical_venues": []
+    },
+    "it_m_emma_villas_siena": {
+      "canonical_name": "Emma Villas Siena",
+      "active_2026_27": false,
+      "arena_name": "PalaEstra",
+      "city": "Siena",
+      "lat": 43.3322,
+      "lon": 11.3208,
+      "capacity": 5070,
+      "altitude_m": 322,
+      "historical_venues": []
+    }
+  },
+  "cev_venues_2026_27": {
+    "aluron cmc warta zawiercie": {
+      "club_name": "Aluron CMC Warta Zawiercie",
+      "city": "Zawiercie",
+      "country": "PL",
+      "lat": 50.4878,
+      "lon": 19.4239,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "pge projekt warszawa": {
+      "club_name": "PGE Projekt Warszawa",
+      "city": "Warszawa",
+      "country": "PL",
+      "lat": 52.2225,
+      "lon": 21.0419,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "bogdanka luk lublin": {
+      "club_name": "BOGDANKA LUK Lublin",
+      "city": "Lublin",
+      "country": "PL",
+      "lat": 51.2367,
+      "lon": 22.5256,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "asseco resovia rzeszow": {
+      "club_name": "Asseco Resovia Rzeszów",
+      "city": "Rzeszów",
+      "country": "PL",
+      "lat": 50.0322,
+      "lon": 22.0014,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "berlin recycling volleys": {
+      "club_name": "Berlin Recycling Volleys",
+      "city": "Berlin",
+      "country": "DE",
+      "lat": 52.5444,
+      "lon": 13.4044,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "svg luneburg": {
+      "club_name": "SVG Lüneburg",
+      "city": "Lüneburg",
+      "country": "DE",
+      "lat": 53.2464,
+      "lon": 10.4115,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "halkbank ankara": {
+      "club_name": "Halkbank Ankara",
+      "city": "Ankara",
+      "country": "TR",
+      "lat": 39.9334,
+      "lon": 32.8597,
+      "timezone_offset_vs_cet_h": 2.0,
+      "transport_mode": "flight_medium"
+    },
+    "ziraat bankkart ankara": {
+      "club_name": "Ziraat Bankkart Ankara",
+      "city": "Ankara",
+      "country": "TR",
+      "lat": 39.9334,
+      "lon": 32.8597,
+      "timezone_offset_vs_cet_h": 2.0,
+      "transport_mode": "flight_medium"
+    },
+    "tours vb": {
+      "club_name": "Tours VB",
+      "city": "Tours",
+      "country": "FR",
+      "lat": 47.3941,
+      "lon": 0.6848,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "knack roeselare": {
+      "club_name": "Knack Roeselare",
+      "city": "Roeselare",
+      "country": "BE",
+      "lat": 50.9465,
+      "lon": 3.1227,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "olympiacos piraeus": {
+      "club_name": "Olympiacos Piraeus",
+      "city": "Piraeus",
+      "country": "GR",
+      "lat": 37.9430,
+      "lon": 23.6469,
+      "timezone_offset_vs_cet_h": 1.0,
+      "transport_mode": "flight_short"
+    },
+    "guaguas las palmas": {
+      "club_name": "Guaguas Las Palmas",
+      "city": "Las Palmas de Gran Canaria",
+      "country": "ES",
+      "lat": 28.1235,
+      "lon": -15.4363,
+      "timezone_offset_vs_cet_h": -1.0,
+      "transport_mode": "flight_long_haul"
+    }
+  },
+  "neutral_venues": {
+    "unipol_arena_bologna": {
+      "arena_name": "Unipol Arena",
+      "city": "Casalecchio di Reno (Bologna)",
+      "lat": 44.4867,
+      "lon": 11.2464,
+      "capacity": 11000,
+      "events": ["Del Monte Coppa Italia SuperLega Final Four 2026", "Del Monte Coppa Italia SuperLega Final Four 2027"]
+    },
+    "palatrieste_supercoppa": {
+      "arena_name": "PalaTrieste",
+      "city": "Trieste",
+      "lat": 45.6231,
+      "lon": 13.7928,
+      "capacity": 6943,
+      "events": ["Del Monte Supercoppa Italiana 2026"]
+    }
+  }
+}

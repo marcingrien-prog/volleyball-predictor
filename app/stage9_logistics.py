@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 MATRIX_PATH = Path(__file__).resolve().parent / "data" / "arena_travel_matrix.json"
+MATRIX_PATH_IT = Path(__file__).resolve().parent / "data" / "arena_travel_matrix_it.json"
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -28,19 +29,29 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 
 class PlusLigaTravelLogistics:
-    def __init__(self, matrix_path: Path = MATRIX_PATH) -> None:
-        raw = json.loads(matrix_path.read_text(encoding="utf-8"))
-        self.meta = raw["metadata"]
-        self.clubs: Dict[str, Dict[str, Any]] = raw["clubs"]
-        self.cev_venues: Dict[str, Dict[str, Any]] = raw["cev_venues_2026_27"]
-        self.neutral_venues: Dict[str, Dict[str, Any]] = raw["neutral_venues"]
-        dm = self.meta["distance_model"]
-        self.road_circuity = float(dm["domestic_road_circuity_factor"])
-        self.coach_speed = float(dm["domestic_coach_avg_speed_kmh"])
-        self.coach_buffer_h = float(dm["domestic_boarding_buffer_h"])
-        self.flight_thresh = float(dm["international_flight_threshold_km"])
-        self.flight_speed = float(dm["flight_cruise_speed_kmh"])
-        self.flight_overhead_h = float(dm["flight_airport_overhead_h"])
+    def __init__(self, matrix_path: Optional[Path] = None, league_id: str = "PL_M") -> None:
+        self.league_id = str(league_id)
+        if matrix_path is None:
+            resolved_path = MATRIX_PATH_IT if self.league_id == "IT_M" else MATRIX_PATH
+        else:
+            resolved_path = Path(matrix_path)
+
+        if resolved_path.exists():
+            raw = json.loads(resolved_path.read_text(encoding="utf-8"))
+        else:
+            raw = {}
+
+        self.meta: Dict[str, Any] = raw.get("metadata", {})
+        self.clubs: Dict[str, Dict[str, Any]] = raw.get("clubs", {})
+        self.cev_venues: Dict[str, Dict[str, Any]] = raw.get("cev_venues_2026_27", {})
+        self.neutral_venues: Dict[str, Dict[str, Any]] = raw.get("neutral_venues", {})
+        dm = self.meta.get("distance_model", {})
+        self.road_circuity = float(dm.get("domestic_road_circuity_factor", 1.24))
+        self.coach_speed = float(dm.get("domestic_coach_avg_speed_kmh", 74.0))
+        self.coach_buffer_h = float(dm.get("domestic_boarding_buffer_h", 0.5))
+        self.flight_thresh = float(dm.get("international_flight_threshold_km", 650.0))
+        self.flight_speed = float(dm.get("flight_cruise_speed_kmh", 750.0))
+        self.flight_overhead_h = float(dm.get("flight_airport_overhead_h", 3.25))
 
     def get_club_coords(self, club_id: str, season: Optional[str] = None) -> Optional[Tuple[float, float]]:
         info = self.clubs.get(club_id)

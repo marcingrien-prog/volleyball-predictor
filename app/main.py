@@ -76,11 +76,21 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         return {"ok": True, "pin_required": bool(service.config.app_pin)}
 
     @app.get("/api/bootstrap")
-    def api_bootstrap():
+    def api_bootstrap(league: str = Query(default="PL_M")):
+        if league.upper() == "IT_M":
+            from app.it_service import build_it_m_bootstrap
+            return build_it_m_bootstrap()
         return service.get_bootstrap()
 
     @app.get("/api/match/{match_id}")
-    def api_match_detail(match_id: str):
+    def api_match_detail(match_id: str, league: str = Query(default="")):
+        if league.upper() == "IT_M" or match_id.startswith("IT_M_"):
+            from app.it_service import build_it_m_bootstrap
+            boot = build_it_m_bootstrap()
+            det = (boot.get("match_details") or {}).get(match_id)
+            if not det:
+                raise HTTPException(status_code=404, detail=f"Match {match_id} not found in IT_M")
+            return det
         try:
             return service.get_match_detail(match_id)
         except KeyError as exc:

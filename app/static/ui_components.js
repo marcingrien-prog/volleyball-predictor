@@ -7,7 +7,7 @@
    - True 3-Modal Gaussian Density Curve (SVG + 60 FPS ClipPath O/U slider)
    ========================================================================== */
 
-export const ASSET_VERSION = "7.16";
+export const ASSET_VERSION = "7.17";
 
 export const CLUB_BRANDING = {
   pl_m_luk_lublin: {
@@ -121,6 +121,111 @@ export const CLUB_BRANDING = {
     accent: "#16A34A",
     arena: "Szopienice · Katowice",
     keywords: ["katowice", "gks"],
+  },
+  // ── Italian SuperLega (IT_M 2026-27) ──
+  it_m_sir_safety_perugia: {
+    short: "Sir Perugia",
+    code: "PER",
+    primary: "#F59E0B",
+    accent: "#1E293B",
+    arena: "PalaBarton · Perugia",
+    keywords: ["perugia", "sir safety", "susa"],
+  },
+  it_m_itas_trentino: {
+    short: "Itas Trentino",
+    code: "TRE",
+    primary: "#38BDF8",
+    accent: "#FACC15",
+    arena: "ilT Quotidiano Arena · Trento",
+    keywords: ["trentino", "trento", "itas"],
+  },
+  it_m_cucine_lube_civitanova: {
+    short: "Lube Civitanova",
+    code: "LUB",
+    primary: "#E11D48",
+    accent: "#F8FAFC",
+    arena: "Eurosuole Forum · Civitanova",
+    keywords: ["civitanova", "lube", "cucine"],
+  },
+  it_m_gas_sales_bluenergy_piacenza: {
+    short: "Piacenza",
+    code: "PIA",
+    primary: "#EF4444",
+    accent: "#38BDF8",
+    arena: "PalabancaSport · Piacenza",
+    keywords: ["piacenza", "gas sales", "bluenergy"],
+  },
+  it_m_powervolley_milano: {
+    short: "Allianz Milano",
+    code: "MIL",
+    primary: "#2563EB",
+    accent: "#F8FAFC",
+    arena: "Allianz Cloud · Mediolan",
+    keywords: ["milano", "allianz", "powervolley"],
+  },
+  it_m_verona_volley: {
+    short: "Rana Verona",
+    code: "VER",
+    primary: "#0284C7",
+    accent: "#FACC15",
+    arena: "Pala AGSM AIM · Werona",
+    keywords: ["verona", "rana"],
+  },
+  it_m_modena_volley: {
+    short: "Modena Volley",
+    code: "MOD",
+    primary: "#FACC15",
+    accent: "#2563EB",
+    arena: "PalaPanini · Modena",
+    keywords: ["modena", "valsa"],
+  },
+  it_m_vero_volley_monza: {
+    short: "Monza",
+    code: "MON",
+    primary: "#3B82F6",
+    accent: "#F43F5E",
+    arena: "Opiquad Arena · Monza",
+    keywords: ["monza", "vero volley", "mint"],
+  },
+  it_m_pallavolo_padova: {
+    short: "Padova",
+    code: "PAD",
+    primary: "#1E40AF",
+    accent: "#F8FAFC",
+    arena: "Kioene Arena · Padwa",
+    keywords: ["padova", "sonepar", "kioene"],
+  },
+  it_m_top_volley_latina_cisterna_volley: {
+    short: "Cisterna",
+    code: "CIS",
+    primary: "#0EA5E9",
+    accent: "#F8FAFC",
+    arena: "Palasport · Cisterna",
+    keywords: ["cisterna", "latina"],
+  },
+  it_m_cuneo_volley: {
+    short: "Cuneo Volley",
+    code: "CUN",
+    primary: "#0284C7",
+    accent: "#E2E8F0",
+    arena: "PalaSport · Cuneo",
+    keywords: ["cuneo", "sant'anna", "ma acqua"],
+  },
+  it_m_tinet_prata_di_pordenone: {
+    short: "Prata Pordenone",
+    code: "PRA",
+    primary: "#F59E0B",
+    accent: "#0EA5E9",
+    arena: "PalaPrata · Pordenone",
+    keywords: ["prata", "pordenone", "tinet"],
+  },
+  it_m_m_g_grottazzolina: {
+    short: "Grottazzolina",
+    code: "GRO",
+    primary: "#1D4ED8",
+    accent: "#F8FAFC",
+    arena: "PalaSavelli · Porto San Giorgio",
+    keywords: ["grottazzolina", "yuasa"],
   },
 };
 
