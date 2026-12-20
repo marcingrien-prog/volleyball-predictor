@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.13";
+} from "./static_engine.js?v=7.14";
 import {
   getClubMeta,
   shortClubName,
@@ -19,9 +19,9 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.13";
+} from "./ui_components.js?v=7.14";
 
-const BUNDLE_VERSION = "7.13";
+const BUNDLE_VERSION = "7.14";
 let staticEngine = null;
 
 function _loadSavedTaxRate() {
@@ -1398,8 +1398,10 @@ function renderDetailView() {
     : "Surowa 1C";
 
   const fabCount = document.getElementById("shock-fab-count");
-  fabCount.textContent = String(shockCount);
-  fabCount.classList.toggle("hidden", shockCount === 0);
+  if (fabCount) {
+    fabCount.textContent = String(shockCount);
+    fabCount.classList.toggle("hidden", shockCount === 0);
+  }
 
   const hp = m.home_profile || {};
   const ap = m.away_profile || {};
@@ -1872,7 +1874,7 @@ function renderDetailView() {
 // ── Shock Bottom Sheet ──────────────────────────────────────────────────────
 
 function openShockSheet() {
-  if (!state.detailData) return;
+  if (!state.detailData || !document.getElementById("modal-shock")) return;
   document.getElementById("shock-tab-home").textContent = `Gosp: ${shortTeam(state.detailData.home_team)}`;
   document.getElementById("shock-tab-away").textContent = `Gość: ${shortTeam(state.detailData.away_team)}`;
   document.getElementById("shock-allow-stack").checked = state.shockDraft.allowStack;
