@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.12";
+} from "./static_engine.js?v=7.13";
 import {
   getClubMeta,
   shortClubName,
@@ -19,9 +19,9 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.12";
+} from "./ui_components.js?v=7.13";
 
-const BUNDLE_VERSION = "7.12";
+const BUNDLE_VERSION = "7.13";
 let staticEngine = null;
 
 function _loadSavedTaxRate() {
@@ -480,8 +480,35 @@ function renderCurrentView() {
 
 // ── Screen 1: Upcoming Matches List ─────────────────────────────────────────
 
+function _todayLocalIso(now = new Date()) {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function isMatchPast(m, now = new Date()) {
+  const ds = String(m?.date || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) return false;
+  const todayIso = _todayLocalIso(now);
+  if (ds < todayIso) return true;
+  if (ds > todayIso) return false;
+  // Same day: hide once kickoff + 2h 45m has elapsed (match finished, awaiting sync)
+  const tm = String(m?.time || "").trim();
+  const mt = tm.match(/^(\d{1,2}):(\d{2})$/);
+  if (!mt) return false;
+  const [y, mo, dy] = ds.split("-").map(Number);
+  const kickoff = new Date(y, mo - 1, dy, Number(mt[1]), Number(mt[2]), 0);
+  return now.getTime() > kickoff.getTime() + 165 * 60 * 1000;
+}
+
+function getUpcomingMatches() {
+  const raw = state.bootstrap?.matches || [];
+  return raw.filter((m) => !isMatchPast(m));
+}
+
 function getFilteredMatches() {
-  const all = state.bootstrap?.matches || [];
+  const all = getUpcomingMatches();
   let list = all;
 
   if (state.matchFilter === "next7" && all.length > 0) {
@@ -561,7 +588,8 @@ function renderMatchesView() {
     stripEl.classList.add("hidden");
   }
 
-  const all = state.bootstrap.matches || [];
+  const all = getUpcomingMatches();
+  const awaitingSyncCount = (state.bootstrap.matches || []).length - all.length;
   const uniqueDates = [...new Set(all.map((m) => m.date))].slice(0, 6);
   const hitCount = all.filter((m) => m.is_hit).length;
   const safeCount = all.filter((m) => !m.stage9_consensus?.risk_profile?.is_minefield).length;
@@ -746,6 +774,12 @@ function renderMatchesView() {
         </div>
       </article>
     `);
+  }
+
+  if (awaitingSyncCount > 0) {
+    htmlParts.push(
+      `<div class="muted-xs" style="text-align:center; padding:10px 4px 2px;">⏳ ${awaitingSyncCount} zakończon${awaitingSyncCount === 1 ? "y mecz czeka" : "e mecze czekają"} na automatyczną synchronizację wyników.</div>`
+    );
   }
 
   listEl.innerHTML = htmlParts.join("");
