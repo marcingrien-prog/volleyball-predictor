@@ -69,10 +69,11 @@ jobs:
             --space-repo "$HF_SPACE_REPO" \
             --dataset-repo "$HF_DATASET_REPO" || true
 
-      - name: Send 0-PLN Post-Sync Push Alert (WhatsApp / Telegram / Discord, NOOP if unconfigured)
+      - name: Send 0-PLN Post-Sync Push Alert (ntfy.sh / WhatsApp / Telegram / Discord, NOOP if unconfigured)
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           WHATSAPP_PHONE: ${{ secrets.WHATSAPP_PHONE }}
           WHATSAPP_CALLMEBOT_KEY: ${{ secrets.WHATSAPP_CALLMEBOT_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

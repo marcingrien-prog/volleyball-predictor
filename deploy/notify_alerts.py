@@ -119,15 +119,36 @@ def send_discord_webhook(text: str, webhook_url: str, timeout: int = 15) -> bool
         return 200 <= resp.status < 300
 
 
-def dispatch_message(text: str, dry_run: bool = False) -> Dict[str, bool]:
+def send_ntfy_push(text: str, topic: str, title: str = "PlusLiga · Analiza AI", click_url: str = PWA_BASE_URL, timeout: int = 15) -> bool:
+    """100% free, zero-registration push via https://ntfy.sh/<topic> (official Android/iOS ntfy app)."""
+    clean_topic = topic.strip().strip("/")
+    url = clean_topic if clean_topic.startswith("http") else f"https://ntfy.sh/{urllib.parse.quote(clean_topic)}"
+    req = urllib.request.Request(
+        url,
+        data=text.encode("utf-8"),
+        headers={
+            "Title": title,
+            "Click": click_url,
+            "Tags": "volleyball",
+            "User-Agent": "PlusLigaPredictor/7.16",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return 200 <= resp.status < 300
+
+
+def dispatch_message(text: str, dry_run: bool = False, title: str = "PlusLiga · Analiza AI", click_url: str = PWA_BASE_URL) -> Dict[str, bool]:
     """Send `text` to all configured zero-cost channels."""
     wa_phone = os.environ.get("WHATSAPP_PHONE", "").strip()
     wa_key = os.environ.get("WHATSAPP_CALLMEBOT_KEY", "").strip()
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     dc_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    ntfy_topic = os.environ.get("NTFY_TOPIC", "").strip()
 
     configured = {
+        "ntfy": bool(ntfy_topic),
         "whatsapp": bool(wa_phone and wa_key),
         "telegram": bool(tg_token and tg_chat),
         "discord": bool(dc_url),
@@ -139,6 +160,12 @@ def dispatch_message(text: str, dry_run: bool = False) -> Dict[str, bool]:
         return {k: True for k, v in configured.items() if v}
 
     results: Dict[str, bool] = {}
+    if configured["ntfy"]:
+        try:
+            results["ntfy"] = send_ntfy_push(text, ntfy_topic, title=title, click_url=click_url)
+        except Exception as exc:
+            print(f"[ALERTS] ntfy error: {exc}")
+            results["ntfy"] = False
     if configured["whatsapp"]:
         try:
             results["whatsapp"] = send_whatsapp_callmebot(text, wa_phone, wa_key)
@@ -238,9 +265,39 @@ def build_prematch_alerts(
     return alerts
 
 
+def build_matchday_digest(preds_parquet: Optional[Path] = None) -> List[Dict[str, str]]:
+    """Build 1 concise daily matchday digest for today's PlusLiga games (deduplicated per date)."""
+    import pandas as pd
+
+    p_path = preds_parquet or (PROJECT_ROOT / "outputs" / "stage3" / "live" / "pl_m_2026_27_live_predictions.parquet")
+    if not p_path.exists():
+        return []
+    df = pd.read_parquet(p_path)
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    sub = df.loc[df["date"].astype(str) == today].copy()
+    if sub.empty:
+        return []
+    sub = sub.sort_values(["time", "match_id"]) if "time" in sub.columns else sub.sort_values(["match_id"])
+    lines = [f"Dzisiejsze mecze PlusLigi ({today}):"]
+    for _, r in sub.iterrows():
+        ht = str(r.get("home_team") or "")
+        at = str(r.get("away_team") or "")
+        tm = str(r.get("time") or "")
+        ph = float(r.get("p_home") or 0.5)
+        fav = ht if ph >= 0.5 else at
+        fav_pct = round(max(ph, 1.0 - ph) * 100)
+        top_sc = str(r.get("top_exact_score") or "")
+        p5 = float(r.get("p_5sets") or 0.0)
+        tag = "🟢 Pewny" if fav_pct >= 72 else ("🔥 TB?" if p5 >= 0.25 else "⚖️ Równy")
+        lines.append(f"• {tm} {ht} – {at}: {tag} {fav} {fav_pct}% ({top_sc})")
+    lines.append(f"Otwórz aplikację: {PWA_BASE_URL}")
+    sig = _make_hash("matchday_digest", [today, str(len(sub))])
+    return [{"event_hash": sig, "kind": "matchday_digest", "match_id": f"DAY_{today}", "text": "\n".join(lines)}]
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="100% FREE Multi-Channel Push Alerts (WhatsApp/Telegram/Discord)")
-    parser.add_argument("--event", choices=["prematch", "results_sync"], default="prematch")
+    parser = argparse.ArgumentParser(description="100% FREE Multi-Channel Push Alerts (ntfy.sh/WhatsApp/Telegram/Discord)")
+    parser.add_argument("--event", choices=["prematch", "matchday_digest", "results_sync"], default="prematch")
     parser.add_argument("--results-summary", default="", help="Optional summary line for results_sync event")
     parser.add_argument("--min-shift-pp", type=float, default=4.0)
     parser.add_argument("--dataset-repo", default=os.environ.get("HF_DATASET_REPO", ""))
@@ -249,12 +306,13 @@ def main() -> None:
     args = parser.parse_args()
 
     has_any_channel = bool(
-        (os.environ.get("WHATSAPP_PHONE", "").strip() and os.environ.get("WHATSAPP_CALLMEBOT_KEY", "").strip())
+        os.environ.get("NTFY_TOPIC", "").strip()
+        or (os.environ.get("WHATSAPP_PHONE", "").strip() and os.environ.get("WHATSAPP_CALLMEBOT_KEY", "").strip())
         or (os.environ.get("TELEGRAM_BOT_TOKEN", "").strip() and os.environ.get("TELEGRAM_CHAT_ID", "").strip())
         or os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
     )
     if not has_any_channel and not args.dry_run:
-        print("[ALERTS] Brak skonfigurowanych sekretów powiadomień (WhatsApp/Telegram/Discord) — NOOP.")
+        print("[ALERTS] Brak skonfigurowanych sekretów powiadomień (ntfy/WhatsApp/Telegram/Discord) — NOOP.")
         return
 
     token = (args.token or "").strip().strip('"').strip("'")
@@ -272,6 +330,8 @@ def main() -> None:
 
     if args.event == "prematch":
         to_send = [a for a in build_prematch_alerts(min_shift_pp=args.min_shift_pp) if a["event_hash"] not in sent_hashes]
+    elif args.event == "matchday_digest":
+        to_send = [a for a in build_matchday_digest() if a["event_hash"] not in sent_hashes]
     elif args.event == "results_sync" and args.results_summary.strip():
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         sig = _make_hash("results_sync", [today, args.results_summary.strip()[:80]])

@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.15";
+} from "./static_engine.js?v=7.16";
 import {
   getClubMeta,
   shortClubName,
@@ -26,9 +26,9 @@ import {
   renderGhostCrest,
   renderAccuracyRingSvg,
   resolveMatchPalette,
-} from "./ui_components.js?v=7.15";
+} from "./ui_components.js?v=7.16";
 
-const BUNDLE_VERSION = "7.15";
+const BUNDLE_VERSION = "7.16";
 let staticEngine = null;
 
 function _loadSavedTaxRate() {
@@ -462,7 +462,7 @@ function updateViewVisibility() {
       matches: `PlusLiga <span class="title-dot">·</span> <span class="title-stage">Analiza</span>`,
       ranking: `Ranking <span class="title-dot">·</span> <span class="title-stage">PlusLiga</span>`,
       ev: `Analiza <span class="title-dot">·</span> <span class="title-stage">PlusLiga</span>`,
-      ledger: `Dziennik <span class="title-dot">·</span> <span class="title-stage">Historia</span>`,
+      ledger: `Dziennik <span class="title-dot">·</span> <span class="title-stage">Ty vs Model</span>`,
     };
     topTitle.innerHTML = titles[state.activeTab] || titles.matches;
     topSub.classList.add("hidden");
@@ -651,6 +651,94 @@ function renderMatchesView() {
     return { badge, useAi, pH, pA, pRawH: m.p_home };
   };
 
+  // Optional "Ściąga Kolejki" (3-shelf quick briefing for next round)
+  let cheatSheetHtml = "";
+  if (state.matchFilter === "all" && !state.matchSearch.trim() && filtered.length >= 3) {
+    const roundSlice = filtered.slice(0, 7);
+    const surePicks = [];
+    const tightPicks = [];
+    const minePicks = [];
+
+    for (const m of roundSlice) {
+      const { pH, pA } = getCardProbs(m);
+      const favP = Math.max(pH, pA);
+      const rp = m.stage9_consensus?.risk_profile;
+      const tb = Number(m.p_5sets ?? 0);
+      if (rp?.tier === "minefield" || Number(rp?.error_risk_score || 0) >= 35) {
+        minePicks.push({ m, pH, pA, favP, tb, rp });
+      } else if (rp?.tier === "clean" || favP >= 0.72) {
+        surePicks.push({ m, pH, pA, favP, tb, rp });
+      } else {
+        tightPicks.push({ m, pH, pA, favP, tb, rp });
+      }
+    }
+    surePicks.sort((a, b) => b.favP - a.favP);
+    tightPicks.sort((a, b) => b.tb - a.tb);
+    minePicks.sort((a, b) => Number(b.rp?.error_risk_score || 0) - Number(a.rp?.error_risk_score || 0));
+
+    const renderShelfRow = (item, kind) => {
+      const { m, pH, pA, favP, tb, rp } = item;
+      const hS = shortClubName(m.home_club_id, m.home_team);
+      const aS = shortClubName(m.away_club_id, m.away_team);
+      const favCode = pH >= pA ? getClubMeta(m.home_club_id, m.home_team).code : getClubMeta(m.away_club_id, m.away_team).code;
+      const rightPill =
+        kind === "sure"
+          ? `<span class="cs-pill sure">${esc(favCode)} ${Math.round(favP * 100)}% · ${esc(m.top_exact_score || "3:0")}</span>`
+          : kind === "tight"
+          ? `<span class="cs-pill tight">${Math.round(pH * 100)}:${Math.round(pA * 100)} · TB ${Math.round(tb * 100)}%</span>`
+          : `<span class="cs-pill mine">Ryzyko ${Math.round(rp?.error_risk_score || 40)}%</span>`;
+      return `
+        <div class="cs-row" data-match-id="${esc(m.match_id)}">
+          <div class="cs-teams">
+            ${renderClubBadge(m.home_club_id, m.home_team, "xs")}
+            ${renderClubBadge(m.away_club_id, m.away_team, "xs")}
+            <span class="cs-names">${esc(hS)} <span class="muted-xs">vs</span> ${esc(aS)}</span>
+          </div>
+          ${rightPill}
+        </div>
+      `;
+    };
+
+    const shelves = [];
+    if (surePicks.length) {
+      shelves.push(`
+        <div class="cs-shelf sure">
+          <div class="cs-shelf-head"><span class="cs-dot sure"></span>PEWNIAKI KOLEJKI <span class="cs-sub">(wysoka zgodność)</span></div>
+          ${surePicks.slice(0, 3).map((x) => renderShelfRow(x, "sure")).join("")}
+        </div>
+      `);
+    }
+    if (tightPicks.length) {
+      shelves.push(`
+        <div class="cs-shelf tight">
+          <div class="cs-shelf-head">${renderSportIcon("flame", 12)} ZACIĘTE / TIE-BREAK</div>
+          ${tightPicks.slice(0, 2).map((x) => renderShelfRow(x, "tight")).join("")}
+        </div>
+      `);
+    }
+    if (minePicks.length) {
+      shelves.push(`
+        <div class="cs-shelf mine">
+          <div class="cs-shelf-head"><span class="cs-dot mine"></span>MINY DO OMINIĘCIA</div>
+          ${minePicks.slice(0, 2).map((x) => renderShelfRow(x, "mine")).join("")}
+        </div>
+      `);
+    }
+    if (shelves.length) {
+      cheatSheetHtml = `
+        <details class="card glass-drawer cheat-sheet-card">
+          <summary class="glass-drawer-summary">
+            <span class="drawer-title">${renderSportIcon("ai", 15)} Ściąga Najbliższej Kolejki <span class="cs-count-badge">${roundSlice.length} meczów</span></span>
+            <span class="det-chev">⌄</span>
+          </summary>
+          <div class="glass-drawer-body detail-stack" style="gap:9px;">
+            ${shelves.join("")}
+          </div>
+        </details>
+      `;
+    }
+  }
+
   // Optional Broadcast Featured "HIT KOLEJKI" card at top of unfiltered list
   let featuredHtml = "";
   let featuredId = null;
@@ -709,6 +797,7 @@ function renderMatchesView() {
 
   // Group remaining matches cleanly by day header
   let htmlParts = [];
+  if (cheatSheetHtml) htmlParts.push(cheatSheetHtml);
   if (featuredHtml) htmlParts.push(featuredHtml);
   let lastDate = null;
 
@@ -1770,6 +1859,7 @@ function renderDetailView() {
       }
       ${renderExactBarsMatrix(activeExactScores, m.home_club_id, m.home_team, m.away_club_id, m.away_team)}
       ${dcoPsychHtml}
+      ${renderDetailTyperStrip(m, cur)}
     </section>
 
     <!-- 4. PRZEWIDYWANE ROZŁOŻENIE SETOWE (3 / 4 / 5 setów) -->
@@ -2027,6 +2117,14 @@ function renderDetailView() {
     });
   });
 
+  container.querySelectorAll("[data-typer-score]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      saveTyperPick(m, btn.dataset.typerScore, cur);
+      renderDetailView();
+      showToast(`Zapisano Twój typ: ${btn.dataset.typerScore}`);
+    });
+  });
+
   document.getElementById("btn-run-ai-now")?.addEventListener("click", async (ev) => {
     const b = ev.currentTarget;
     b.disabled = true;
@@ -2197,13 +2295,213 @@ function renderRankingView() {
   document.querySelectorAll("[data-ranking-sub]").forEach((b) => {
     b.classList.toggle("active", b.dataset.rankingSub === state.rankingSubtab);
   });
-  document.getElementById("ranking-table-panel").classList.toggle("hidden", state.rankingSubtab !== "table");
-  document.getElementById("ranking-accuracy-panel").classList.toggle("hidden", state.rankingSubtab !== "accuracy");
-  document.getElementById("ranking-result-panel").classList.toggle("hidden", state.rankingSubtab !== "add-result");
+  document.getElementById("ranking-table-panel")?.classList.toggle("hidden", state.rankingSubtab !== "table");
+  document.getElementById("ranking-playoff-panel")?.classList.toggle("hidden", state.rankingSubtab !== "playoff");
+  document.getElementById("ranking-accuracy-panel")?.classList.toggle("hidden", state.rankingSubtab !== "accuracy");
+  document.getElementById("ranking-result-panel")?.classList.toggle("hidden", state.rankingSubtab !== "add-result");
 
   if (state.rankingSubtab === "table") renderRankingTable();
+  if (state.rankingSubtab === "playoff") renderPlayoffPanel();
   if (state.rankingSubtab === "accuracy") renderAccuracyPanel();
   if (state.rankingSubtab === "add-result") renderAddResultPanel();
+}
+
+let _playoffSimCache = null;
+
+function runSeasonMonteCarlo(ratings, upcomingMatches, nSims = 2000) {
+  const cacheKey = `${ratings.length}_${upcomingMatches.length}_${ratings.map((r) => r.league_points).join(",")}`;
+  if (_playoffSimCache && _playoffSimCache.key === cacheKey) return _playoffSimCache.rows;
+
+  const clubs = ratings.map((r) => ({
+    club_id: r.club_id,
+    team: r.team,
+    pts0: Number(r.league_points || 0),
+    wins0: Number(r.wins || 0),
+    sf0: Number(r.sets_for || 0),
+    sa0: Number(r.sets_against || 0),
+  }));
+  const idxById = new Map(clubs.map((c, i) => [c.club_id, i]));
+  const nC = clubs.length;
+
+  // Precompute CDF for each upcoming match's 6 exact scores [3:0, 3:1, 3:2, 2:3, 1:3, 0:3]
+  const SCORE_OUTCOMES = [
+    [3, 0, 3, 0], // 3:0 -> home +3 pts, away +0
+    [3, 1, 3, 0], // 3:1 -> home +3 pts, away +0
+    [3, 2, 2, 1], // 3:2 -> home +2 pts, away +1
+    [2, 3, 1, 2], // 2:3 -> home +1 pt,  away +2
+    [1, 3, 0, 3], // 1:3 -> home +0 pts, away +3
+    [0, 3, 0, 3], // 0:3 -> home +0 pts, away +3
+  ];
+  const fixtures = [];
+  for (const m of upcomingMatches) {
+    const hi = idxById.get(m.home_club_id);
+    const ai = idxById.get(m.away_club_id);
+    if (hi == null || ai == null) continue;
+    const ex = m.exact_scores || [];
+    let probs = [0.22, 0.18, 0.12, 0.11, 0.17, 0.20];
+    if (ex.length === 6) {
+      probs = ex.map((e) => Math.max(0, Number(e.prob || 0)));
+      const s = probs.reduce((a, b) => a + b, 0) || 1;
+      probs = probs.map((p) => p / s);
+    } else if (m.p_home != null) {
+      const ph = Number(m.p_home);
+      const pa = 1 - ph;
+      probs = [ph * 0.45, ph * 0.35, ph * 0.20, pa * 0.20, pa * 0.35, pa * 0.45];
+    }
+    const cdf = [];
+    let acc = 0;
+    for (let k = 0; k < 6; k++) {
+      acc += probs[k];
+      cdf.push(acc);
+    }
+    cdf[5] = 1.0;
+    fixtures.push({ hi, ai, cdf });
+  }
+
+  // Deterministic fast Mulberry32 PRNG
+  let seed = (202627 + upcomingMatches.length * 997) >>> 0;
+  const rand = () => {
+    seed = (seed + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const sumPts = new Float64Array(nC);
+  const cntTop8 = new Int32Array(nC);
+  const cntTop4 = new Int32Array(nC);
+  const cntFirst = new Int32Array(nC);
+  const cntLast = new Int32Array(nC);
+  const order = Array.from({ length: nC }, (_, i) => i);
+
+  for (let sim = 0; sim < nSims; sim++) {
+    const pts = clubs.map((c) => c.pts0);
+    const wins = clubs.map((c) => c.wins0);
+    const sf = clubs.map((c) => c.sf0);
+    const sa = clubs.map((c) => c.sa0);
+
+    for (let f = 0; f < fixtures.length; f++) {
+      const fx = fixtures[f];
+      const u = rand();
+      let k = 0;
+      while (k < 5 && u > fx.cdf[k]) k++;
+      const [hs, as_, hp, ap] = SCORE_OUTCOMES[k];
+      pts[fx.hi] += hp;
+      pts[fx.ai] += ap;
+      sf[fx.hi] += hs;
+      sa[fx.hi] += as_;
+      sf[fx.ai] += as_;
+      sa[fx.ai] += hs;
+      if (hs > as_) wins[fx.hi] += 1;
+      else wins[fx.ai] += 1;
+    }
+
+    order.sort((a, b) => {
+      if (pts[b] !== pts[a]) return pts[b] - pts[a];
+      if (wins[b] !== wins[a]) return wins[b] - wins[a];
+      const ra = sf[a] / Math.max(sa[a], 1);
+      const rb = sf[b] / Math.max(sa[b], 1);
+      return rb - ra;
+    });
+
+    for (let rank = 0; rank < nC; rank++) {
+      const ci = order[rank];
+      sumPts[ci] += pts[ci];
+      if (rank === 0) cntFirst[ci]++;
+      if (rank < 4) cntTop4[ci]++;
+      if (rank < 8) cntTop8[ci]++;
+      if (rank === nC - 1) cntLast[ci]++;
+    }
+  }
+
+  const rows = clubs
+    .map((c, i) => ({
+      club_id: c.club_id,
+      team: c.team,
+      curPts: c.pts0,
+      avgPts: Math.round(sumPts[i] / nSims),
+      pTop8: (cntTop8[i] / nSims) * 100,
+      pTop4: (cntTop4[i] / nSims) * 100,
+      pFirst: (cntFirst[i] / nSims) * 100,
+      pLast: (cntLast[i] / nSims) * 100,
+    }))
+    .sort((a, b) => b.avgPts - a.avgPts || b.pTop8 - a.pTop8);
+
+  _playoffSimCache = { key: cacheKey, rows, nFixtures: fixtures.length };
+  return rows;
+}
+
+function renderPlayoffPanel() {
+  const el = document.getElementById("ranking-playoff-panel");
+  if (!el) return;
+  const ratings = state.bootstrap?.ratings || [];
+  const upcoming = getUpcomingMatches();
+  if (!ratings.length) {
+    el.innerHTML = `<div class="empty-state">Brak danych rankingu do symulacji.</div>`;
+    return;
+  }
+  const rows = runSeasonMonteCarlo(ratings, upcoming, 2000);
+  const fmtP = (v) => (v > 0 && v < 1 ? "<1%" : `${Math.round(v)}%`);
+  const pillCls = (v, kind) => {
+    if (kind === "top8") return v >= 85 ? "po-hi" : v >= 45 ? "po-mid" : "po-lo";
+    if (kind === "top4") return v >= 60 ? "po-cyan" : v >= 20 ? "po-dim" : "po-lo";
+    return v >= 15 ? "po-vio" : "po-lo";
+  };
+
+  el.innerHTML = `
+    <div class="detail-stack">
+      <div class="card po-meta-card">
+        <span class="po-meta-dot"></span>
+        <span>Symulacja sezonu · <strong>2 000 przebiegów Monte Carlo</strong> · ${upcoming.length} meczów do końca</span>
+      </div>
+
+      <section class="card po-table-card">
+        <div class="po-row po-head">
+          <span>#</span>
+          <span>Klub</span>
+          <span class="po-num">Pkt</span>
+          <span class="po-num">TOP 8</span>
+          <span class="po-num">TOP 4</span>
+          <span class="po-num">1. msc</span>
+        </div>
+        ${rows
+          .map((r, idx) => {
+            const rank = idx + 1;
+            const showRel = rank >= 12 && r.pLast >= 8;
+            const cutoff = rank === 8 ? `<div class="po-cutoff-line"><span>Granica Play-Off (TOP 8)</span></div>` : "";
+            return `
+              <div class="po-row" data-filter-team="${esc(shortClubName(r.club_id, r.team))}">
+                <span class="po-rank ${rank <= 4 ? "top" : rank === 14 ? "rel" : ""}">${rank}.</span>
+                <span class="po-club">
+                  ${renderClubBadge(r.club_id, r.team, "xs")}
+                  <span class="po-club-name">${esc(shortClubName(r.club_id, r.team))}</span>
+                </span>
+                <strong class="po-pts">${r.avgPts}</strong>
+                ${
+                  showRel
+                    ? `<span class="po-rel-span"><span class="po-pill po-rel">Spadek ${Math.round(r.pLast)}%</span></span>`
+                    : `<span class="po-num"><span class="po-pill ${pillCls(r.pTop8, "top8")}">${fmtP(r.pTop8)}</span></span>
+                       <span class="po-num"><span class="po-pill ${pillCls(r.pTop4, "top4")}">${fmtP(r.pTop4)}</span></span>
+                       <span class="po-num"><span class="po-pill ${pillCls(r.pFirst, "first")}">${fmtP(r.pFirst)}</span></span>`
+                }
+              </div>
+              ${cutoff}
+            `;
+          })
+          .join("")}
+      </section>
+    </div>
+  `;
+
+  el.querySelectorAll(".po-row[data-filter-team]").forEach((row) => {
+    row.addEventListener("click", () => {
+      state.matchSearch = row.dataset.filterTeam;
+      state.matchFilter = "all";
+      const inp = document.getElementById("match-search");
+      if (inp) inp.value = state.matchSearch;
+      setActiveTab("matches");
+    });
+  });
 }
 
 function renderRankingTable() {
@@ -3699,7 +3997,279 @@ function renderEquitySvg(entries) {
   `;
 }
 
+// ── Ty vs Model AI (1-Tap Typer persisted in localStorage) ──────────────────
+
+const TYPER_STORAGE_KEY = "pl_typer_picks_v1";
+
+function loadTyperPicks() {
+  try {
+    const raw = localStorage.getItem(TYPER_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveTyperPicksMap(map) {
+  try {
+    localStorage.setItem(TYPER_STORAGE_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+function saveTyperPick(m, score, curModel = null) {
+  const picks = loadTyperPicks();
+  picks[m.match_id] = {
+    match_id: m.match_id,
+    date: m.date || "",
+    home_club_id: m.home_club_id || "",
+    away_club_id: m.away_club_id || "",
+    home_team: m.home_team || "",
+    away_team: m.away_team || "",
+    user_score: score,
+    model_score: curModel?.top_exact_score || m.top_exact_score || "3:0",
+    model_p_home: Number(curModel?.p_home ?? m.p_home ?? 0.5),
+    saved_at: new Date().toISOString(),
+  };
+  saveTyperPicksMap(picks);
+}
+
+function scoreTyperPick(predScore, actualScore) {
+  if (!predScore || !actualScore) return 0;
+  const p = String(predScore).trim();
+  const a = String(actualScore).trim();
+  if (p === a) return 3;
+  const [ph, pa] = p.split(":").map(Number);
+  const [ah, aa] = a.split(":").map(Number);
+  if (Number.isFinite(ph) && Number.isFinite(ah) && (ph > pa) === (ah > aa)) return 1;
+  return 0;
+}
+
+function renderDetailTyperStrip(m, cur) {
+  const picks = loadTyperPicks();
+  const existing = picks[m.match_id]?.user_score || "";
+  const scores = ["3:0", "3:1", "3:2", "2:3", "1:3", "0:3"];
+  return `
+    <div class="typer-inline-box">
+      <div class="typer-inline-head">
+        <span>${renderSportIcon("ai", 13)} Twój typ na mecz</span>
+        <span class="muted-xs">${existing ? `Wybrano: <strong class="c-home">${esc(existing)}</strong>` : "1 klik → Ty vs Model"}</span>
+      </div>
+      <div class="typer-chips-row">
+        ${scores
+          .map(
+            (sc) =>
+              `<button type="button" class="typer-chip ${existing === sc ? "active" : ""}" data-typer-score="${sc}">${sc}</button>`
+          )
+          .join("")}
+      </div>
+    </div>
+  `;
+}
+
 function renderLedgerView() {
+  const el = document.getElementById("ledger-content");
+  if (!el) return;
+
+  const picks = loadTyperPicks();
+  const settledMap = state.bootstrap?.settled_results || {};
+  const upcoming = getUpcomingMatches();
+
+  // Compute Head-to-Head (TY vs MODEL AI) across all settled user picks
+  let userPts = 0;
+  let modelPts = 0;
+  let userWinHits = 0;
+  let modelWinHits = 0;
+  let userExactHits = 0;
+  let modelExactHits = 0;
+  const settledList = [];
+  const pendingList = [];
+
+  for (const [mid, p] of Object.entries(picks)) {
+    const res = settledMap[mid];
+    if (res && (res.score || (res.home_sets != null && res.away_sets != null))) {
+      const actualScore = res.score || `${res.home_sets}:${res.away_sets}`;
+      const uPts = scoreTyperPick(p.user_score, actualScore);
+      const mPts = scoreTyperPick(p.model_score, actualScore);
+      userPts += uPts;
+      modelPts += mPts;
+      if (uPts >= 1) userWinHits++;
+      if (uPts === 3) userExactHits++;
+      if (mPts >= 1) modelWinHits++;
+      if (mPts === 3) modelExactHits++;
+      settledList.push({ ...p, actualScore, uPts, mPts });
+    } else {
+      pendingList.push(p);
+    }
+  }
+  settledList.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const nSettled = settledList.length;
+  const uWinPct = nSettled ? Math.round((userWinHits / nSettled) * 100) : 0;
+  const mWinPct = nSettled ? Math.round((modelWinHits / nSettled) * 100) : 0;
+  const diffPts = userPts - modelPts;
+  const leadBadge =
+    nSettled === 0
+      ? `<span class="typer-lead-pill neutral">Wytypuj pierwsze mecze poniżej!</span>`
+      : diffPts > 0
+      ? `<span class="typer-lead-pill win">● Prowadzisz +${diffPts} pkt!</span>`
+      : diffPts < 0
+      ? `<span class="typer-lead-pill lose">● Model prowadzi +${Math.abs(diffPts)} pkt</span>`
+      : `<span class="typer-lead-pill neutral">● Remis ${userPts} : ${modelPts}</span>`;
+
+  const quickMatches = upcoming.slice(0, 3);
+  const scores6 = ["3:0", "3:1", "3:2", "2:3", "1:3", "0:3"];
+
+  el.innerHTML = `
+    <!-- HERO FACE-OFF: TY vs MODEL AI -->
+    <section class="card typer-hero-card">
+      <div class="typer-duel-grid">
+        <div class="typer-side user">
+          <span class="typer-side-lbl"><span class="radar-swatch home"></span>TY</span>
+          <div class="typer-big-pts">${userPts}<span>pkt</span></div>
+          <div class="typer-side-sub">${uWinPct}% zw. · ${userExactHits} dokładnych</div>
+        </div>
+        <div class="typer-vs-hex">VS</div>
+        <div class="typer-side model">
+          <span class="typer-side-lbl">MODEL AI<span class="radar-swatch away"></span></span>
+          <div class="typer-big-pts">${modelPts}<span>pkt</span></div>
+          <div class="typer-side-sub">${mWinPct}% zw. · ${modelExactHits} dokładnych</div>
+        </div>
+      </div>
+      <div class="typer-lead-wrap">${leadBadge}</div>
+      <div class="typer-rules-note">Punktacja: <strong>+3 pkt</strong> dokładny wynik · <strong>+1 pkt</strong> zwycięzca · rozliczane automatycznie</div>
+    </section>
+
+    <!-- SZYBKIE TYPOWANIE (1 KLIK) -->
+    ${
+      quickMatches.length
+        ? `
+        <div class="details-section-label">Szybkie typowanie (${quickMatches.length} najbliższe)</div>
+        ${quickMatches
+          .map((m) => {
+            const curPick = picks[m.match_id]?.user_score || "";
+            const hS = shortClubName(m.home_club_id, m.home_team);
+            const aS = shortClubName(m.away_club_id, m.away_team);
+            return `
+              <section class="card typer-pick-card">
+                <div class="typer-pick-head">
+                  <div class="cs-teams" data-open-match="${esc(m.match_id)}" style="cursor:pointer;">
+                    ${renderClubBadge(m.home_club_id, m.home_team, "xs")}
+                    ${renderClubBadge(m.away_club_id, m.away_team, "xs")}
+                    <span class="cs-names">${esc(hS)} <span class="muted-xs">vs</span> ${esc(aS)}</span>
+                  </div>
+                  <span class="typer-model-pill">Model: ${esc(m.top_exact_score || "3:0")}</span>
+                </div>
+                <div class="typer-chips-row">
+                  ${scores6
+                    .map(
+                      (sc) =>
+                        `<button type="button" class="typer-chip ${curPick === sc ? "active" : ""}" data-quick-mid="${esc(m.match_id)}" data-quick-score="${sc}">${sc}</button>`
+                    )
+                    .join("")}
+                </div>
+              </section>
+            `;
+          })
+          .join("")}`
+        : ""
+    }
+
+    <!-- OSTATNIE ROZLICZONE -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">Ostatnie rozliczone (${nSettled})</h2>
+        <span class="card-meta">Oczekujące: ${pendingList.length}</span>
+      </div>
+      ${
+        settledList.length
+          ? `<div class="detail-stack" style="gap:8px;">
+               ${settledList
+                 .slice(0, 10)
+                 .map(
+                   (r) => `
+                 <div class="typer-settled-row">
+                   <div class="cs-teams">
+                     ${renderClubBadge(r.home_club_id, r.home_team, "xs")}
+                     ${renderClubBadge(r.away_club_id, r.away_team, "xs")}
+                     <span class="cs-names">${esc(shortClubName(r.home_club_id, r.home_team))} – ${esc(shortClubName(r.away_club_id, r.away_team))} <strong>${esc(r.actualScore)}</strong></span>
+                   </div>
+                   <div class="typer-settled-pills">
+                     <span class="typer-res-pill ${r.uPts === 3 ? "exact" : r.uPts === 1 ? "win" : "miss"}">Ty: ${esc(r.user_score)} (+${r.uPts})</span>
+                     <span class="typer-res-pill model">AI: ${esc(r.model_score)} (+${r.mPts})</span>
+                   </div>
+                 </div>`
+                 )
+                 .join("")}
+             </div>`
+          : `<div class="muted-xs" style="text-align:center; padding:10px 4px;">Gdy rozegrane zostaną wytypowane mecze, aplikacja sama rozliczy punkty Ty vs Model AI.</div>`
+      }
+    </section>
+
+    <!-- BACKUP TYPÓW (JSON) -->
+    <details class="card glass-drawer">
+      <summary class="glass-drawer-summary">
+        <span class="drawer-title">${renderSportIcon("layers", 15)} Kopia zapasowa typów (JSON)</span>
+        <span class="det-chev">⌄</span>
+      </summary>
+      <div class="glass-drawer-body">
+        <div class="ledger-tools-actions">
+          <button id="btn-typer-export" class="btn-secondary" style="padding:8px 10px; font-size:12px;">⬇ Eksportuj typy</button>
+          <button id="btn-typer-import" class="btn-secondary" style="padding:8px 10px; font-size:12px;">⬆ Importuj JSON</button>
+          <input id="inp-typer-import" type="file" accept="application/json,.json" class="hidden" />
+        </div>
+      </div>
+    </details>
+  `;
+
+  el.querySelectorAll("[data-quick-mid]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = upcoming.find((x) => x.match_id === btn.dataset.quickMid);
+      if (!m) return;
+      saveTyperPick(m, btn.dataset.quickScore);
+      renderLedgerView();
+      showToast(`Zapisano typ: ${btn.dataset.quickScore}`);
+    });
+  });
+
+  el.querySelectorAll("[data-open-match]").forEach((row) => {
+    row.addEventListener("click", () => openMatchDetail(row.dataset.openMatch));
+  });
+
+  document.getElementById("btn-typer-export")?.addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify({ picks: loadTyperPicks(), exported_at: new Date().toISOString() }, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `plusliga_typer_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("Wyeksportowano typy JSON");
+  });
+
+  document.getElementById("btn-typer-import")?.addEventListener("click", () => {
+    document.getElementById("inp-typer-import")?.click();
+  });
+
+  document.getElementById("inp-typer-import")?.addEventListener("change", async (ev) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      const incoming = data?.picks && typeof data.picks === "object" ? data.picks : data;
+      const merged = { ...loadTyperPicks(), ...incoming };
+      saveTyperPicksMap(merged);
+      renderLedgerView();
+      showToast(`Zaimportowano ${Object.keys(incoming).length} typów`);
+    } catch {
+      showToast("Nieprawidłowy plik JSON", true);
+    }
+  });
+}
+
+function _legacyRenderLedgerViewUnused() {
   const rep = state.bootstrap.ledger_report || {};
   const ov = rep.overall || {};
   const entries = state.bootstrap.ledger_entries || [];
