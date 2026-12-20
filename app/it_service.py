@@ -447,6 +447,7 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
             "exact_scores": exact_scores,
             "top_exact_score": top_sc,
             "top_exact_prob": round(top_p, 5),
+            "tp": tp_dict,
             "total_points": tp_dict,
             "is_hit": bool(is_hit),
             "is_premium_zone": bool(is_premium),

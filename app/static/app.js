@@ -1574,7 +1574,10 @@ function renderDetailView() {
   const hasAiAvail = Boolean(!isShadow && m.ai_analysis?.ai_1c?.p_home != null);
   const hasAiSnap = Boolean(hasAiAvail && state.detailModelMode === "ai");
   const cur = hasShock ? state.detailShock : hasAiSnap ? m.ai_analysis.ai_1c : m;
-  const tp = cur.tp || m.tp;
+  const tp = cur.tp || m.tp || cur.total_points || m.total_points || {
+    w3: 0.35, w4: 0.38, w5: 0.27, mu3: 138, mu4: 184, mu5: 212,
+    sd3: 8.0, sd4: 8.9, sd5: 9.9, mean: 182, median: 182, iqr_low: 160, iqr_high: 200,
+  };
   const shockCount = state.shockDraft.home.length + state.shockDraft.away.length;
   const modelMetaLabel = hasShock
     ? state.detailShock?.ai_applied
