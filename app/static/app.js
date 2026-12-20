@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.11";
+} from "./static_engine.js?v=7.12";
 import {
   getClubMeta,
   shortClubName,
@@ -19,9 +19,9 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.11";
+} from "./ui_components.js?v=7.12";
 
-const BUNDLE_VERSION = "7.11";
+const BUNDLE_VERSION = "7.12";
 let staticEngine = null;
 
 function _loadSavedTaxRate() {
@@ -426,15 +426,16 @@ function jumpToEvFromDetail(market = "ml", side = "home", line = null, shrinkMod
 
 function updateViewVisibility() {
   const inDetail = Boolean(state.detailMatchId);
-  document.getElementById("view-matches").classList.toggle("hidden", inDetail || state.activeTab !== "matches");
-  document.getElementById("view-detail").classList.toggle("hidden", !inDetail);
-  document.getElementById("view-ranking").classList.toggle("hidden", inDetail || state.activeTab !== "ranking");
-  document.getElementById("view-ev").classList.toggle("hidden", inDetail || state.activeTab !== "ev");
-  document.getElementById("view-ledger").classList.toggle("hidden", inDetail || state.activeTab !== "ledger");
+  if (state.activeTab === "ev") state.activeTab = "matches";
+  document.getElementById("view-matches")?.classList.toggle("hidden", inDetail || state.activeTab !== "matches");
+  document.getElementById("view-detail")?.classList.toggle("hidden", !inDetail);
+  document.getElementById("view-ranking")?.classList.toggle("hidden", inDetail || state.activeTab !== "ranking");
+  document.getElementById("view-ev")?.classList.toggle("hidden", true);
+  document.getElementById("view-ledger")?.classList.toggle("hidden", inDetail || state.activeTab !== "ledger");
 
-  document.getElementById("btn-back").classList.toggle("hidden", !inDetail);
-  document.getElementById("detail-fab-dock").classList.toggle("hidden", !inDetail);
-  document.getElementById("main-content").classList.toggle("with-fab", inDetail);
+  document.getElementById("btn-back")?.classList.toggle("hidden", !inDetail);
+  document.getElementById("detail-fab-dock")?.classList.toggle("hidden", true);
+  document.getElementById("main-content")?.classList.toggle("with-fab", false);
 
   const topTitle = document.getElementById("top-title");
   const topSub = document.getElementById("top-subtitle");
@@ -866,9 +867,8 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
         ${w2DiagHtml}
       </div>
 
-      <div class="s9-foot s9-foot-row">
-        <span>Walk-forward 2026-27 (N=79): Autorskie 0% Glicko <strong>72.2%</strong> · Hybryda <strong>70.9%</strong> vs 1C 67.1%</span>
-        <button class="s9-anchor-btn" data-tap-ev="hcp_m15" data-tap-side="home" data-tap-shrink="market_implied">⚖️ Zakotwicz do rynku (Market-Implied 1C) →</button>
+      <div class="s9-foot">
+        Walk-forward 2026-27 (N=79): Autorskie 0% Glicko <strong>72.2%</strong> · Hybryda <strong>70.9%</strong> vs 1C 67.1%
       </div>
     </section>
   `;
@@ -1594,7 +1594,7 @@ function renderDetailView() {
       <section class="card">
         <div class="card-header">
           <h2 class="card-title">Rynki Setowe 1C (Graj od · ${txLbl})</h2>
-          <span class="card-meta">Kliknij rynek → EV</span>
+          <span class="card-meta">Spójna macierz 1C</span>
         </div>
         <div class="mkt-1c-grid">
           <button class="mkt-1c-tile" data-tap-ev="sets_ou_35" data-tap-side="home">
@@ -1637,7 +1637,7 @@ function renderDetailView() {
       <section class="card">
         <div class="card-header">
           <h2 class="card-title">Długość Meczu (Sety)</h2>
-          <button class="mini-chip" data-tap-ev="sets_3way" data-tap-side="home">Wyceniaj 3/4/5 →</button>
+          <span class="card-meta">Rozkład 3 / 4 / 5 setów</span>
         </div>
         ${renderSetsMiniBars(cur.p_3sets, cur.p_4sets, cur.p_5sets)}
       </section>
@@ -1788,14 +1788,7 @@ function renderDetailView() {
     });
   });
 
-  // Tap-to-Price from any market card in Match Detail
-  container.querySelectorAll("[data-tap-ev]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const mkt = btn.dataset.tapEv;
-      const side = btn.dataset.tapSide || "home";
-      jumpToEvFromDetail(mkt, side, mkt === "ou" ? state.detailOuLine : null, btn.dataset.tapShrink || null);
-    });
-  });
+  // Tap-to-EV disabled (EV tab removed in v7.12)
 
   container.querySelectorAll("[data-ou-preset]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3794,38 +3787,19 @@ function initEvents() {
     });
   });
 
-  // Match Detail Floating Dock actions
-  document.getElementById("btn-open-shock").addEventListener("click", openShockSheet);
-  document.getElementById("btn-detail-to-ev").addEventListener("click", () => {
-    if (state.detailData) {
-      state.ev.matchId = state.detailData.match_id;
-      state.ev.line = state.detailOuLine;
-      state.ev.homeAbsent = [...state.shockDraft.home];
-      state.ev.awayAbsent = [...state.shockDraft.away];
-      state.ev.allowStack = state.shockDraft.allowStack;
-      state.ev.useAi = state.detailModelMode === "ai" && Boolean(state.detailData.ai_analysis);
-      state.ev.oddsInputs = [];
-      state.ev.result = null;
-    }
-    setActiveTab("ev");
-  });
-
-  // Shock Sheet interactions
-  document.querySelectorAll("[data-shock-side]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.shockDraft.side = btn.dataset.shockSide;
-      renderShockSheetContent();
-    });
-  });
-  document.getElementById("shock-player-search").addEventListener("input", handlePlayerSearchInput);
-  document.getElementById("btn-shock-clear").addEventListener("click", () => {
+  // Match Detail Floating Dock & Shock Sheet removed in v7.12 (guarded safely)
+  document.getElementById("btn-open-shock")?.addEventListener("click", openShockSheet);
+  document.getElementById("btn-detail-to-ev")?.addEventListener("click", () => setActiveTab("matches"));
+  document.getElementById("shock-player-search")?.addEventListener("input", handlePlayerSearchInput);
+  document.getElementById("btn-shock-clear")?.addEventListener("click", () => {
     state.shockDraft.home = [];
     state.shockDraft.away = [];
     state.shockDraft.allowStack = false;
-    document.getElementById("shock-allow-stack").checked = false;
+    const chk = document.getElementById("shock-allow-stack");
+    if (chk) chk.checked = false;
     renderShockSheetContent();
   });
-  document.getElementById("btn-shock-apply").addEventListener("click", applyShockFromSheet);
+  document.getElementById("btn-shock-apply")?.addEventListener("click", applyShockFromSheet);
 
   // Closing Odds & Log Bet & PIN Modals
   document.getElementById("btn-closing-save").addEventListener("click", saveClosingOdds);

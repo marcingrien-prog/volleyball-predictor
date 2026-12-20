@@ -7,10 +7,10 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>PlusLiga · Stage 3 — Prognozy 1C</title>
-  <link rel="manifest" href="/manifest.webmanifest?v=7.11" />
-  <link rel="icon" href="/static/icon-192.png?v=7.11" type="image/png" />
-  <link rel="apple-touch-icon" href="/static/icon-192.png?v=7.11" />
-  <link rel="stylesheet" href="/static/styles.css?v=7.11" />
+  <link rel="manifest" href="/manifest.webmanifest?v=7.12" />
+  <link rel="icon" href="/static/icon-192.png?v=7.12" type="image/png" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png?v=7.12" />
+  <link rel="stylesheet" href="/static/styles.css?v=7.12" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -89,30 +89,13 @@
         <div id="ranking-result-panel" class="hidden"></div>
       </section>
 
-      <!-- TAB 3: KALKULATOR EV 12% / 0% -->
-      <section id="view-ev" class="view-section hidden">
-        <div id="ev-content" class="detail-stack"></div>
-      </section>
-
-      <!-- TAB 4: DZIENNIK CLV & PNL -->
+      <!-- TAB 3: DZIENNIK CLV & PNL -->
       <section id="view-ledger" class="view-section hidden">
         <div id="ledger-content" class="detail-stack"></div>
       </section>
     </main>
 
-    <!-- Thumb-Zone Floating Action Bar for Match Detail View -->
-    <div id="detail-fab-dock" class="detail-fab-dock hidden">
-      <button id="btn-detail-to-ev" class="dock-btn-ev">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
-        <span>EV (12%/0%)</span>
-      </button>
-      <button id="btn-open-shock" class="dock-btn-shock">
-        <span>⚡ Absencje / Shock</span>
-        <span id="shock-fab-count" class="shock-badge hidden">0</span>
-      </button>
-    </div>
-
-    <!-- Fixed Bottom Android Navigation (4 Tabs) -->
+    <!-- Fixed Bottom Android Navigation (3 Tabs) -->
     <nav class="bottom-nav" aria-label="Nawigacja główna">
       <button class="nav-item active" data-tab="matches">
         <span class="nav-pill">
@@ -126,12 +109,6 @@
         </span>
         <span class="nav-label">Ranking</span>
       </button>
-      <button class="nav-item" data-tab="ev">
-        <span class="nav-pill">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
-        </span>
-        <span class="nav-label">EV 12%</span>
-      </button>
       <button class="nav-item" data-tab="ledger">
         <span class="nav-pill">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
@@ -139,59 +116,6 @@
         <span class="nav-label">Dziennik</span>
       </button>
     </nav>
-  </div>
-
-  <!-- BOTTOM SHEET: PRE-MATCH ABSENCE SHOCK LAB -->
-  <div id="modal-shock" class="sheet-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="shock-sheet-title">
-    <div class="sheet-card">
-      <div class="sheet-handle"></div>
-      <div class="sheet-header">
-        <div>
-          <h2 id="shock-sheet-title" class="sheet-title">⚡ Absencje / Shock (1C)</h2>
-          <p id="shock-sheet-sub" class="sheet-sub">Korekta log-odds przed meczem z przeliczeniem całej macierzy 1C</p>
-        </div>
-        <button class="icon-btn" data-close-modal="modal-shock" aria-label="Zamknij">✕</button>
-      </div>
-
-      <div class="sheet-body">
-        <div class="segmented-control" id="shock-side-tabs">
-          <button class="seg-btn active" data-shock-side="home" id="shock-tab-home">Gospodarz</button>
-          <button class="seg-btn" data-shock-side="away" id="shock-tab-away">Gość</button>
-        </div>
-
-        <div class="form-group">
-          <label class="field-label">Wyszukaj zawodnika (PMS ≤ 2025-26, działa po transferach)</label>
-          <input id="shock-player-search" type="search" placeholder="Np. Wilfredo Leon, Bartosz Kurek, Tomasz Fornal..." autocomplete="off" />
-          <div id="shock-player-results" class="player-dropdown hidden"></div>
-        </div>
-
-        <div class="form-group">
-          <label class="field-label">Szybkie presety roli</label>
-          <div id="shock-preset-chips" class="preset-grid"></div>
-        </div>
-
-        <div class="active-shocks-box">
-          <div class="active-shock-row">
-            <span class="tag-side home">GOSP</span>
-            <div id="shock-chips-home" class="chip-wrap"><span class="muted-xs">Brak absencji</span></div>
-          </div>
-          <div class="active-shock-row">
-            <span class="tag-side away">GOŚĆ</span>
-            <div id="shock-chips-away" class="chip-wrap"><span class="muted-xs">Brak absencji</span></div>
-          </div>
-        </div>
-
-        <label class="checkbox-row">
-          <input type="checkbox" id="shock-allow-stack" />
-          <span>Pozwól łączyć <code>top1*</code> + <code>opposite</code> (tylko 2 różnych graczy)</span>
-        </label>
-      </div>
-
-      <div class="sheet-footer">
-        <button id="btn-shock-clear" class="btn-secondary">Wyczyść</button>
-        <button id="btn-shock-apply" class="btn-amber">Zastosuj korektę 1C</button>
-      </div>
-    </div>
   </div>
 
   <!-- BOTTOM SHEET: CLOSING ODDS (CLV) -->
@@ -306,6 +230,6 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=7.11" type="module"></script>
+  <script src="/static/app.js?v=7.12" type="module"></script>
 </body>
 </html>

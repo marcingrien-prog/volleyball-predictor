@@ -1,32 +1,234 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <radialGradient id="obsBg" cx="50%" cy="46%" r="68%">
-      <stop offset="0%" stop-color="#111C30"/>
-      <stop offset="65%" stop-color="#080D18"/>
-      <stop offset="100%" stop-color="#050810"/>
+    <!-- Full-bleed OLED Arena Obsidian Background -->
+    <radialGradient id="obsBg" cx="50%" cy="44%" r="68%">
+      <stop offset="0%" stop-color="#13203A"/>
+      <stop offset="58%" stop-color="#080D18"/>
+      <stop offset="100%" stop-color="#04070E"/>
     </radialGradient>
-    <radialGradient id="ballGrad" cx="38%" cy="32%" r="68%">
-      <stop offset="0%" stop-color="#2A3548"/>
-      <stop offset="48%" stop-color="#151C29"/>
-      <stop offset="100%" stop-color="#090D16"/>
+
+    <!-- Subtle Ambient Arena Aura behind the levitating ball -->
+    <radialGradient id="arenaAura" cx="50%" cy="47%" r="42%">
+      <stop offset="0%" stop-color="#00D4FF" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#4285F4" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#080D18" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="neonCyan" x1="0%" y1="0%" x2="100%" y2="100%">
+
+    <!-- 3D Sculpted OLED Volleyball Sphere Gradient -->
+    <radialGradient id="ballGrad" cx="38%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#283854"/>
+      <stop offset="42%" stop-color="#141E30"/>
+      <stop offset="82%" stop-color="#0B111E"/>
+      <stop offset="100%" stop-color="#070B14"/>
+    </radialGradient>
+
+    <!-- Volleyball Neon Seam Gradients (PlusLiga OLED Palette) -->
+    <linearGradient id="seamCyanViolet" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#A78BFA"/>
-      <stop offset="45%" stop-color="#00D4FF"/>
+      <stop offset="50%" stop-color="#00D4FF"/>
       <stop offset="100%" stop-color="#10B981"/>
     </linearGradient>
+
+    <linearGradient id="seamEmeraldCyan" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#00D4FF"/>
+      <stop offset="55%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+
+    <linearGradient id="ballRimGrad" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#00D4FF" stop-opacity="0.88"/>
+      <stop offset="48%" stop-color="#A78BFA" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0.78"/>
+    </linearGradient>
+
+    <!-- Google Antigravity 4-Color Luminous Prism Gradients -->
+    <linearGradient id="agBaseGrad" x1="12%" y1="88%" x2="88%" y2="14%">
+      <stop offset="0%" stop-color="#4285F4"/>
+      <stop offset="34%" stop-color="#EA4335"/>
+      <stop offset="68%" stop-color="#FBBC05"/>
+      <stop offset="100%" stop-color="#34A853"/>
+    </linearGradient>
+
+    <!-- Quadrant Radial Color Blooms for Authentic Vibrant Google 4-Color Spectrum -->
+    <radialGradient id="agBlueBloom" cx="18%" cy="86%" r="58%">
+      <stop offset="0%" stop-color="#4285F4" stop-opacity="1"/>
+      <stop offset="55%" stop-color="#4285F4" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#4285F4" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="agRedBloom" cx="44%" cy="18%" r="52%">
+      <stop offset="0%" stop-color="#EA4335" stop-opacity="1"/>
+      <stop offset="52%" stop-color="#EA4335" stop-opacity="0.78"/>
+      <stop offset="100%" stop-color="#EA4335" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="agYellowBloom" cx="76%" cy="46%" r="50%">
+      <stop offset="0%" stop-color="#FBBC05" stop-opacity="1"/>
+      <stop offset="55%" stop-color="#FBBC05" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#FBBC05" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="agGreenBloom" cx="84%" cy="88%" r="54%">
+      <stop offset="0%" stop-color="#34A853" stop-opacity="1"/>
+      <stop offset="58%" stop-color="#34A853" stop-opacity="0.78"/>
+      <stop offset="100%" stop-color="#34A853" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Crisp Specular Prism Highlight on Antigravity "A" -->
+    <linearGradient id="agSpecGrad" x1="25%" y1="0%" x2="75%" y2="90%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46"/>
+      <stop offset="35%" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Levitation Hover Thruster Ring Gradient -->
+    <linearGradient id="levRingGrad" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#4285F4" stop-opacity="0"/>
+      <stop offset="22%" stop-color="#00D4FF" stop-opacity="0.92"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="78%" stop-color="#34A853" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Soft Glow Filters -->
+    <filter id="prismGlow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <filter id="softHoverGlow" x="-30%" y="-80%" width="160%" height="260%">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <!-- Sphere Clip Path (cx=256, cy=242, r=150 -> fully inside r<=185 Android maskable safe zone) -->
     <clipPath id="ballClip">
-      <circle cx="256" cy="256" r="154"/>
+      <circle cx="256" cy="242" r="150"/>
+    </clipPath>
+
+    <!-- Inlined Antigravity Prism "A" Clip Path for 100% cross-renderer compatibility -->
+    <clipPath id="agMarkClip">
+      <path d="M 256 130
+               C 271 130, 281 140, 288 156
+               L 345 304
+               C 351 320, 342 334, 326 334
+               C 314 334, 305 327, 299 314
+               L 271 232
+               C 266 216, 262 206, 256 206
+               C 250 206, 246 216, 241 232
+               L 213 314
+               C 207 327, 198 334, 186 334
+               C 170 334, 161 320, 167 304
+               L 224 156
+               C 231 140, 241 130, 256 130 Z"/>
     </clipPath>
   </defs>
+
+  <!-- 1. Full-Bleed OLED Obsidian Background -->
   <rect width="512" height="512" fill="url(#obsBg)"/>
-  <circle cx="256" cy="256" r="156" fill="url(#ballGrad)" stroke="#233044" stroke-width="4"/>
-  <g clip-path="url(#ballClip)" fill="none" stroke-linecap="round">
-    <path d="M122 178 C202 222, 294 226, 392 162" stroke="url(#neonCyan)" stroke-width="11"/>
-    <path d="M116 240 C198 282, 286 286, 398 228" stroke="#00D4FF" stroke-opacity="0.7" stroke-width="8"/>
-    <path d="M268 96 C236 186, 236 318, 284 416" stroke="url(#neonCyan)" stroke-width="11"/>
-    <path d="M324 114 C296 196, 296 310, 336 402" stroke="#10B981" stroke-opacity="0.75" stroke-width="8"/>
-    <path d="M138 332 C202 310, 250 326, 282 404" stroke="#A78BFA" stroke-opacity="0.65" stroke-width="7"/>
+  <circle cx="256" cy="244" r="215" fill="url(#arenaAura)"/>
+
+  <!-- 2. Antigravity Levitation Hover Arc (y=414, max r from center = 174 <= 185) -->
+  <g filter="url(#softHoverGlow)">
+    <ellipse cx="256" cy="414" rx="70" ry="6.5" fill="url(#levRingGrad)" opacity="0.9"/>
   </g>
-  <circle cx="256" cy="256" r="154" fill="none" stroke="url(#neonCyan)" stroke-opacity="0.38" stroke-width="5"/>
+  <ellipse cx="256" cy="414" rx="46" ry="3.2" fill="#00D4FF" opacity="0.72"/>
+
+  <!-- 3. Sculpted OLED PlusLiga Volleyball Sphere -->
+  <circle cx="256" cy="242" r="150" fill="url(#ballGrad)"/>
+
+  <!-- Bold, High-Contrast Volleyball Panel Seams (engineered for 48dp clarity) -->
+  <g clip-path="url(#ballClip)" fill="none" stroke-linecap="round">
+    <!-- Upper sweeping panel curve -->
+    <path d="M 108 176 C 192 216, 294 218, 404 156"
+          stroke="url(#seamCyanViolet)" stroke-width="13.5"/>
+    <!-- Mid sweeping panel curve -->
+    <path d="M 104 238 C 190 278, 296 278, 408 218"
+          stroke="#00D4FF" stroke-opacity="0.75" stroke-width="10"/>
+    <!-- Right meridian panel curve -->
+    <path d="M 326 92 C 296 184, 298 302, 344 396"
+          stroke="url(#seamEmeraldCyan)" stroke-width="12.5"/>
+    <!-- Left-lower counter panel curve -->
+    <path d="M 122 316 C 186 298, 236 318, 268 396"
+          stroke="#A78BFA" stroke-opacity="0.85" stroke-width="11"/>
+    <!-- Subtle inner top-left specular arc on the sphere -->
+    <path d="M 142 146 A 136 136 0 0 1 256 106"
+          stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="7"/>
+  </g>
+
+  <!-- Crisp Luminous Volleyball Outer Rim -->
+  <circle cx="256" cy="242" r="150" fill="none" stroke="url(#ballRimGrad)" stroke-width="6.5"/>
+
+  <!-- 4. High-Contrast Obsidian Knockout Halo behind the Antigravity "A" -->
+  <path d="M 256 130
+           C 271 130, 281 140, 288 156
+           L 345 304
+           C 351 320, 342 334, 326 334
+           C 314 334, 305 327, 299 314
+           L 271 232
+           C 266 216, 262 206, 256 206
+           C 250 206, 246 216, 241 232
+           L 213 314
+           C 207 327, 198 334, 186 334
+           C 170 334, 161 320, 167 304
+           L 224 156
+           C 231 140, 241 130, 256 130 Z"
+        fill="#080D18" stroke="#080D18" stroke-width="26" stroke-linejoin="round"/>
+
+  <!-- 5. Luminous Google Antigravity Upward-Floating Prism "A" Mark -->
+  <g filter="url(#prismGlow)" opacity="0.5">
+    <path d="M 256 130
+             C 271 130, 281 140, 288 156
+             L 345 304
+             C 351 320, 342 334, 326 334
+             C 314 334, 305 327, 299 314
+             L 271 232
+             C 266 216, 262 206, 256 206
+             C 250 206, 246 216, 241 232
+             L 213 314
+             C 207 327, 198 334, 186 334
+             C 170 334, 161 320, 167 304
+             L 224 156
+             C 231 140, 241 130, 256 130 Z"
+          fill="url(#agBaseGrad)"/>
+  </g>
+
+  <g clip-path="url(#agMarkClip)">
+    <!-- Base 4-color gradient -->
+    <rect x="150" y="120" width="212" height="226" fill="url(#agBaseGrad)"/>
+    <!-- Rich Google 4-color quadrant blooms -->
+    <rect x="150" y="120" width="212" height="226" fill="url(#agBlueBloom)"/>
+    <rect x="150" y="120" width="212" height="226" fill="url(#agRedBloom)"/>
+    <rect x="150" y="120" width="212" height="226" fill="url(#agYellowBloom)"/>
+    <rect x="150" y="120" width="212" height="226" fill="url(#agGreenBloom)"/>
+    <!-- Subtle 3D prism facet specular highlight -->
+    <path d="M 256 130 L 256 206 L 160 336 L 160 130 Z" fill="url(#agSpecGrad)"/>
+  </g>
+
+  <!-- Crisp Specular Rim on the Antigravity Prism -->
+  <path d="M 256 130
+           C 271 130, 281 140, 288 156
+           L 345 304
+           C 351 320, 342 334, 326 334
+           C 314 334, 305 327, 299 314
+           L 271 232
+           C 266 216, 262 206, 256 206
+           C 250 206, 246 216, 241 232
+           L 213 314
+           C 207 327, 198 334, 186 334
+           C 170 334, 161 320, 167 304
+           L 224 156
+           C 231 140, 241 130, 256 130 Z"
+        fill="none" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="3"/>
+
+  <!-- Floating Antigravity Core Orb inside the A-Arch -->
+  <circle cx="256" cy="292" r="17" fill="#080D18"/>
+  <circle cx="256" cy="292" r="11.5" fill="#00D4FF"/>
+  <circle cx="256" cy="292" r="5" fill="#FFFFFF" opacity="0.9"/>
 </svg>
