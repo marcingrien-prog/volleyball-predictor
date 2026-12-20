@@ -12,25 +12,26 @@
    ========================================================================== */
 
 :root {
-  /* Wersja 2: Arena Broadcast (Smoked Glass + Electric Cyan) */
-  --bg-oled: #0A0F1C;
-  --bg-elev: #0F1627;
-  --card: #131B2E;
-  --card-2: #1B263F;
-  --border: #253452;
-  --border-soft: rgba(148, 163, 184, 0.14);
-  --glass-highlight: rgba(255, 255, 255, 0.08);
+  /* Broadcast Glass Pro (Deep OLED #050811 + Frosted Glass HUD) */
+  --bg-oled: #050811;
+  --bg-elev: rgba(15, 23, 42, 0.56);
+  --card: rgba(15, 23, 42, 0.62);
+  --card-2: rgba(24, 36, 62, 0.72);
+  --border: rgba(148, 163, 184, 0.16);
+  --border-soft: rgba(148, 163, 184, 0.12);
+  --glass-highlight: rgba(255, 255, 255, 0.10);
+  --glass-blur: blur(16px) saturate(145%);
   --text: #F8FAFC;
   --muted: #94A3B8;
   --muted-dim: #64748B;
-  --home: #06B6D4;
-  --home-strong: #22D3EE;
-  --home-bg: rgba(6, 182, 212, 0.15);
+  --home: #22D3EE;
+  --home-strong: #38BDF8;
+  --home-bg: rgba(34, 211, 238, 0.15);
   --home-border: rgba(34, 211, 238, 0.45);
-  --away: #10B981;
-  --away-strong: #34D399;
-  --away-bg: rgba(16, 185, 129, 0.15);
-  --away-border: rgba(52, 211, 153, 0.45);
+  --away: #A78BFA;
+  --away-strong: #C4B5FD;
+  --away-bg: rgba(167, 139, 250, 0.15);
+  --away-border: rgba(167, 139, 250, 0.45);
   --amber: #F59E0B;
   --amber-bg: rgba(245, 158, 11, 0.16);
   --amber-border: rgba(245, 158, 11, 0.52);
@@ -4074,3 +4075,1291 @@ html[data-theme="light"] .dco-score-pill.is-top .dco-score-val { color: #00e5b8;
 @media (min-width: 520px) {
   .dco-psych-grid { grid-template-columns: repeat(3, 1fr); }
 }
+
+/* ==========================================================================
+   v7.15: Broadcast Stadium Pro OLED + Frosted Glass HUD + 5-Axis Radar
+   ========================================================================== */
+html, body {
+  background:
+    radial-gradient(ellipse 80% 42% at 50% -6%, rgba(6, 182, 212, 0.13), transparent 62%),
+    radial-gradient(ellipse 55% 35% at 88% 18%, rgba(16, 185, 129, 0.08), transparent 60%),
+    var(--bg-oled);
+}
+
+.app-shell {
+  background: transparent;
+}
+
+/* Frosted Glass Surface System */
+.card,
+.match-card-v7,
+.hit-featured-card,
+.kpi-card,
+.rank-row-v7,
+.detail-subtabs,
+.accuracy-strip {
+  background: linear-gradient(155deg, rgba(22, 32, 54, 0.72), rgba(10, 15, 28, 0.62));
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid rgba(148, 163, 184, 0.17);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 10px 28px rgba(0, 0, 0, 0.34);
+}
+
+.top-bar {
+  background: rgba(5, 8, 17, 0.78);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.bottom-nav {
+  background: rgba(7, 11, 22, 0.80);
+  backdrop-filter: blur(20px) saturate(155%);
+  -webkit-backdrop-filter: blur(20px) saturate(155%);
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+/* Hero Ambient Broadcast Glow + Glass */
+.card-hero-v7 {
+  background:
+    radial-gradient(circle at 16% 32%, color-mix(in srgb, var(--club-h, #06B6D4) 24%, transparent), transparent 52%),
+    radial-gradient(circle at 84% 32%, color-mix(in srgb, var(--club-a, #10B981) 24%, transparent), transparent 52%),
+    linear-gradient(160deg, rgba(20, 30, 52, 0.78), rgba(8, 12, 24, 0.72));
+  border-color: rgba(148, 163, 184, 0.22);
+}
+
+.hero-verdict-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  margin-top: 4px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: var(--text);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+.hero-verdict-pill.clean {
+  background: rgba(16, 185, 129, 0.15);
+  border-color: rgba(52, 211, 153, 0.38);
+  color: #6EE7B7;
+}
+.hero-verdict-pill.caution {
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(251, 191, 36, 0.38);
+  color: #FCD34D;
+}
+.hero-verdict-pill.minefield {
+  background: rgba(244, 63, 94, 0.16);
+  border-color: rgba(251, 113, 133, 0.40);
+  color: #FDA4AF;
+}
+
+.hero-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+.hero-qchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Slim Match Card Footer */
+.mc7-clean-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.10);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.mc7-clean-foot strong {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 5-Engine Consensus Pill Strip (Broadcast Stadium Pro) */
+.s9-engine-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.s9-eng-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: rgba(16, 185, 129, 0.11);
+  border: 1px solid rgba(52, 211, 153, 0.30);
+  color: #6EE7B7;
+  font-variant-numeric: tabular-nums;
+}
+.s9-eng-pill.dissent {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(251, 191, 36, 0.34);
+  color: #FCD34D;
+}
+.s9-eng-pill .eng-pct {
+  opacity: 0.82;
+  font-weight: 600;
+  font-size: 10.5px;
+}
+
+/* Native Progressive Disclosure <details> */
+.s9-details {
+  margin-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  padding-top: 8px;
+}
+.s9-details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted);
+  padding: 4px 0;
+  user-select: none;
+}
+.s9-details > summary::-webkit-details-marker {
+  display: none;
+}
+.s9-details > summary .det-chev {
+  transition: transform 0.2s ease;
+  display: inline-block;
+}
+.s9-details[open] > summary .det-chev {
+  transform: rotate(180deg);
+}
+.s9-details[open] > summary {
+  color: var(--home-strong);
+  margin-bottom: 6px;
+}
+
+/* 5-Axis Tactical Volleyball Radar SVG (Tactical Glass HUD) */
+.radar-card {
+  background:
+    radial-gradient(circle at 50% 42%, rgba(6, 182, 212, 0.11), transparent 64%),
+    linear-gradient(155deg, rgba(22, 32, 54, 0.76), rgba(10, 15, 28, 0.68));
+}
+.radar-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.radar-svg {
+  width: 100%;
+  max-width: 290px;
+  height: auto;
+  overflow: visible;
+}
+.radar-ring {
+  fill: none;
+  stroke: rgba(148, 163, 184, 0.16);
+  stroke-width: 1;
+}
+.radar-ring.outer {
+  stroke: rgba(148, 163, 184, 0.28);
+}
+.radar-spoke {
+  stroke: rgba(148, 163, 184, 0.16);
+  stroke-width: 1;
+}
+.radar-axis-lbl {
+  fill: #CBD5E1;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-family: inherit;
+}
+.radar-poly.home {
+  fill: rgba(34, 211, 238, 0.22);
+  stroke: #22D3EE;
+  stroke-width: 2.2;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 6px rgba(34, 211, 238, 0.45));
+}
+.radar-poly.away {
+  fill: rgba(245, 158, 11, 0.20);
+  stroke: #F59E0B;
+  stroke-width: 2.2;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 6px rgba(245, 158, 11, 0.4));
+}
+.radar-dot.home {
+  fill: #22D3EE;
+  stroke: #050811;
+  stroke-width: 1.2;
+}
+.radar-dot.away {
+  fill: #F59E0B;
+  stroke: #050811;
+  stroke-width: 1.2;
+}
+.radar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.radar-leg-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 650;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.radar-leg-pill.home { border-color: rgba(34, 211, 238, 0.36); }
+.radar-leg-pill.away { border-color: rgba(245, 158, 11, 0.36); }
+.radar-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.radar-swatch.home { background: #22D3EE; box-shadow: 0 0 6px #22D3EE; }
+.radar-swatch.away { background: #F59E0B; box-shadow: 0 0 6px #F59E0B; }
+.radar-takeaway {
+  font-size: 11.5px;
+  color: var(--muted);
+  text-align: center;
+}
+.radar-takeaway strong {
+  color: var(--text);
+}
+
+/* Human-Readable Psychology Badges (Unified Exact Score Card) */
+.psych-badges-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 7px;
+  margin-top: 10px;
+}
+@media (min-width: 440px) {
+  .psych-badges-grid { grid-template-columns: repeat(3, 1fr); }
+}
+.psych-pill-tile {
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(148, 163, 184, 0.15);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.psych-pill-lbl {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.psych-pill-val {
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--text);
+}
+.psych-pill-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+/* Clean Light Mode (Court Paper Glass) Overrides for v7.15 */
+html[data-theme="light"],
+html[data-theme="light"] body {
+  background: linear-gradient(180deg, #EEF2F7 0%, #F8FAFC 100%);
+}
+html[data-theme="light"] .card,
+html[data-theme="light"] .match-card-v7,
+html[data-theme="light"] .hit-featured-card,
+html[data-theme="light"] .kpi-card,
+html[data-theme="light"] .rank-row-v7,
+html[data-theme="light"] .detail-subtabs,
+html[data-theme="light"] .accuracy-strip {
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-color: rgba(15, 23, 42, 0.10);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+}
+html[data-theme="light"] .card-hero-v7 {
+  background:
+    radial-gradient(circle at 16% 32%, color-mix(in srgb, var(--club-h, #0284C7) 14%, transparent), transparent 52%),
+    radial-gradient(circle at 84% 32%, color-mix(in srgb, var(--club-a, #059669) 14%, transparent), transparent 52%),
+    rgba(255, 255, 255, 0.90);
+}
+html[data-theme="light"] .top-bar {
+  background: rgba(15, 23, 42, 0.92);
+}
+html[data-theme="light"] .bottom-nav {
+  background: rgba(255, 255, 255, 0.88);
+  border-top-color: rgba(15, 23, 42, 0.10);
+}
+html[data-theme="light"] .hero-verdict-pill {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text);
+}
+html[data-theme="light"] .hero-verdict-pill.clean { background: rgba(16, 185, 129, 0.12); color: #047857; }
+html[data-theme="light"] .hero-verdict-pill.caution { background: rgba(245, 158, 11, 0.14); color: #B45309; }
+html[data-theme="light"] .hero-verdict-pill.minefield { background: rgba(244, 63, 94, 0.12); color: #BE123C; }
+html[data-theme="light"] .hero-qchip {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+html[data-theme="light"] .s9-eng-pill { background: rgba(16, 185, 129, 0.12); color: #047857; }
+html[data-theme="light"] .s9-eng-pill.dissent { background: rgba(245, 158, 11, 0.14); color: #B45309; }
+html[data-theme="light"] .radar-axis-lbl { fill: #334155; }
+html[data-theme="light"] .radar-ring { stroke: rgba(15, 23, 42, 0.12); }
+html[data-theme="light"] .radar-ring.outer { stroke: rgba(15, 23, 42, 0.22); }
+html[data-theme="light"] .radar-spoke { stroke: rgba(15, 23, 42, 0.12); }
+html[data-theme="light"] .radar-poly.home { fill: rgba(2, 132, 199, 0.18); stroke: #0284C7; filter: none; }
+html[data-theme="light"] .radar-poly.away { fill: rgba(217, 119, 6, 0.18); stroke: #D97706; filter: none; }
+html[data-theme="light"] .radar-dot.home { fill: #0284C7; stroke: #FFFFFF; }
+html[data-theme="light"] .radar-dot.away { fill: #D97706; stroke: #FFFFFF; }
+html[data-theme="light"] .radar-leg-pill { background: rgba(15, 23, 42, 0.04); }
+html[data-theme="light"] .psych-pill-tile { background: rgba(15, 23, 42, 0.04); border-color: rgba(15, 23, 42, 0.10); }
+
+/* ── v7.15b: Redesigned Visual Consensus Card & Glass Detail Drawers ─────── */
+.s9-hero-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.s9-kicker {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.s9-verdict-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+.s9-hybrid-badge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 58px;
+  padding: 6px 10px;
+  border-radius: 13px;
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  background: rgba(6, 182, 212, 0.14);
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.s9-hybrid-badge.away {
+  border-color: rgba(52, 211, 153, 0.38);
+  background: rgba(16, 185, 129, 0.14);
+}
+.s9-hybrid-badge strong {
+  font-size: 16px;
+  font-weight: 850;
+  color: var(--home-strong);
+}
+.s9-hybrid-badge.away strong {
+  color: var(--away-strong);
+}
+.s9-hybrid-badge span {
+  font-size: 9.5px;
+  font-weight: 650;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.s9-meter-bar {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+  margin-top: 10px;
+}
+.s9-meter-seg {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+}
+.s9-meter-seg.home {
+  background: linear-gradient(90deg, #06B6D4, #22D3EE);
+  box-shadow: 0 0 8px rgba(34, 211, 238, 0.45);
+}
+.s9-meter-seg.away {
+  background: linear-gradient(90deg, #10B981, #34D399);
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.45);
+}
+.s9-meter-seg.dissent {
+  background: linear-gradient(90deg, #F59E0B, #FBBF24);
+}
+
+.s9-vote-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  margin-top: 9px;
+}
+.s9-vote-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 7px 4px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  font-variant-numeric: tabular-nums;
+}
+.s9-vote-tile.home { border-color: rgba(34, 211, 238, 0.30); background: rgba(6, 182, 212, 0.08); }
+.s9-vote-tile.away { border-color: rgba(52, 211, 153, 0.30); background: rgba(16, 185, 129, 0.08); }
+.s9-vote-tile.dissent { border-color: rgba(251, 191, 36, 0.36); background: rgba(245, 158, 11, 0.10); }
+.s9-vote-name {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.s9-vote-pct {
+  font-size: 13px;
+  font-weight: 850;
+  color: var(--text);
+}
+.s9-vote-tile.home .s9-vote-pct { color: #67E8F9; }
+.s9-vote-tile.away .s9-vote-pct { color: #6EE7B7; }
+.s9-vote-tile.dissent .s9-vote-pct { color: #FCD34D; }
+.s9-vote-code {
+  font-size: 9.5px;
+  font-weight: 750;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+
+.s9-risk-inline {
+  margin-top: 9px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text);
+  background: rgba(245, 158, 11, 0.11);
+  border: 1px solid rgba(251, 191, 36, 0.30);
+}
+.s9-risk-inline.minefield {
+  background: rgba(244, 63, 94, 0.12);
+  border-color: rgba(251, 113, 133, 0.34);
+}
+
+.sets-quick-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.sets-qpill strong {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.details-section-label {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  padding: 6px 4px 0;
+}
+
+.glass-drawer {
+  padding: 0 !important;
+  overflow: hidden;
+}
+.glass-drawer-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 13px 15px;
+  cursor: pointer;
+  user-select: none;
+}
+.glass-drawer-summary::-webkit-details-marker {
+  display: none;
+}
+.drawer-title {
+  font-size: 13.5px;
+  font-weight: 750;
+  color: var(--text);
+}
+.glass-drawer[open] .glass-drawer-summary {
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+.glass-drawer[open] .glass-drawer-summary .det-chev {
+  transform: rotate(180deg);
+}
+.glass-drawer-summary .det-chev {
+  color: var(--muted);
+  transition: transform 0.2s ease;
+  font-size: 15px;
+}
+.glass-drawer-body {
+  padding: 12px 14px 14px;
+}
+.glass-drawer-body > .card {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.drawer-divider {
+  height: 1px;
+  background: rgba(148, 163, 184, 0.12);
+  margin: 4px 0;
+}
+
+html[data-theme="light"] .s9-vote-tile.home .s9-vote-pct { color: #0369A1; }
+html[data-theme="light"] .s9-vote-tile.away .s9-vote-pct { color: #047857; }
+html[data-theme="light"] .s9-vote-tile.dissent .s9-vote-pct { color: #B45309; }
+html[data-theme="light"] .s9-hybrid-badge strong { color: #0369A1; }
+html[data-theme="light"] .s9-hybrid-badge.away strong { color: #047857; }
+html[data-theme="light"] .s9-meter-seg.home,
+html[data-theme="light"] .s9-meter-seg.away { box-shadow: none; }
+
+/* ==========================================================================
+   v7.15 PAZUR PACK: Arena Court Blueprint, Dynamic Club Colors, Poster HIT,
+   Stadium Floodlight Mesh, Scoreboard Set Pips & 60 FPS Micro-Animations
+   ========================================================================== */
+
+/* 4. Stadium Floodlight Mesh Backdrop (makes frosted glass refract light!) */
+html, body {
+  background:
+    radial-gradient(ellipse 90% 42% at 22% -4%, rgba(6, 182, 212, 0.16), transparent 58%),
+    radial-gradient(ellipse 70% 38% at 85% 12%, rgba(244, 63, 94, 0.10), transparent 56%),
+    radial-gradient(ellipse 75% 40% at 50% 96%, rgba(16, 185, 129, 0.09), transparent 60%),
+    linear-gradient(rgba(148, 163, 184, 0.032) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.032) 1px, transparent 1px),
+    var(--bg-oled);
+  background-size: auto, auto, auto, 34px 34px, 34px 34px, auto;
+  background-attachment: fixed;
+}
+
+/* 1. Arena Court & Net Blueprint inside Hero */
+.hero-arena-pazur {
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 14% 26%, color-mix(in srgb, var(--club-h, #06B6D4) 34%, transparent), transparent 54%),
+    radial-gradient(circle at 86% 26%, color-mix(in srgb, var(--club-a, #10B981) 34%, transparent), transparent 54%),
+    linear-gradient(165deg, rgba(20, 30, 52, 0.80), rgba(6, 10, 22, 0.78));
+}
+.hero-court-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.9;
+}
+
+/* 2. Dynamic Club-Color Accenting across Detail View & Match List */
+#detail-content .s9-meter-seg.home {
+  background: var(--m-home, #22D3EE);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--m-home, #22D3EE) 55%, transparent);
+}
+#detail-content .s9-meter-seg.away {
+  background: var(--m-away, #34D399);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--m-away, #34D399) 55%, transparent);
+}
+#detail-content .s9-vote-tile.home {
+  border-color: color-mix(in srgb, var(--m-home, #22D3EE) 42%, transparent);
+  background: color-mix(in srgb, var(--m-home, #22D3EE) 11%, rgba(15, 23, 42, 0.45));
+}
+#detail-content .s9-vote-tile.away {
+  border-color: color-mix(in srgb, var(--m-away, #34D399) 42%, transparent);
+  background: color-mix(in srgb, var(--m-away, #34D399) 11%, rgba(15, 23, 42, 0.45));
+}
+#detail-content .s9-vote-tile.home .s9-vote-pct,
+#detail-content .s9-hybrid-badge:not(.away) strong {
+  color: color-mix(in srgb, var(--m-home, #22D3EE) 78%, #ffffff);
+}
+#detail-content .s9-vote-tile.away .s9-vote-pct,
+#detail-content .s9-hybrid-badge.away strong {
+  color: color-mix(in srgb, var(--m-away, #34D399) 78%, #ffffff);
+}
+#detail-content .s9-hybrid-badge:not(.away) {
+  border-color: color-mix(in srgb, var(--m-home, #22D3EE) 48%, transparent);
+  background: color-mix(in srgb, var(--m-home, #22D3EE) 16%, rgba(15, 23, 42, 0.5));
+}
+#detail-content .s9-hybrid-badge.away {
+  border-color: color-mix(in srgb, var(--m-away, #34D399) 48%, transparent);
+  background: color-mix(in srgb, var(--m-away, #34D399) 16%, rgba(15, 23, 42, 0.5));
+}
+
+/* Radar Polygons inherit Dynamic Club Colors */
+#detail-content .radar-poly.home {
+  fill: color-mix(in srgb, var(--m-home, #22D3EE) 25%, transparent);
+  stroke: var(--m-home, #22D3EE);
+  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--m-home, #22D3EE) 55%, transparent));
+}
+#detail-content .radar-poly.away {
+  fill: color-mix(in srgb, var(--m-away, #F59E0B) 23%, transparent);
+  stroke: var(--m-away, #F59E0B);
+  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--m-away, #F59E0B) 50%, transparent));
+}
+#detail-content .radar-dot.home,
+#detail-content .radar-swatch.home {
+  fill: var(--m-home, #22D3EE);
+  background: var(--m-home, #22D3EE);
+  box-shadow: 0 0 7px var(--m-home, #22D3EE);
+}
+#detail-content .radar-dot.away,
+#detail-content .radar-swatch.away {
+  fill: var(--m-away, #F59E0B);
+  background: var(--m-away, #F59E0B);
+  box-shadow: 0 0 7px var(--m-away, #F59E0B);
+}
+#detail-content .radar-leg-pill.home {
+  border-color: color-mix(in srgb, var(--m-home, #22D3EE) 45%, transparent);
+}
+#detail-content .radar-leg-pill.away {
+  border-color: color-mix(in srgb, var(--m-away, #F59E0B) 45%, transparent);
+}
+
+/* 3. Matchday Poster HIT KOLEJKI & Club-Edge Match Cards */
+.hit-poster-card {
+  position: relative;
+  overflow: hidden;
+  background:
+    repeating-linear-gradient(-28deg, rgba(255, 255, 255, 0.022) 0 8px, transparent 8px 22px),
+    radial-gradient(circle at 12% 38%, color-mix(in srgb, var(--club-h, #FFB800) 32%, transparent), transparent 52%),
+    radial-gradient(circle at 88% 38%, color-mix(in srgb, var(--club-a, #22C55E) 32%, transparent), transparent 52%),
+    linear-gradient(155deg, rgba(24, 34, 58, 0.84), rgba(8, 12, 24, 0.82));
+  border-color: rgba(245, 158, 11, 0.36);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 14px 34px rgba(0, 0, 0, 0.45),
+    0 0 24px rgba(245, 158, 11, 0.12);
+}
+.hit-vb-watermark {
+  position: absolute;
+  right: -18px;
+  bottom: -22px;
+  width: 112px;
+  height: 112px;
+  color: rgba(255, 255, 255, 0.055);
+  pointer-events: none;
+  transform: rotate(-14deg);
+}
+.match-card-v7.club-accented {
+  position: relative;
+  overflow: hidden;
+}
+.match-card-v7.club-accented::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 14%;
+  bottom: 14%;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: linear-gradient(180deg, var(--club-h, #22D3EE), var(--club-a, #34D399));
+  opacity: 0.78;
+}
+.match-card-v7.club-accented .split-seg-home,
+.hit-poster-card .split-seg-home {
+  background: var(--m-home, var(--home));
+}
+.match-card-v7.club-accented .split-seg-away,
+.hit-poster-card .split-seg-away {
+  background: var(--m-away, var(--away));
+}
+
+/* 5. Custom Sport Icons & Stadium Set Scoreboard Pips */
+.sport-ico {
+  display: inline-block;
+  vertical-align: -2px;
+  flex-shrink: 0;
+  color: var(--home-strong, #22D3EE);
+}
+.drawer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.hit-feat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.hit-feat-pill .sport-ico {
+  color: #FBBF24;
+}
+.set-pips-row {
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.set-pip {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.35);
+}
+.sets-mini-card.is-top .set-pip {
+  background: var(--m-home, #22D3EE);
+  box-shadow: 0 0 6px var(--m-home, #22D3EE);
+}
+.sets-mini-card.is-hot-tb {
+  border-color: rgba(245, 158, 11, 0.48);
+  background: rgba(245, 158, 11, 0.10);
+}
+.sets-mini-card.is-hot-tb .set-pip {
+  background: #FBBF24;
+  box-shadow: 0 0 6px #F59E0B;
+}
+
+/* 4b. Crisp 60 FPS Micro-Animations */
+@keyframes cardRise {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes radarBloom {
+  from { opacity: 0; transform: scale(0.55); }
+  to   { opacity: 1; transform: scale(1); }
+}
+#detail-content > .card {
+  animation: cardRise 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+#detail-content > .card:nth-child(2) { animation-delay: 0.04s; }
+#detail-content > .card:nth-child(3) { animation-delay: 0.08s; }
+#detail-content > .card:nth-child(4) { animation-delay: 0.12s; }
+#detail-content > .card:nth-child(5) { animation-delay: 0.16s; }
+.radar-poly {
+  transform-origin: 140px 114px;
+  animation: radarBloom 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.ex-bar-tile.is-leader {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 0 18px color-mix(in srgb, var(--m-home, #22D3EE) 22%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  #detail-content > .card,
+  .radar-poly {
+    animation: none !important;
+  }
+}
+
+html[data-theme="light"] .hero-court-bg polygon,
+html[data-theme="light"] .hero-court-bg line,
+html[data-theme="light"] .hero-court-bg path {
+  stroke: rgba(15, 23, 42, 0.10);
+}
+html[data-theme="light"] .hit-vb-watermark {
+  color: rgba(15, 23, 42, 0.06);
+}
+html[data-theme="light"] #detail-content .s9-vote-tile.home .s9-vote-pct,
+html[data-theme="light"] #detail-content .s9-hybrid-badge:not(.away) strong {
+  color: color-mix(in srgb, var(--m-home, #0284C7) 85%, #0F172A);
+}
+html[data-theme="light"] #detail-content .s9-vote-tile.away .s9-vote-pct,
+html[data-theme="light"] #detail-content .s9-hybrid-badge.away strong {
+  color: color-mix(in srgb, var(--m-away, #7C3AED) 85%, #0F172A);
+}
+
+/* ==========================================================================
+   v7.15 KINETIC DYNAMIKA: Semantic-Safe Cyan/Violet + Sports Velocity
+   - Red & Green reserved 100% for status/risk ("dobrze / źle")
+   - Italic athletic numbers, skewed broadcast badges, diagonal speed slashes,
+     specular light-sheen sweeps & breathing radar/consensus energy
+   ========================================================================== */
+
+html, body {
+  background:
+    radial-gradient(ellipse 85% 40% at 18% -4%, rgba(34, 211, 238, 0.16), transparent 58%),
+    radial-gradient(ellipse 75% 38% at 86% 10%, rgba(167, 139, 250, 0.14), transparent 56%),
+    radial-gradient(ellipse 70% 38% at 50% 96%, rgba(56, 189, 248, 0.08), transparent 60%),
+    linear-gradient(rgba(148, 163, 184, 0.032) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.032) 1px, transparent 1px),
+    var(--bg-oled);
+  background-size: auto, auto, auto, 34px 34px, 34px 34px, auto;
+  background-attachment: fixed;
+}
+
+/* Athletic Italic Display Numbers (Instant Sports Velocity!) */
+.hero-gauge-pcts .g-home,
+.hero-gauge-pcts .g-away,
+.mc7-pct,
+.s9-hybrid-badge strong,
+.s9-vote-pct,
+.ex-bar-score,
+.ex-bar-pct,
+.sets-mini-pct,
+.hit-feat-time {
+  font-style: italic;
+  letter-spacing: -0.025em;
+}
+
+/* Skewed Broadcast Sport Badges */
+.hit-feat-pill,
+.hit-feat-fav-pill,
+.s9-hybrid-badge,
+.mc-hit-chip {
+  transform: skewX(-8deg);
+}
+.hit-feat-pill > *,
+.s9-hybrid-badge > * {
+  transform: skewX(8deg);
+}
+
+/* Kinetic Diagonal Slant on Match Cards & Hero */
+.match-card-v7.club-accented {
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.match-card-v7.club-accented:active {
+  transform: scale(0.975);
+}
+.match-card-v7.club-accented::before {
+  width: 4px;
+  top: 10%;
+  bottom: 10%;
+  transform: skewY(-18deg);
+  background: linear-gradient(180deg, #22D3EE, #A78BFA);
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.45);
+}
+.match-card-v7.club-accented::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, rgba(34, 211, 238, 0.05) 0%, transparent 38%, rgba(167, 139, 250, 0.04) 100%);
+  pointer-events: none;
+}
+
+/* Kinetic Specular Light Sheen Sweep on HIT Poster & Top Exact Score */
+@keyframes sheenSweep {
+  0%   { transform: translateX(-140%) skewX(-22deg); opacity: 0; }
+  12%  { opacity: 0.7; }
+  42%  { transform: translateX(260%) skewX(-22deg); opacity: 0; }
+  100% { transform: translateX(260%) skewX(-22deg); opacity: 0; }
+}
+@keyframes energyPulse {
+  0%, 100% { opacity: 0.82; filter: brightness(1); }
+  50%      { opacity: 1; filter: brightness(1.22); }
+}
+
+.hit-poster-card {
+  border-color: rgba(34, 211, 238, 0.34);
+  background:
+    repeating-linear-gradient(-26deg, rgba(255, 255, 255, 0.028) 0 8px, transparent 8px 20px),
+    radial-gradient(circle at 12% 35%, rgba(34, 211, 238, 0.26), transparent 52%),
+    radial-gradient(circle at 88% 35%, rgba(167, 139, 250, 0.26), transparent 52%),
+    linear-gradient(155deg, rgba(20, 30, 56, 0.86), rgba(7, 11, 24, 0.86));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 14px 36px rgba(0, 0, 0, 0.48),
+    0 0 26px rgba(34, 211, 238, 0.12);
+}
+.hit-poster-card::after,
+.ex-bar-tile.is-leader::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 36%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.14), transparent);
+  pointer-events: none;
+  animation: sheenSweep 5.5s ease-in-out infinite;
+}
+.ex-bar-tile.is-leader {
+  position: relative;
+  overflow: hidden;
+  border-color: rgba(34, 211, 238, 0.55);
+}
+
+/* Living Energy on Consensus Meter & Radar Vertices */
+#detail-content .s9-meter-seg.home,
+#detail-content .s9-meter-seg.away {
+  animation: energyPulse 3.2s ease-in-out infinite;
+}
+#detail-content .s9-meter-seg:nth-child(2) { animation-delay: 0.18s; }
+#detail-content .s9-meter-seg:nth-child(3) { animation-delay: 0.36s; }
+#detail-content .s9-meter-seg:nth-child(4) { animation-delay: 0.54s; }
+#detail-content .s9-meter-seg:nth-child(5) { animation-delay: 0.72s; }
+
+/* Sets Mini Bars: Cyan / Violet / Amber-Tiebreak (No Green Collision) */
+.sets-mini-card.s3 .sets-mini-bar { background: linear-gradient(180deg, #38BDF8, #0284C7); }
+.sets-mini-card.s4 .sets-mini-bar { background: linear-gradient(180deg, #C4B5FD, #7C3AED); }
+.sets-mini-card.s5 .sets-mini-bar { background: linear-gradient(180deg, #FCD34D, #D97706); }
+
+/* Hero Dual Cyan/Violet Stadium Spotlights */
+.hero-arena-pazur {
+  background:
+    radial-gradient(circle at 14% 28%, rgba(34, 211, 238, 0.28), transparent 54%),
+    radial-gradient(circle at 86% 28%, rgba(167, 139, 250, 0.28), transparent 54%),
+    linear-gradient(165deg, rgba(18, 28, 52, 0.82), rgba(6, 10, 22, 0.80));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hit-poster-card::after,
+  .ex-bar-tile.is-leader::after,
+  #detail-content .s9-meter-seg,
+  .hero7-side .club-medallion.sz-lg {
+    animation: none !important;
+  }
+}
+
+/* ==========================================================================
+   v7.15 LOGO FACE-OFF: Giant Translucent Ghost Crests, Free-Floating 3D
+   Hero Logos (No Circle Cage!) & Mini-Crests in 5-Model Consensus
+   ========================================================================== */
+
+/* Giant Ghost Crests bleeding off edges (ESPN / Champions League Face-Off) */
+.ghost-crest {
+  position: absolute !important;
+  pointer-events: none;
+  user-select: none;
+  object-fit: contain;
+  z-index: 0;
+}
+.ghost-crest.hero {
+  width: 176px;
+  height: 176px;
+  top: -16px;
+  opacity: 0.16;
+  filter: saturate(1.25) contrast(1.08);
+}
+.ghost-crest.hero.home {
+  left: -46px;
+  transform: rotate(-12deg);
+  mask-image: linear-gradient(105deg, rgba(0,0,0,0.95) 25%, transparent 88%);
+  -webkit-mask-image: linear-gradient(105deg, rgba(0,0,0,0.95) 25%, transparent 88%);
+}
+.ghost-crest.hero.away {
+  right: -46px;
+  transform: rotate(12deg);
+  mask-image: linear-gradient(255deg, rgba(0,0,0,0.95) 25%, transparent 88%);
+  -webkit-mask-image: linear-gradient(255deg, rgba(0,0,0,0.95) 25%, transparent 88%);
+}
+.ghost-crest.poster {
+  width: 148px;
+  height: 148px;
+  top: -12px;
+  opacity: 0.16;
+}
+.ghost-crest.poster.home {
+  left: -34px;
+  transform: rotate(-10deg);
+  mask-image: linear-gradient(100deg, rgba(0,0,0,0.9) 20%, transparent 85%);
+  -webkit-mask-image: linear-gradient(100deg, rgba(0,0,0,0.9) 20%, transparent 85%);
+}
+.ghost-crest.poster.away {
+  right: -34px;
+  transform: rotate(10deg);
+  mask-image: linear-gradient(260deg, rgba(0,0,0,0.9) 20%, transparent 85%);
+  -webkit-mask-image: linear-gradient(260deg, rgba(0,0,0,0.9) 20%, transparent 85%);
+}
+.ghost-crest.card {
+  width: 86px;
+  height: 86px;
+  right: -14px;
+  top: 50%;
+  transform: translateY(-50%) rotate(-10deg);
+  opacity: 0.085;
+  mask-image: linear-gradient(265deg, rgba(0,0,0,0.85) 15%, transparent 85%);
+  -webkit-mask-image: linear-gradient(265deg, rgba(0,0,0,0.85) 15%, transparent 85%);
+}
+.match-card-v7 > *:not(.ghost-crest),
+.hit-poster-card > *:not(.ghost-crest):not(.hit-vb-watermark),
+.hero-arena-pazur > *:not(.ghost-crest):not(.hero-court-bg) {
+  position: relative;
+  z-index: 1;
+}
+
+/* Break Hero & HIT Poster Logos OUT of the Circle Cage (Free-Floating 3D!) */
+@keyframes crestFloat {
+  0%, 100% { transform: translateY(0px); }
+  50%      { transform: translateY(-4px); }
+}
+
+.hero-arena-pazur .club-medallion.sz-lg,
+.hit-poster-card .club-medallion.sz-lg {
+  width: 74px;
+  height: 74px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+  animation: crestFloat 4.6s ease-in-out infinite;
+}
+.hit-poster-card .club-medallion.sz-lg {
+  width: 66px;
+  height: 66px;
+}
+.hero-arena-pazur .hero7-side:last-child .club-medallion.sz-lg,
+.hit-poster-card .hit-feat-team:last-child .club-medallion.sz-lg {
+  animation-delay: 2.3s;
+}
+.hero-arena-pazur .club-medallion.sz-lg::after,
+.hit-poster-card .club-medallion.sz-lg::after {
+  content: "";
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  bottom: -6px;
+  height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(34, 211, 238, 0.45), transparent 72%);
+  filter: blur(4px);
+  pointer-events: none;
+}
+.hero-arena-pazur .hero7-side:last-child .club-medallion.sz-lg::after,
+.hit-poster-card .hit-feat-team:last-child .club-medallion.sz-lg::after {
+  background: radial-gradient(ellipse at center, rgba(167, 139, 250, 0.48), transparent 72%);
+}
+.hero-arena-pazur .club-medallion.sz-lg img,
+.hit-poster-card .club-medallion.sz-lg img {
+  filter:
+    drop-shadow(0 0 12px rgba(34, 211, 238, 0.36))
+    drop-shadow(0 8px 14px rgba(0, 0, 0, 0.65));
+}
+.hero-arena-pazur .hero7-side:last-child .club-medallion.sz-lg img,
+.hit-poster-card .hit-feat-team:last-child .club-medallion.sz-lg img {
+  filter:
+    drop-shadow(0 0 12px rgba(167, 139, 250, 0.40))
+    drop-shadow(0 8px 14px rgba(0, 0, 0, 0.65));
+}
+
+/* Free-floating crisp crests on Match List Cards & Consensus 5-Model Tiles */
+.match-card-v7 .club-medallion.sz-sm {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+.match-card-v7 .club-medallion.sz-sm img {
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.55));
+}
+
+.s9-vote-crest {
+  display: inline-flex;
+  margin: 2px 0 1px;
+}
+.s9-vote-crest .club-medallion.sz-xs {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+.s9-vote-crest .club-medallion.sz-xs img {
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.55));
+}
+
+html[data-theme="light"] .hero-arena-pazur .club-medallion.sz-lg,
+html[data-theme="light"] .hit-poster-card .club-medallion.sz-lg,
+html[data-theme="light"] .match-card-v7 .club-medallion.sz-sm,
+html[data-theme="light"] .s9-vote-crest .club-medallion.sz-xs {
+  background: transparent;
+  box-shadow: none;
+}
+html[data-theme="light"] .ghost-crest.card {
+  opacity: 0.06;
+}
+
+/* ==========================================================================
+   v7.15 SKUTECZNOŚĆ HERO RINGS & CLEAN RANKING CRESTS
+   ========================================================================== */
+.rank-row-v7 .club-medallion.sz-sm {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+.rank-row-v7 .club-medallion.sz-sm img {
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.5));
+}
+
+.acc-hero-card {
+  background:
+    radial-gradient(circle at 24% 34%, rgba(34, 211, 238, 0.16), transparent 54%),
+    radial-gradient(circle at 76% 34%, rgba(167, 139, 250, 0.16), transparent 54%),
+    linear-gradient(160deg, rgba(20, 30, 54, 0.82), rgba(7, 11, 24, 0.80));
+}
+.acc-rings-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.acc-ring-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 8px 6px 4px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+.acc-ring-wrap {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.acc-ring-svg {
+  width: 100%;
+  height: 100%;
+}
+.acc-ring-arc.home {
+  stroke: #22D3EE;
+  filter: drop-shadow(0 0 8px rgba(34, 211, 238, 0.55));
+}
+.acc-ring-arc.away {
+  stroke: #A78BFA;
+  filter: drop-shadow(0 0 8px rgba(167, 139, 250, 0.55));
+}
+.acc-ring-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.acc-ring-val {
+  font-size: 19px;
+  font-weight: 850;
+  font-style: italic;
+  letter-spacing: -0.025em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.acc-ring-card.home .acc-ring-val { color: #67E8F9; }
+.acc-ring-card.away .acc-ring-val { color: #DDD6FE; }
+.acc-ring-title {
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--text);
+}
+.acc-ring-sub {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.acc-clean-row {
+  border-left: 3px solid transparent;
+}
+.acc-clean-row.is-win {
+  border-left-color: #10B981;
+}
+.acc-clean-row.is-miss {
+  border-left-color: #FB7185;
+}
+.hit-pill.win {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34D399;
+  border: 1px solid rgba(52, 211, 153, 0.36);
+}
+html[data-theme="light"] .hit-pill.win {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+.acc-match-teams {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.acc-match-teams .club-medallion.sz-xs {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+.acc-team-txt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+html[data-theme="light"] .acc-ring-card {
+  background: rgba(15, 23, 42, 0.03);
+  border-color: rgba(15, 23, 42, 0.08);
+}
+html[data-theme="light"] .acc-ring-card.home .acc-ring-val { color: #0284C7; }
+html[data-theme="light"] .acc-ring-card.away .acc-ring-val { color: #7C3AED; }
+html[data-theme="light"] .acc-ring-arc.home { stroke: #0284C7; filter: none; }
+html[data-theme="light"] .acc-ring-arc.away { stroke: #7C3AED; filter: none; }

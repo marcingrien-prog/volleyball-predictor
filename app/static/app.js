@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.14";
+} from "./static_engine.js?v=7.15";
 import {
   getClubMeta,
   shortClubName,
@@ -19,9 +19,16 @@ import {
   renderSetsMiniBars,
   renderOuDensitySvg,
   updateOuDensityCutLine,
-} from "./ui_components.js?v=7.14";
+  renderTacticalRadarSvg,
+  renderSportIcon,
+  renderHeroCourtBgSvg,
+  renderVolleyballWatermarkSvg,
+  renderGhostCrest,
+  renderAccuracyRingSvg,
+  resolveMatchPalette,
+} from "./ui_components.js?v=7.15";
 
-const BUNDLE_VERSION = "7.14";
+const BUNDLE_VERSION = "7.15";
 let staticEngine = null;
 
 function _loadSavedTaxRate() {
@@ -65,6 +72,7 @@ const state = {
   detailMatchId: null,
   detailData: null,
   detailModelMode: "ai", // ai | raw
+  detailExactMode: "1c", // 1c | dco
   detailSubtab: "overview", // overview | scores | form
   detailHistoryTab: "home", // home | away | h2h
   detailOuLine: 180.5,
@@ -443,16 +451,18 @@ function updateViewVisibility() {
 
   if (inDetail && state.detailData) {
     const m = state.detailData;
+    const hM = getClubMeta(m.home_club_id, m.home_team);
+    const venue = m.lineup_info?.venue_name || hM.arena || "";
     topTitle.innerHTML = `${esc(shortClubName(m.home_club_id, m.home_team))} <span class="title-dot">–</span> ${esc(shortClubName(m.away_club_id, m.away_team))}`;
-    topSub.textContent = `${formatDatePL(m.date, m.time)} · RD ${num(m.rd_sum, 0)} (${m.rd_confidence})`;
+    topSub.textContent = `${formatDatePL(m.date, m.time)}${venue ? ` · ${venue}` : ""}`;
     topSub.classList.remove("hidden");
     metaPill.classList.add("hidden");
   } else {
     const titles = {
-      matches: `PlusLiga <span class="title-dot">·</span> <span class="title-stage">Stage 3</span>`,
-      ranking: `Power Ranking <span class="title-dot">·</span> <span class="title-stage">PL_M</span>`,
-      ev: `Kalkulator EV <span class="title-dot">·</span> <span class="title-stage">${Math.round(state.ev.taxRate * 100)}%</span>`,
-      ledger: `Dziennik CLV <span class="title-dot">·</span> <span class="title-stage">PnL</span>`,
+      matches: `PlusLiga <span class="title-dot">·</span> <span class="title-stage">Analiza</span>`,
+      ranking: `Ranking <span class="title-dot">·</span> <span class="title-stage">PlusLiga</span>`,
+      ev: `Analiza <span class="title-dot">·</span> <span class="title-stage">PlusLiga</span>`,
+      ledger: `Dziennik <span class="title-dot">·</span> <span class="title-stage">Historia</span>`,
     };
     topTitle.innerHTML = titles[state.activeTab] || titles.matches;
     topSub.classList.add("hidden");
@@ -590,7 +600,7 @@ function renderMatchesView() {
 
   const all = getUpcomingMatches();
   const awaitingSyncCount = (state.bootstrap.matches || []).length - all.length;
-  const uniqueDates = [...new Set(all.map((m) => m.date))].slice(0, 6);
+  const uniqueDates = [...new Set(all.map((m) => m.date))].slice(0, 4);
   const hitCount = all.filter((m) => m.is_hit).length;
   const safeCount = all.filter((m) => !m.stage9_consensus?.risk_profile?.is_minefield).length;
   const premiumCount = all.filter((m) => m.is_premium_zone).length;
@@ -649,8 +659,12 @@ function renderMatchesView() {
     if (featured) {
       featuredId = featured.match_id;
       const { badge, useAi, pH, pA, pRawH } = getCardProbs(featured);
-      const hMeta = getClubMeta(featured.home_club_id, featured.home_team);
-      const aMeta = getClubMeta(featured.away_club_id, featured.away_team);
+      const { homeColor: fCH, awayColor: fCA, hMeta, aMeta } = resolveMatchPalette(
+        featured.home_club_id,
+        featured.home_team,
+        featured.away_club_id,
+        featured.away_team
+      );
       const favIsHome = pH >= pA;
       const favPct = Math.round(Math.max(pH, pA) * 100);
       const favCode = favIsHome ? hMeta.code : aMeta.code;
@@ -659,10 +673,13 @@ function renderMatchesView() {
           ? `<span class="mc-ai-badge ${Math.abs(badge.delta_p_home_pp || 0) >= 5 ? "major" : ""}">✦ AI ${badge.delta_p_home_pp >= 0 ? "+" : ""}${num(badge.delta_p_home_pp, 1)} pp</span>`
           : "";
       featuredHtml = `
-        <article class="hit-featured-card" data-match-id="${esc(featured.match_id)}"
-                 style="--club-h:${esc(hMeta.primary)}; --club-a:${esc(aMeta.primary)};">
+        <article class="hit-featured-card hit-poster-card" data-match-id="${esc(featured.match_id)}"
+                 style="--club-h:${esc(fCH)}; --club-a:${esc(fCA)}; --m-home:${esc(fCH)}; --m-away:${esc(fCA)};">
+          ${renderGhostCrest(featured.home_club_id, featured.home_team, "home", "poster")}
+          ${renderGhostCrest(featured.away_club_id, featured.away_team, "away", "poster")}
+          ${renderVolleyballWatermarkSvg()}
           <div class="hit-feat-top">
-            <span class="hit-feat-pill">🔥 HIT KOLEJKI</span>
+            <span class="hit-feat-pill">${renderSportIcon("flame", 12)} HIT KOLEJKI</span>
             <span class="hit-feat-date">${esc(formatDatePL(featured.date, featured.time))}</span>
           </div>
           <div class="hit-feat-body">
@@ -738,12 +755,23 @@ function renderMatchesView() {
       }
     }
 
-    const minH = minPlayableOdds(pH, "ml", state.ev.taxRate);
-    const minA = minPlayableOdds(pA, "ml", state.ev.taxRate);
-    const taxLbl = `${Math.round(state.ev.taxRate * 100)}%`;
+    const { homeColor: cH, awayColor: cA } = resolveMatchPalette(
+      m.home_club_id,
+      m.home_team,
+      m.away_club_id,
+      m.away_team
+    );
+    const topScore = m.top_exact_score || "3:1";
+    const topScorePct = m.top_exact_prob != null ? Math.round(Number(m.top_exact_prob) * 100) : null;
+    const tbPct = m.p_5sets != null ? Math.round(Number(m.p_5sets) * 100) : null;
+
+    const favClubId = homeFav ? m.home_club_id : m.away_club_id;
+    const favClubName = homeFav ? m.home_team : m.away_team;
 
     htmlParts.push(`
-      <article class="match-card-v7 ${m.is_hit ? "is-hit" : ""}" data-match-id="${esc(m.match_id)}">
+      <article class="match-card-v7 club-accented ${m.is_hit ? "is-hit" : ""}" data-match-id="${esc(m.match_id)}"
+               style="--club-h:${esc(cH)}; --club-a:${esc(cA)}; --m-home:${esc(cH)}; --m-away:${esc(cA)};">
+        ${renderGhostCrest(favClubId, favClubName, homeFav ? "home" : "away", "card")}
         <div class="mc7-head">
           <span class="mc7-time">${esc(m.time || formatShortDay(m.date))}</span>
           <span class="mc7-chips">${chips.join("")}</span>
@@ -769,8 +797,9 @@ function renderMatchesView() {
           <div class="split-seg-away" style="width:${(pA * 100).toFixed(1)}%"></div>
           ${useAi ? `<div class="split-raw-tick" style="left:${(pRawH * 100).toFixed(1)}%"></div>` : ""}
         </div>
-        <div class="mc7-min-odds">
-          <span>Graj (${taxLbl}): 1 od <strong>@${num(minH)}</strong> · 2 od <strong>@${num(minA)}</strong></span>
+        <div class="mc7-clean-foot">
+          <span>Typ: <strong>${esc(topScore)}</strong>${topScorePct != null ? ` (${topScorePct}%)` : ""}</span>
+          ${tbPct != null ? `<span>Tie-break: <strong>${tbPct}%</strong></span>` : ""}
         </div>
       </article>
     `);
@@ -866,44 +895,100 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
     `
     : "";
 
+  const favIsHome = pH >= 0.5;
+  const hMetaS9 = getClubMeta(m.home_club_id, m.home_team);
+  const aMetaS9 = getClubMeta(m.away_club_id, m.away_team);
+  const favName = favIsHome ? hShort : aShort;
+  const favPctAll = Math.round((favIsHome ? pH : 1 - pH) * 100);
+  const engines = [
+    { name: "1C", desc: "Siła", p: p1c },
+    { name: "Vortex", desc: "Akcje", p: pV },
+    ...(hasW2 ? [{ name: "Hodge", desc: "Graf", p: pHg }, { name: "IT↔PL", desc: "Skład", p: pCr }] : []),
+    { name: "Bio", desc: "Trasa", p: pB },
+  ];
+  const agreedCnt = engines.filter((e) => (e.p >= 0.5) === favIsHome).length;
+  const meterSegsHtml = engines
+    .map((e) => {
+      const agrees = (e.p >= 0.5) === favIsHome;
+      const sideCls = e.p >= 0.5 ? "home" : "away";
+      return `<span class="s9-meter-seg ${agrees ? sideCls : "dissent"}"></span>`;
+    })
+    .join("");
+
+  const engineTilesHtml = engines
+    .map((e) => {
+      const picksHome = e.p >= 0.5;
+      const agrees = picksHome === favIsHome;
+      const pickClubId = picksHome ? m.home_club_id : m.away_club_id;
+      const pickTeam = picksHome ? m.home_team : m.away_team;
+      const pickPct = Math.round((picksHome ? e.p : 1 - e.p) * 100);
+      return `
+        <div class="s9-vote-tile ${agrees ? (picksHome ? "home" : "away") : "dissent"}">
+          <span class="s9-vote-name">${esc(e.name)}</span>
+          <span class="s9-vote-crest">${renderClubBadge(pickClubId, pickTeam, "xs")}</span>
+          <strong class="s9-vote-pct">${pickPct}%</strong>
+        </div>
+      `;
+    })
+    .join("");
+
+  const conciseRiskNote =
+    rp && rp.tier !== "clean" && rp.reasons_pl?.length
+      ? `<div class="s9-risk-inline ${esc(rp.tier)}">${riskIcon} <strong>${esc(rp.label_pl)}</strong> · ${esc(rp.reasons_pl.slice(0, 2).join(" · "))}</div>`
+      : "";
+
   return `
     <section class="card s9-card">
-      <div class="card-header">
+      <div class="s9-hero-row">
         <div>
-          <h2 class="card-title">Konsensus Autorski · Etap 9</h2>
-          <div class="s9-sub">${hasW2 ? "1C + Vortex + Graf Hodge’a + Transfery IT↔PL + Bio-Logistyka" : "1C + Vortex (Zagrywka/Przyjęcie) + Bio-Logistyka"} · 0 zł</div>
+          <div class="s9-kicker">KONSENSUS AUTORSKI</div>
+          <h2 class="s9-verdict-title">${agreedCnt}/${engines.length} modeli za <span class="${favIsHome ? "c-home" : "c-away"}">${esc(favName)}</span></h2>
         </div>
-        <span class="s9-status-pill ${ag.cls}">${ag.lbl}</span>
-      </div>
-
-      ${riskBannerHtml}
-
-      <div class="s9-bars">
-        ${rowBar(`Hybryda Etap 9 (${sgn}${num(dpp, 1)} pp vs 1C)`, pH, true)}
-        ${rowBar("1C · Glicko-2 (bazowy)", p1c)}
-        ${rowBar("Vortex · Łańcuch Markowa 4-fazowy", pV)}
-        ${hasW2 ? rowBar("Graf Hodge’a · Dekompozycja ligi", pHg) : ""}
-        ${hasW2 ? rowBar("Transfery IT↔PL · Topologia składu", pCr) : ""}
-        ${rowBar("Bio-Logistyka · Hala, podróż, zmęczenie", pB)}
-      </div>
-
-      <div class="s9-diag-grid">
-        <div class="s9-diag-tile">
-          <span class="s9-diag-lbl">Sideout (Vortex)</span>
-          <span class="s9-diag-val">${esc(hShort)} ${num(soH, 1)}% · ${esc(aShort)} ${num(soA, 1)}%</span>
-          <span class="s9-diag-note">${esc(s9.vortex.style_note || "")}</span>
+        <div class="s9-hybrid-badge ${favIsHome ? "home" : "away"}">
+          <strong>${favPctAll}%</strong>
+          <span>hybryda</span>
         </div>
-        <div class="s9-diag-tile">
-          <span class="s9-diag-lbl">Logistyka gościa &amp; Zmęczenie</span>
-          <span class="s9-diag-val">${esc(travelTxt)} · Zmęcz. ${fatH} / ${fatA}</span>
-          <span class="s9-diag-note">${esc(s9.biologistic.logistics_note || "")}</span>
-        </div>
-        ${w2DiagHtml}
       </div>
 
-      <div class="s9-foot">
-        Walk-forward 2026-27 (N=79): Autorskie 0% Glicko <strong>72.2%</strong> · Hybryda <strong>70.9%</strong> vs 1C 67.1%
+      <div class="s9-meter-bar" aria-label="Zgodność ${agreedCnt} z ${engines.length} modeli">
+        ${meterSegsHtml}
       </div>
+
+      <div class="s9-vote-grid">
+        ${engineTilesHtml}
+      </div>
+
+      ${conciseRiskNote}
+
+      <details class="s9-details">
+        <summary>Rozwiń dane techniczne modeli <span class="det-chev">⌄</span></summary>
+        <div class="s9-bars">
+          ${rowBar(`Hybryda (${sgn}${num(dpp, 1)} pp vs 1C)`, pH, true)}
+          ${rowBar("1C · Glicko-2 (bazowy)", p1c)}
+          ${rowBar("Vortex · Łańcuch Markowa 4-fazowy", pV)}
+          ${hasW2 ? rowBar("Graf Hodge’a · Dekompozycja ligi", pHg) : ""}
+          ${hasW2 ? rowBar("Transfery IT↔PL · Topologia składu", pCr) : ""}
+          ${rowBar("Bio-Logistyka · Hala, podróż, zmęczenie", pB)}
+        </div>
+
+        <div class="s9-diag-grid">
+          <div class="s9-diag-tile">
+            <span class="s9-diag-lbl">Sideout (Vortex)</span>
+            <span class="s9-diag-val">${esc(hShort)} ${num(soH, 1)}% · ${esc(aShort)} ${num(soA, 1)}%</span>
+            <span class="s9-diag-note">${esc(s9.vortex.style_note || "")}</span>
+          </div>
+          <div class="s9-diag-tile">
+            <span class="s9-diag-lbl">Logistyka gościa &amp; Zmęczenie</span>
+            <span class="s9-diag-val">${esc(travelTxt)} · Zmęcz. ${fatH} / ${fatA}</span>
+            <span class="s9-diag-note">${esc(s9.biologistic.logistics_note || "")}</span>
+          </div>
+          ${w2DiagHtml}
+        </div>
+
+        <div class="s9-foot">
+          Walk-forward 2026-27 (N=79): Autorskie 0% Glicko <strong>72.2%</strong> · Hybryda <strong>70.9%</strong> vs 1C 67.1%
+        </div>
+      </details>
     </section>
   `;
 }
@@ -1405,8 +1490,12 @@ function renderDetailView() {
 
   const hp = m.home_profile || {};
   const ap = m.away_profile || {};
-  const hMeta = getClubMeta(m.home_club_id, m.home_team);
-  const aMeta = getClubMeta(m.away_club_id, m.away_team);
+  const { homeColor: mHomeC, awayColor: mAwayC, hMeta, aMeta } = resolveMatchPalette(
+    m.home_club_id,
+    m.home_team,
+    m.away_club_id,
+    m.away_team
+  );
   const hShort = shortClubName(m.home_club_id, m.home_team);
   const aShort = shortClubName(m.away_club_id, m.away_team);
   const arenaLabel = m.lineup_info?.venue_name || hMeta.arena || "";
@@ -1538,18 +1627,88 @@ function renderDetailView() {
   const ouDens = ouLineDensity(tp, state.detailOuLine);
   const ouZoneText = ouDens
     ? ouDens.zone === "valley"
-      ? `🟢 Dolina 3-modalna (f=${ouDens.density}) — linia bardzo stabilna (decyduje liczba setów)`
+      ? `🟢 Stabilna strefa — o wyniku decyduje liczba setów`
       : ouDens.zone === "steep_slope"
-      ? `🟠 Strome zbocze (f=${ouDens.density}) — wysoka wrażliwość na 1–2 pkt (Kelly ×0.85)`
-      : `Strefa standardowa (f=${ouDens.density})`
+      ? `🟠 Wrażliwa linia — decydować mogą pojedyncze punkty w końcówkach`
+      : `Strefa standardowa`
+    : "";
+
+  // Unified Broadcast Hero Verdict + Quick Chips (Broadcast Stadium Pro + Glass HUD)
+  const s9Hero = m.stage9_consensus || {};
+  const rpHero = s9Hero.risk_profile;
+  const nEngHero = Number(s9Hero.total_engines || (s9Hero.hodge ? 5 : 3));
+  const riskDotHero = rpHero?.tier === "clean" ? "🟢" : rpHero?.tier === "minefield" ? "🔴" : "🟡";
+  const riskShortLbl =
+    rpHero?.tier === "clean" ? "Pewny" : rpHero?.tier === "minefield" ? "Ryzyko" : "Ostrożnie";
+  const heroVerdictText = rpHero
+    ? `${riskDotHero} ${riskShortLbl} · ${Math.round(rpHero.error_risk_score)}%`
+    : `✓ ${modelMetaLabel}`;
+  const travelKmHero = s9Hero.biologistic?.travel_km_away;
+
+  // Unified Exact Score data (1C vs Deuce-Collapse Psychology toggle)
+  const spDco = s9Hero.exact_specialist;
+  const hasDco = Boolean(spDco && spDco.set_probs);
+  const useDco = hasDco && state.detailExactMode === "dco";
+  const dcoExactArray = hasDco
+    ? ["3:0", "3:1", "3:2", "2:3", "1:3", "0:3"].map((k) => ({
+        score: k,
+        prob: Number(spDco.set_probs[k] ?? 0),
+        side: k.startsWith("3:") ? "home" : "away",
+      }))
+    : [];
+  const activeExactScores = useDco ? dcoExactArray : cur.exact_scores;
+  const activeTopScore = useDco ? spDco.top_exact_score : cur.top_exact_score;
+  const activeTopProb = useDco ? spDco.top_exact_prob : cur.top_exact_prob;
+
+  const psychEdgeLabel = (hVal, aVal, posWord, negWord) => {
+    const diff = Number(hVal || 0) - Number(aVal || 0);
+    if (Math.abs(diff) < 0.06) return { title: "Wyrównane", sub: `${hShort} ≈ ${aShort}` };
+    const leader = diff > 0 ? hShort : aShort;
+    return { title: `${leader}: ${posWord}`, sub: `Przewaga mentalna` };
+  };
+  const dcoPsychHtml = useDco
+    ? (() => {
+        const c1 = psychEdgeLabel(spDco.home_kappa_close, spDco.away_kappa_close, "Zimna krew", "Nerwy");
+        const c2 = psychEdgeLabel(spDco.home_rho_res, spDco.away_rho_res, "Szybki reset", "Spadek");
+        const c3 = psychEdgeLabel(spDco.home_tau_tb, spDco.away_tau_tb, "Mocni w 5. secie", "Słabsi w TB");
+        return `
+          <div class="psych-badges-grid">
+            <div class="psych-pill-tile">
+              <span class="psych-pill-lbl">Domykanie setów</span>
+              <span class="psych-pill-val">${esc(c1.title)}</span>
+              <span class="psych-pill-sub">${esc(c1.sub)}</span>
+            </div>
+            <div class="psych-pill-tile">
+              <span class="psych-pill-lbl">Reakcja po secie</span>
+              <span class="psych-pill-val">${esc(c2.title)}</span>
+              <span class="psych-pill-sub">${esc(c2.sub)}</span>
+            </div>
+            <div class="psych-pill-tile">
+              <span class="psych-pill-lbl">Tie-break (${pct(spDco.p_5sets)})</span>
+              <span class="psych-pill-val">${esc(c3.title)}</span>
+              <span class="psych-pill-sub">${esc(c3.sub)}</span>
+            </div>
+          </div>
+          ${spDco.psych_note ? `<div class="s9-foot">${esc(spDco.psych_note)}</div>` : ""}
+        `;
+      })()
     : "";
 
   const container = document.getElementById("detail-content");
+  container.style.setProperty("--m-home", mHomeC);
+  container.style.setProperty("--m-away", mAwayC);
+  container.style.setProperty("--home", mHomeC);
+  container.style.setProperty("--home-strong", mHomeC);
+  container.style.setProperty("--away", mAwayC);
+  container.style.setProperty("--away-strong", mAwayC);
   container.innerHTML = `
     ${shockBannerHtml}
 
-    <!-- Broadcast Matchday Hero with Ambient Club Glow & Semicircular 180° Gauge -->
-    <section class="card card-hero-v7" style="--club-h:${esc(hMeta.primary)}; --club-a:${esc(aMeta.primary)};">
+    <!-- Broadcast Glass Matchday Hero with Giant Ghost Crests, Arena Court Blueprint & Semicircular 180° Gauge -->
+    <section class="card card-hero-v7 hero-arena-pazur" style="--club-h:${esc(mHomeC)}; --club-a:${esc(mAwayC)};">
+      ${renderGhostCrest(m.home_club_id, m.home_team, "home", "hero")}
+      ${renderGhostCrest(m.away_club_id, m.away_team, "away", "hero")}
+      ${renderHeroCourtBgSvg()}
       <div class="hero7-meta">
         <span>${esc(formatDatePL(m.date, m.time))}${arenaLabel ? ` · ${esc(arenaLabel)}` : ""}</span>
         <span style="display:inline-flex; gap:5px; flex-wrap:wrap; justify-content:flex-end;">${heroBadges.join("")}</span>
@@ -1564,11 +1723,7 @@ function renderDetailView() {
 
         <div class="hero7-mid">
           ${renderSemiGaugeSvg(cur.p_home, m.p_home, hasAiSnap || hasShock)}
-          <div class="hero7-fair">Fair ${num(cur.fair_odds_home)} · ${num(cur.fair_odds_away)}</div>
-          <button class="min-odds-pill" data-tap-ev="ml" data-tap-side="home" title="Kliknij, aby wycenić ML w kalkulatorze EV">
-            Graj (${txLbl}): 1 ≥ <strong>@${num(minPlayableOdds(cur.p_home, "ml", tx))}</strong> · 2 ≥ <strong>@${num(minPlayableOdds(cur.p_away, "ml", tx))}</strong>
-          </button>
-          <span class="hero7-top-chip">${esc(modelMetaLabel)} · Typ ${esc(cur.top_exact_score)}</span>
+          <span class="hero-verdict-pill ${esc(rpHero?.tier || "")}">${esc(heroVerdictText)}</span>
         </div>
 
         <div class="hero7-side">
@@ -1578,205 +1733,220 @@ function renderDetailView() {
         </div>
       </div>
 
+      <div class="hero-quick-chips">
+        <span class="hero-qchip">${renderSportIcon("volleyball", 13)} Typ ${esc(cur.top_exact_score)} (${pct(cur.top_exact_prob, 0)})</span>
+        <span class="hero-qchip">${renderSportIcon("timer", 13)} Tie-break ${pct(pO45s, 0)}</span>
+        ${travelKmHero != null ? `<span class="hero-qchip">${renderSportIcon("pin", 13)} Trasa ~${travelKmHero} km</span>` : `<span class="hero-qchip">${renderSportIcon("layers", 13)} ${nEngHero} modeli</span>`}
+      </div>
+
       ${
         hasAiAvail
           ? `<div class="segmented-control hero7-mode-switch">
                <button class="seg-btn ai-mode ${state.detailModelMode === "ai" ? "active" : ""}" data-detail-mode="ai">✦ AI + 1C</button>
-               <button class="seg-btn ${state.detailModelMode === "raw" ? "active" : ""}" data-detail-mode="raw">∑ Surowa 1C</button>
+               <button class="seg-btn ${state.detailModelMode === "raw" ? "active" : ""}" data-detail-mode="raw">∑ Model bazowy</button>
              </div>`
           : ""
       }
     </section>
 
-    <!-- Sticky 3-Tab Sub-Navigation (Zero Scroll Fatigue) -->
-    <div class="detail-subtabs" role="tablist">
-      <button class="dsub-btn ${state.detailSubtab === "overview" ? "active" : ""}" data-detail-sub="overview">✦ Przegląd & AI</button>
-      <button class="dsub-btn ${state.detailSubtab === "scores" ? "active" : ""}" data-detail-sub="scores">📊 Wyniki & O/U</button>
-      <button class="dsub-btn ${state.detailSubtab === "form" ? "active" : ""}" data-detail-sub="form">📈 Forma & H2H</button>
-    </div>
+    ${contextGuardHtml}
 
-    <!-- PANEL 1: PRZEGLĄD & AI -->
-    <div id="dpanel-overview" class="detail-stack ${state.detailSubtab !== "overview" ? "hidden" : ""}">
-      ${contextGuardHtml}
-      ${renderStage9ConsensusCard(m, hShort, aShort)}
-      ${renderAiAnalysisCard(m)}
+    <!-- 2. KONSENSUS AUTORSKI (5-modelowy, przejrzysty układ wizualny) -->
+    ${renderStage9ConsensusCard(m, hShort, aShort)}
 
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Handicap Setowy ±1.5</h2>
-          <span class="card-meta">Podatek ${txLbl} · Eksp. ${num(m.open_match_exposure_pct, 1)}%/3%</span>
-        </div>
-        <div class="hcp-v7-grid">
-          <div class="hcp-v7-card home tap-mkt" data-tap-ev="hcp_m15" data-tap-side="home">
-            <div class="hcp-v7-lbl">${esc(hShort)} -1.5</div>
-            <div class="hcp-v7-val">${pct(cur.p_home_m15)}</div>
-            <div class="hcp-v7-fair">Fair ${num(cur.fair_odds_home_m15)} · <strong>od @${num(minPlayableOdds(cur.p_home_m15, "hcp_m15", tx))}</strong></div>
-            <div class="hcp-v7-bar"><div style="width:${(cur.p_home_m15 * 100).toFixed(0)}%"></div></div>
+    <!-- 3. DOKŁADNY WYNIK (3:0 .. 0:3) -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">Dokładny Wynik</h2>
+        <span class="card-meta">Lider: <strong>${esc(activeTopScore)}</strong> (${pct(activeTopProb)})</span>
+      </div>
+      ${
+        hasDco
+          ? `<div class="segmented-control" style="margin-bottom:10px;">
+               <button class="seg-btn ${!useDco ? "active" : ""}" data-exact-mode="1c">Model główny (1C)</button>
+               <button class="seg-btn ${useDco ? "active" : ""}" data-exact-mode="dco">Psychologia setów</button>
+             </div>`
+          : ""
+      }
+      ${renderExactBarsMatrix(activeExactScores, m.home_club_id, m.home_team, m.away_club_id, m.away_team)}
+      ${dcoPsychHtml}
+    </section>
+
+    <!-- 4. PRZEWIDYWANE ROZŁOŻENIE SETOWE (3 / 4 / 5 setów) -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">Rozłożenie Setowe</h2>
+        <span class="card-meta">3 / 4 / 5 setów</span>
+      </div>
+      ${renderSetsMiniBars(cur.p_3sets, cur.p_4sets, cur.p_5sets)}
+      <div class="sets-quick-pills">
+        <span class="sets-qpill">Obie wygrają seta: <strong>${pct(pO35s)}</strong></span>
+        <span class="sets-qpill">Tie-break (5s): <strong>${pct(pO45s)}</strong></span>
+      </div>
+    </section>
+
+    <!-- 5. RADAR TAKTYCZNY (5-osiowy SVG) -->
+    <section class="card radar-card">
+      <div class="card-header">
+        <h2 class="card-title">Radar Taktyczny</h2>
+        <span class="card-meta">5 elementów gry</span>
+      </div>
+      ${renderTacticalRadarSvg(m, hShort, aShort)}
+    </section>
+
+    <!-- SZCZEGÓŁY I GŁĘBSZA ANALIZA (zwijane szklane sekcje) -->
+    <div class="details-section-label">Szczegóły i głębsza analiza</div>
+
+    <details class="card glass-drawer">
+      <summary class="glass-drawer-summary">
+        <span class="drawer-title">${renderSportIcon("ai", 15)} Analiza AI i kontekst meczu</span>
+        <span class="det-chev">⌄</span>
+      </summary>
+      <div class="glass-drawer-body">
+        ${renderAiAnalysisCard(m)}
+      </div>
+    </details>
+
+    <details class="card glass-drawer">
+      <summary class="glass-drawer-summary">
+        <span class="drawer-title">${renderSportIcon("chart", 15)} Suma punktów (O/U) i Przewaga ±1.5</span>
+        <span class="det-chev">⌄</span>
+      </summary>
+      <div class="glass-drawer-body detail-stack">
+        <div>
+          <div class="card-header" style="margin-bottom:8px;">
+            <h3 class="card-title" style="font-size:13.5px;">Suma Punktów (O/U)</h3>
+            <span class="card-meta">Linia: <strong id="ou-cut-tag">${state.detailOuLine.toFixed(1)}</strong></span>
           </div>
-          <div class="hcp-v7-card away tap-mkt" data-tap-ev="hcp_m15" data-tap-side="away">
-            <div class="hcp-v7-lbl">${esc(aShort)} -1.5</div>
-            <div class="hcp-v7-val">${pct(cur.p_away_m15)}</div>
-            <div class="hcp-v7-fair">Fair ${num(cur.fair_odds_away_m15)} · <strong>od @${num(minPlayableOdds(cur.p_away_m15, "hcp_m15", tx))}</strong></div>
-            <div class="hcp-v7-bar"><div style="width:${(cur.p_away_m15 * 100).toFixed(0)}%"></div></div>
+          ${renderOuDensitySvg(tp, state.detailOuLine)}
+          <input id="detail-ou-slider" class="ou-slider" type="range" min="135.5" max="215.5" step="0.5" value="${state.detailOuLine.toFixed(1)}" aria-label="Linia Total Points O/U" />
+          <div class="ou-presets">
+            <span class="card-meta">Szybka linia:</span>
+            <div class="ou-preset-chips">
+              ${[175.5, 180.5, 185.5]
+                .map(
+                  (l) =>
+                    `<button class="mini-chip ${Math.abs(state.detailOuLine - l) < 0.01 ? "active" : ""}" data-ou-preset="${l}">${l.toFixed(1)}</button>`
+                )
+                .join("")}
+            </div>
+          </div>
+          <div class="ou-badges">
+            <div id="ou-box-over" class="ou-box ${ou.p_over >= ou.p_under ? "fav" : ""}">
+              <span class="ou-box-lbl">POWYŻEJ <span id="ou-lbl-over">${state.detailOuLine.toFixed(1)}</span></span>
+              <span id="ou-val-over" class="ou-box-val">${pct(ou.p_over)}</span>
+            </div>
+            <div id="ou-box-under" class="ou-box ${ou.p_under > ou.p_over ? "fav" : ""}">
+              <span class="ou-box-lbl">PONIŻEJ <span id="ou-lbl-under">${state.detailOuLine.toFixed(1)}</span></span>
+              <span id="ou-val-under" class="ou-box-val">${pct(ou.p_under)}</span>
+            </div>
+          </div>
+          <div class="ou-stats-foot">
+            <span>Średnia: <strong>${num(tp.mean, 1)}</strong> pkt</span>
+            <span>Mediana: <strong>${num(tp.median, 1)}</strong> · Typowo ${Math.round(tp.iqr_low)}–${Math.round(tp.iqr_high)}</span>
+          </div>
+          <div id="ou-zone-note" class="muted-xs" style="margin-top:4px;">${esc(ouZoneText)}</div>
+        </div>
+
+        <div class="drawer-divider"></div>
+
+        <div>
+          <div class="card-header" style="margin-bottom:8px;">
+            <h3 class="card-title" style="font-size:13.5px;">Przewaga Setowa (±1.5)</h3>
+            <span class="card-meta">Wygrana 3:0 lub 3:1</span>
+          </div>
+          <div class="hcp-v7-grid">
+            <div class="hcp-v7-card home">
+              <div class="hcp-v7-lbl">${esc(hShort)} -1.5</div>
+              <div class="hcp-v7-val">${pct(cur.p_home_m15)}</div>
+              <div class="hcp-v7-bar"><div style="width:${(cur.p_home_m15 * 100).toFixed(0)}%"></div></div>
+            </div>
+            <div class="hcp-v7-card away">
+              <div class="hcp-v7-lbl">${esc(aShort)} -1.5</div>
+              <div class="hcp-v7-val">${pct(cur.p_away_m15)}</div>
+              <div class="hcp-v7-bar"><div style="width:${(cur.p_away_m15 * 100).toFixed(0)}%"></div></div>
+            </div>
+          </div>
+          <div class="hcp-sub-row">
+            <span>${esc(hShort)} ugra min. 2 sety: <strong>${pct(cur.p_home_p15)}</strong></span>
+            <span>${esc(aShort)} ugra min. 2 sety: <strong>${pct(cur.p_away_p15)}</strong></span>
+          </div>
+          ${winContextHtml}
+          ${exactContextHtml}
+        </div>
+      </div>
+    </details>
+
+    <details class="card glass-drawer">
+      <summary class="glass-drawer-summary">
+        <span class="drawer-title">${renderSportIcon("radar", 15)} Forma (5M), statystyki i H2H</span>
+        <span class="det-chev">⌄</span>
+      </summary>
+      <div class="glass-drawer-body detail-stack">
+        <div>
+          <div class="card-header" style="margin-bottom:8px;">
+            <h3 class="card-title" style="font-size:13.5px;">Forma Ostatnich 5 Meczów</h3>
+            <span class="card-meta">Sezon 2026-27</span>
+          </div>
+          <div class="detail-stack" style="gap:10px;">
+            ${renderFormPillStrip(m.home_club_id, m.home_team, hp)}
+            ${renderFormPillStrip(m.away_club_id, m.away_team, ap)}
+          </div>
+          <details class="ai-sources-details" style="margin-top:8px;">
+            <summary class="ai-sources-summary">
+              <span>Szczegółowe daty i rywale (5+5)</span>
+              <span class="ai-sources-toggle">Rozwiń ▾</span>
+            </summary>
+            <div class="history-list" style="margin-top:6px;">
+              ${buildFullHist(hp.last5, hShort)}
+              ${buildFullHist(ap.last5, aShort)}
+            </div>
+          </details>
+        </div>
+
+        <div class="drawer-divider"></div>
+
+        <div>
+          <div class="card-header" style="margin-bottom:8px;">
+            <h3 class="card-title" style="font-size:13.5px;">Porównanie Sezonowe</h3>
+            <span class="card-meta">${esc(hShort)} vs ${esc(aShort)}</span>
+          </div>
+          <div class="mirror-list">
+            ${renderMirrorRow("Siła (Glicko-2)", Math.round(m.home_rating), Math.round(m.away_rating), m.home_rating - 1200, m.away_rating - 1200)}
+            ${renderMirrorRow("Bilans W–P", `${hp.wins ?? 0}–${hp.losses ?? 0}`, `${ap.wins ?? 0}–${ap.losses ?? 0}`, hp.wins ?? 0, ap.wins ?? 0)}
+            ${renderMirrorRow("Dom vs Wyjazd", `Dom ${hp.home_record || "0-0"}`, `Wyj ${ap.away_record || "0-0"}`, parseRecWins(hp.home_record), parseRecWins(ap.away_record))}
+            ${renderMirrorRow("Punkty w tabeli", `${hp.league_points ?? 0} pkt`, `${ap.league_points ?? 0} pkt`, hp.league_points ?? 0, ap.league_points ?? 0)}
+            ${
+              hp.box_stats && ap.box_stats
+                ? `
+                  ${renderMirrorRow("Atak Perf %", `${num(hp.box_stats.att_perf_pct, 1)}%`, `${num(ap.box_stats.att_perf_pct, 1)}%`, hp.box_stats.att_perf_pct ?? 0, ap.box_stats.att_perf_pct ?? 0)}
+                  ${renderMirrorRow("Przyjęcie Poz %", `${num(hp.box_stats.rec_pos_pct, 1)}%`, `${num(ap.box_stats.rec_pos_pct, 1)}%`, hp.box_stats.rec_pos_pct ?? 0, ap.box_stats.rec_pos_pct ?? 0)}
+                  ${renderMirrorRow("Asy / set", `${num(hp.box_stats.aces_per_set, 2)}`, `${num(ap.box_stats.aces_per_set, 2)}`, hp.box_stats.aces_per_set ?? 0, ap.box_stats.aces_per_set ?? 0)}
+                  ${renderMirrorRow("Blok / set", `${num(hp.box_stats.blk_per_set, 2)}`, `${num(ap.box_stats.blk_per_set, 2)}`, hp.box_stats.blk_per_set ?? 0, ap.box_stats.blk_per_set ?? 0)}
+                `
+                : ""
+            }
           </div>
         </div>
-        <div class="hcp-sub-row">
-          <span>${esc(hShort)} +1.5: <strong>${pct(cur.p_home_p15)}</strong> (od @${num(minPlayableOdds(cur.p_home_p15, "hcp_m15", tx))})</span>
-          <span>${esc(aShort)} +1.5: <strong>${pct(cur.p_away_p15)}</strong> (od @${num(minPlayableOdds(cur.p_away_p15, "hcp_m15", tx))})</span>
-        </div>
-        ${winContextHtml}
-      </section>
 
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Rynki Setowe 1C (Graj od · ${txLbl})</h2>
-          <span class="card-meta">Spójna macierz 1C</span>
-        </div>
-        <div class="mkt-1c-grid">
-          <button class="mkt-1c-tile" data-tap-ev="sets_ou_35" data-tap-side="home">
-            <span class="mkt-1c-lbl">Obie wygrają seta (O 3.5s)</span>
-            <span class="mkt-1c-val">${pct(pO35s)}</span>
-            <span class="mkt-1c-sub">Fair ${num(1 / pO35s)} · od <strong>@${num(minPlayableOdds(pO35s, "sets_ou_35", tx))}</strong></span>
-          </button>
-          <button class="mkt-1c-tile" data-tap-ev="sets_ou_45" data-tap-side="home">
-            <span class="mkt-1c-lbl">Tie-break (Over 4.5s)</span>
-            <span class="mkt-1c-val">${pct(pO45s)}</span>
-            <span class="mkt-1c-sub">Fair ${num(1 / pO45s)} · od <strong>@${num(minPlayableOdds(pO45s, "sets_ou_45", tx))}</strong></span>
-          </button>
-          <button class="mkt-1c-tile" data-tap-ev="hcp_m25" data-tap-side="home">
-            <span class="mkt-1c-lbl">${esc(aShort)} +2.5 seta</span>
-            <span class="mkt-1c-val">${pct(1 - p30)}</span>
-            <span class="mkt-1c-sub">Fair ${num(1 / Math.max(1 - p30, 1e-4))} · od <strong>@${num(minPlayableOdds(1 - p30, "hcp_m25", tx))}</strong></span>
-          </button>
-          <button class="mkt-1c-tile" data-tap-ev="hcp_m25" data-tap-side="away">
-            <span class="mkt-1c-lbl">${esc(hShort)} +2.5 seta</span>
-            <span class="mkt-1c-val">${pct(1 - p03)}</span>
-            <span class="mkt-1c-sub">Fair ${num(1 / Math.max(1 - p03, 1e-4))} · od <strong>@${num(minPlayableOdds(1 - p03, "hcp_m25", tx))}</strong></span>
-          </button>
-        </div>
-      </section>
-    </div>
+        <div class="drawer-divider"></div>
 
-    <!-- PANEL 2: WYNIKI & O/U -->
-    <div id="dpanel-scores" class="detail-stack ${state.detailSubtab !== "scores" ? "hidden" : ""}">
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Dokładny Wynik (3:0 .. 0:3)</h2>
-          <span class="card-meta">Lider: ${esc(cur.top_exact_score)} (${pct(cur.top_exact_prob)})</span>
-        </div>
-        ${renderExactBarsMatrix(cur.exact_scores, m.home_club_id, m.home_team, m.away_club_id, m.away_team)}
-        ${exactContextHtml}
-      </section>
-
-      ${renderExactSpecialistCard(m, hShort, aShort)}
-
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Długość Meczu (Sety)</h2>
-          <span class="card-meta">Rozkład 3 / 4 / 5 setów</span>
-        </div>
-        ${renderSetsMiniBars(cur.p_3sets, cur.p_4sets, cur.p_5sets)}
-      </section>
-
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Suma Punktów (3-Modalna Krzywa O/U)</h2>
-          <span class="card-meta">Linia: <strong id="ou-cut-tag">${state.detailOuLine.toFixed(1)}</strong></span>
-        </div>
-        ${renderOuDensitySvg(tp, state.detailOuLine)}
-        <input id="detail-ou-slider" class="ou-slider" type="range" min="135.5" max="215.5" step="0.5" value="${state.detailOuLine.toFixed(1)}" aria-label="Linia Total Points O/U" />
-        <div class="ou-presets">
-          <span class="card-meta">Szybka linia:</span>
-          <div class="ou-preset-chips">
-            ${[175.5, 180.5, 185.5]
-              .map(
-                (l) =>
-                  `<button class="mini-chip ${Math.abs(state.detailOuLine - l) < 0.01 ? "active" : ""}" data-ou-preset="${l}">${l.toFixed(1)}</button>`
-              )
-              .join("")}
+        <div>
+          <div class="card-header" style="margin-bottom:8px;">
+            <h3 class="card-title" style="font-size:13.5px;">Bezpośrednie Starcia (H2H)</h3>
+            <span class="card-meta">Łącznie ${h2hTot} meczów</span>
           </div>
-        </div>
-        <div class="ou-badges">
-          <div id="ou-box-over" class="ou-box tap-mkt ${ou.p_over >= ou.p_under ? "fav" : ""}" data-tap-ev="ou" data-tap-side="home">
-            <span class="ou-box-lbl">OVER <span id="ou-lbl-over">${state.detailOuLine.toFixed(1)}</span></span>
-            <span id="ou-val-over" class="ou-box-val">${pct(ou.p_over)} · Fair ${num(ou.fair_over)}</span>
-            <span id="ou-min-over" class="ou-box-min">Graj (${txLbl}) od @${num(minPlayableOdds(ou.p_over, "ou", tx))}</span>
+          <div class="h2h-dom-wrap">
+            <div class="h2h-dom-side">${renderClubBadge(m.home_club_id, m.home_team, "sm")} <strong class="c-home">${h2hHw}</strong></div>
+            <div class="h2h-dom-bar">
+              <div class="h2h-dom-home" style="width:${h2hHp}%"></div>
+            </div>
+            <div class="h2h-dom-side"><strong class="c-away">${h2hAw}</strong> ${renderClubBadge(m.away_club_id, m.away_team, "sm")}</div>
           </div>
-          <div id="ou-box-under" class="ou-box tap-mkt ${ou.p_under > ou.p_over ? "fav" : ""}" data-tap-ev="ou" data-tap-side="home">
-            <span class="ou-box-lbl">UNDER <span id="ou-lbl-under">${state.detailOuLine.toFixed(1)}</span></span>
-            <span id="ou-val-under" class="ou-box-val">${pct(ou.p_under)} · Fair ${num(ou.fair_under)}</span>
-            <span id="ou-min-under" class="ou-box-min">Graj (${txLbl}) od @${num(minPlayableOdds(ou.p_under, "ou", tx))}</span>
-          </div>
+          <div class="history-list">${h2hRowsHtml}</div>
         </div>
-        <div class="ou-stats-foot">
-          <span>Średnia: <strong>${num(tp.mean, 1)}</strong> pkt</span>
-          <span>Mediana: <strong>${num(tp.median, 1)}</strong> · IQR ${Math.round(tp.iqr_low)}–${Math.round(tp.iqr_high)}</span>
-        </div>
-        <div id="ou-zone-note" class="muted-xs" style="margin-top:4px;">${esc(ouZoneText)}</div>
-      </section>
-    </div>
-
-    <!-- PANEL 3: FORMA & H2H -->
-    <div id="dpanel-form" class="detail-stack ${state.detailSubtab !== "form" ? "hidden" : ""}">
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Forma Ostatnich 5 Meczów</h2>
-          <span class="card-meta">Sezon 2026-27</span>
-        </div>
-        <div class="detail-stack" style="gap:12px;">
-          ${renderFormPillStrip(m.home_club_id, m.home_team, hp)}
-          ${renderFormPillStrip(m.away_club_id, m.away_team, ap)}
-        </div>
-        <details class="ai-sources-details" style="margin-top:4px;">
-          <summary class="ai-sources-summary">
-            <span>Szczegółowe daty i rywale (5+5)</span>
-            <span class="ai-sources-toggle">Rozwiń ▾</span>
-          </summary>
-          <div class="history-list" style="margin-top:6px;">
-            ${buildFullHist(hp.last5, hShort)}
-            ${buildFullHist(ap.last5, aShort)}
-          </div>
-        </details>
-      </section>
-
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Porównanie Sezonowe</h2>
-          <span class="card-meta">${esc(hShort)} vs ${esc(aShort)}</span>
-        </div>
-        <div class="mirror-list">
-          ${renderMirrorRow("Rating Glicko-2", Math.round(m.home_rating), Math.round(m.away_rating), m.home_rating - 1200, m.away_rating - 1200)}
-          ${renderMirrorRow("Bilans W–P", `${hp.wins ?? 0}–${hp.losses ?? 0}`, `${ap.wins ?? 0}–${ap.losses ?? 0}`, hp.wins ?? 0, ap.wins ?? 0)}
-          ${renderMirrorRow("Dom vs Wyjazd", `Dom ${hp.home_record || "0-0"}`, `Wyj ${ap.away_record || "0-0"}`, parseRecWins(hp.home_record), parseRecWins(ap.away_record))}
-          ${renderMirrorRow("Punkty w tabeli", `${hp.league_points ?? 0} pkt`, `${ap.league_points ?? 0} pkt`, hp.league_points ?? 0, ap.league_points ?? 0)}
-          ${
-            hp.box_stats && ap.box_stats
-              ? `
-                ${renderMirrorRow("Atak Perf %", `${num(hp.box_stats.att_perf_pct, 1)}%`, `${num(ap.box_stats.att_perf_pct, 1)}%`, hp.box_stats.att_perf_pct ?? 0, ap.box_stats.att_perf_pct ?? 0)}
-                ${renderMirrorRow("Przyjęcie Poz %", `${num(hp.box_stats.rec_pos_pct, 1)}%`, `${num(ap.box_stats.rec_pos_pct, 1)}%`, hp.box_stats.rec_pos_pct ?? 0, ap.box_stats.rec_pos_pct ?? 0)}
-                ${renderMirrorRow("Asy / set", `${num(hp.box_stats.aces_per_set, 2)}`, `${num(ap.box_stats.aces_per_set, 2)}`, hp.box_stats.aces_per_set ?? 0, ap.box_stats.aces_per_set ?? 0)}
-                ${renderMirrorRow("Blok / set", `${num(hp.box_stats.blk_per_set, 2)}`, `${num(ap.box_stats.blk_per_set, 2)}`, hp.box_stats.blk_per_set ?? 0, ap.box_stats.blk_per_set ?? 0)}
-              `
-              : ""
-          }
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Bezpośrednie Starcia (H2H)</h2>
-          <span class="card-meta">Łącznie ${h2hTot} meczów</span>
-        </div>
-        <div class="h2h-dom-wrap">
-          <div class="h2h-dom-side">${renderClubBadge(m.home_club_id, m.home_team, "sm")} <strong class="c-home">${h2hHw}</strong></div>
-          <div class="h2h-dom-bar">
-            <div class="h2h-dom-home" style="width:${h2hHp}%"></div>
-          </div>
-          <div class="h2h-dom-side"><strong class="c-away">${h2hAw}</strong> ${renderClubBadge(m.away_club_id, m.away_team, "sm")}</div>
-        </div>
-        <div class="history-list">${h2hRowsHtml}</div>
-      </section>
-    </div>
+      </div>
+    </details>
   `;
 
   // Wire subtabs (0ms DOM toggle — zero re-render lag!)
@@ -1799,26 +1969,26 @@ function renderDetailView() {
     updateOuDensityCutLine(line);
     const tag = document.getElementById("ou-cut-tag");
     if (tag) tag.textContent = line.toFixed(1);
-    document.getElementById("ou-lbl-over").textContent = line.toFixed(1);
-    document.getElementById("ou-lbl-under").textContent = line.toFixed(1);
-    document.getElementById("ou-val-over").textContent = `${pct(dyn.p_over)} · Fair ${num(dyn.fair_over)}`;
-    document.getElementById("ou-val-under").textContent = `${pct(dyn.p_under)} · Fair ${num(dyn.fair_under)}`;
-    const minOverEl = document.getElementById("ou-min-over");
-    const minUnderEl = document.getElementById("ou-min-under");
-    if (minOverEl) minOverEl.textContent = `Graj (${txLbl}) od @${num(minPlayableOdds(dyn.p_over, "ou", tx))}`;
-    if (minUnderEl) minUnderEl.textContent = `Graj (${txLbl}) od @${num(minPlayableOdds(dyn.p_under, "ou", tx))}`;
+    const lblOver = document.getElementById("ou-lbl-over");
+    const lblUnder = document.getElementById("ou-lbl-under");
+    const valOver = document.getElementById("ou-val-over");
+    const valUnder = document.getElementById("ou-val-under");
+    if (lblOver) lblOver.textContent = line.toFixed(1);
+    if (lblUnder) lblUnder.textContent = line.toFixed(1);
+    if (valOver) valOver.textContent = pct(dyn.p_over);
+    if (valUnder) valUnder.textContent = pct(dyn.p_under);
     const zEl = document.getElementById("ou-zone-note");
     if (zEl) {
       const dInfo = ouLineDensity(tp, line);
       zEl.textContent =
         dInfo?.zone === "valley"
-          ? `🟢 Dolina 3-modalna (f=${dInfo.density}) — linia bardzo stabilna (decyduje liczba setów)`
+          ? `🟢 Stabilna strefa — o wyniku decyduje liczba setów`
           : dInfo?.zone === "steep_slope"
-          ? `🟠 Strome zbocze (f=${dInfo.density}) — wysoka wrażliwość na 1–2 pkt (Kelly ×0.85)`
-          : `Strefa standardowa (f=${dInfo?.density ?? "—"})`;
+          ? `🟠 Wrażliwa linia — decydować mogą pojedyncze punkty w końcówkach`
+          : `Strefa standardowa`;
     }
-    document.getElementById("ou-box-over").classList.toggle("fav", dyn.p_over >= dyn.p_under);
-    document.getElementById("ou-box-under").classList.toggle("fav", dyn.p_under > dyn.p_over);
+    document.getElementById("ou-box-over")?.classList.toggle("fav", dyn.p_over >= dyn.p_under);
+    document.getElementById("ou-box-under")?.classList.toggle("fav", dyn.p_under > dyn.p_over);
     document.querySelectorAll("[data-ou-preset]").forEach((b) => {
       b.classList.toggle("active", Math.abs(Number(b.dataset.ouPreset) - line) < 0.01);
     });
@@ -1846,6 +2016,13 @@ function renderDetailView() {
   container.querySelectorAll("[data-detail-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.detailModelMode = btn.dataset.detailMode;
+      renderDetailView();
+    });
+  });
+
+  container.querySelectorAll("[data-exact-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.detailExactMode = btn.dataset.exactMode;
       renderDetailView();
     });
   });
@@ -2050,8 +2227,8 @@ function renderRankingTable() {
             </div>
           </div>
           <div class="rank-right">
-            <div class="rank-elo">${num(r.rating, 1)}</div>
-            <div class="rank-rd">RD ${num(r.rd, 1)}</div>
+            <div class="rank-elo">${Math.round(r.rating)}</div>
+            <div class="rank-rd">siła</div>
           </div>
         </div>
       `
@@ -2080,8 +2257,8 @@ function renderAddResultPanel() {
           <span class="bet-status won">ONLINE / OFFLINE</span>
         </div>
         <div class="summary-strip">
-          <div>Wszystkie analizy <strong>1C</strong>, <strong>Skuteczność Modelu</strong>, <strong>Suwak O/U</strong>, <strong>⚡ Absencje / Shock</strong> (z wyszukiwarką graczy), <strong>Kalkulator EV 12%/0%</strong> oraz Twój prywatny <strong>Dziennik CLV</strong> działają bezpośrednio na telefonie — bez opłat i bez włączonego PC.</div>
-          <div style="margin-top:8px;">Po rozegraniu nowej kolejki PlusLigi zaktualizuj wyniki na PC i uruchom <code>deploy_hf_static.py</code> (3 sekundy) — aplikacja na telefonie automatycznie pobierze świeży Power Ranking, skuteczność i prognozy.</div>
+          <div>Wszystkie analizy <strong>5-modelowego konsensusu</strong>, <strong>Radar Taktyczny</strong>, <strong>Skuteczność Modelu</strong>, <strong>Suwak O/U</strong> oraz Twój prywatny <strong>Dziennik</strong> działają bezpośrednio na telefonie — bez opłat i bez włączonego PC.</div>
+          <div style="margin-top:8px;">Wyniki PlusLigi i prognozy synchronizują się automatycznie w chmurze (0 zł, 24/7).</div>
         </div>
       </div>
     `;
@@ -2336,51 +2513,53 @@ function renderAccuracyPanel() {
     )
     .join("");
 
-  const recentHtml =
-    cur.recent_checked && cur.recent_checked.length
-      ? `
-      <div class="card">
+  const renderCheckedRow = (m) => `
+    <div class="checked-row acc-clean-row ${m.winner_hit ? "is-win" : "is-miss"}" data-recap-id="${esc(m.match_id)}" style="cursor:pointer">
+      <div class="checked-top">
+        <span class="acc-match-teams">
+          ${renderClubBadge("", m.home_team, "xs")}
+          <span class="acc-team-txt">${esc(shortClubName("", m.home_team))} – ${esc(shortClubName("", m.away_team))}</span>
+        </span>
+        <span class="hist-score">${esc(m.actual_score)}</span>
+      </div>
+      <div class="checked-bottom">
+        <span>${esc(formatShortDay(m.date))} · Typ: <strong>${esc(shortClubName("", m.pred_winner_team))}</strong> (${pct(m.pred_winner_prob, 0)}) · <strong>${esc(m.pred_exact)}</strong></span>
+        <span class="hit-badges">
+          <span class="hit-pill ${m.winner_hit ? "win" : "miss"}">${m.winner_hit ? "✓ Trafiony" : "✕ Pudło"}</span>
+          ${
+            m.exact_top1_hit
+              ? `<span class="hit-pill exact">🎯 ${esc(m.pred_exact)}</span>`
+              : ""
+          }
+        </span>
+      </div>
+    </div>`;
+
+  const allChecked = cur.recent_checked || [];
+  const topChecked = allChecked.slice(0, 5);
+  const restChecked = allChecked.slice(5);
+  const recentHtml = allChecked.length
+    ? `
+      <section class="card">
         <div class="card-header">
-          <h2 class="card-title">Ostatnie sprawdzone mecze (2026-27)</h2>
-          <span class="card-meta">Typ modelu vs wynik</span>
+          <h2 class="card-title">Ostatnie sprawdzone mecze</h2>
+          <span class="card-meta">Kliknij po podsumowanie</span>
         </div>
         <div class="detail-stack" style="gap:7px">
-          ${cur.recent_checked
-            .map(
-              (m) => `
-            <div class="checked-row" data-recap-id="${esc(m.match_id)}" style="cursor:pointer">
-              <div class="checked-top">
-                <span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(shortTeam(m.home_team))} – ${esc(shortTeam(m.away_team))}</span>
-                <span class="hist-score">${esc(m.actual_score)}</span>
-              </div>
-              <div class="checked-bottom">
-                <span>${esc(formatShortDay(m.date))} · Typ: <strong>${esc(shortTeam(m.pred_winner_team))}</strong> (${pct(m.pred_winner_prob, 0)}) · <strong>${esc(m.pred_exact)}</strong></span>
-                <span class="hit-badges">
-                  <span class="hit-pill ${m.winner_hit ? "win" : "miss"}">${m.winner_hit ? "✓ 1/2" : "✕ 1/2"}</span>
-                  ${
-                    m.exact_top1_hit
-                      ? `<span class="hit-pill exact">🎯 ${esc(m.pred_exact)}</span>`
-                      : m.exact_top2_hit
-                      ? `<span class="hit-pill top2">Top-2</span>`
-                      : ""
-                  }
-                  ${
-                    m.ai_ab_tag === "gain"
-                      ? `<span class="hit-pill ai-gain">✦ AI ↑</span>`
-                      : m.ai_ab_tag === "drop"
-                      ? `<span class="hit-pill ai-drop">✦ AI ↓</span>`
-                      : m.ai_ab_tag === "eq"
-                      ? `<span class="hit-pill ai-eq">✦ AI =</span>`
-                      : ""
-                  }
-                </span>
-              </div>
-            </div>`
-            )
-            .join("")}
+          ${topChecked.map(renderCheckedRow).join("")}
         </div>
-      </div>`
-      : "";
+        ${
+          restChecked.length
+            ? `<details class="s9-details">
+                 <summary>Pokaż pozostałe (${restChecked.length}) <span class="det-chev">⌄</span></summary>
+                 <div class="detail-stack" style="gap:7px; margin-top:6px;">
+                   ${restChecked.map(renderCheckedRow).join("")}
+                 </div>
+               </details>`
+            : ""
+        }
+      </section>`
+    : "";
 
   const ab = state.bootstrap.model_accuracy?.ai_ab_comparison;
   const abCardHtml = (() => {
@@ -2475,107 +2654,121 @@ function renderAccuracyPanel() {
           )
           .join("")}
       </div>
-      <div class="summary-strip" style="font-size:12px; color:var(--muted); line-height:1.45;">
-        <strong style="color:var(--text)">${esc(activeScopeMeta.label.replace(/\s*\(\d+\)$/, ""))}:</strong> ${esc(activeScopeMeta.desc)}
-      </div>
 
-      <div class="kpi-grid">
-        <div class="kpi-card primary">
-          <div class="kpi-label">Skuteczność zwycięzcy (1/2)</div>
-          <div class="kpi-value" style="color:var(--home)">${num(cur.winner_acc_pct, 1)}%</div>
-          <div class="kpi-sub">${cur.winner_hits ?? 0} / ${cur.n ?? 0} · AUC ${cur.auc ?? "—"} · LL ${cur.log_loss ?? "—"}</div>
+      <!-- HERO SKUTECZNOŚCI: 2 duże wizualne pierścienie + 2 czyste pigułki -->
+      <section class="card acc-hero-card">
+        <div class="acc-rings-grid">
+          ${renderAccuracyRingSvg(
+            cur.winner_acc_pct,
+            "home",
+            "Zwycięzca (1/2)",
+            `${cur.winner_hits ?? 0} z ${cur.n ?? 0} meczów`
+          )}
+          ${renderAccuracyRingSvg(
+            cur.exact_top1_pct,
+            "away",
+            "Dokładny wynik",
+            `${cur.exact_top1_hits ?? 0} z ${cur.n ?? 0} · Top-2: ${num(cur.exact_top2_pct, 0)}%`
+          )}
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Dokładny wynik (Top-1)</div>
-          <div class="kpi-value" style="color:var(--away)">${num(cur.exact_top1_pct, 1)}%</div>
-          <div class="kpi-sub">${cur.exact_top1_hits ?? 0} / ${cur.n ?? 0} (losowo 16.7%) · Top-2: <strong>${num(cur.exact_top2_pct, 1)}%</strong></div>
+        <div class="sets-quick-pills">
+          <span class="sets-qpill">Handicap ±1.5: <strong>${num(cur.hcp_m15_acc_pct, 1)}%</strong></span>
+          <span class="sets-qpill">Liczba setów: <strong>${num(cur.sets_acc_pct, 1)}%</strong></span>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Handicap setowy ±1.5</div>
-          <div class="kpi-value">${num(cur.hcp_m15_acc_pct, 1)}%</div>
-          <div class="kpi-sub">${cur.hcp_m15_hits ?? 0} / ${cur.n ?? 0} trafionych linii</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Liczba setów (3 / 4 / 5)</div>
-          <div class="kpi-value">${num(cur.sets_acc_pct, 1)}%</div>
-          <div class="kpi-sub">Exact RPS: <strong>${cur.exact_rps ?? "—"}</strong></div>
-        </div>
-      </div>
-
-      ${abCardHtml}
-
-      ${
-        state.accuracyScope === "pl_m_2026_27_live" && (cur.ou_live_audit?.n > 0 || cur.brier != null)
-          ? `<div class="card">
-              <div class="card-header">
-                <h2 class="card-title">Shadow Calibration & Audyt O/U 2026-27</h2>
-                <span class="card-meta">tail_α=${cur.tail_alpha_active ?? "—"} · PL O/U=${cur.ou_live_audit?.include_proxy_pl ? "ON" : "IT"}</span>
-              </div>
-              <div class="ev-metrics-grid">
-                <div class="ev-m-cell">
-                  <div class="ev-m-lbl">Brier Score (↓)</div>
-                  <div class="ev-m-val">${cur.brier != null ? num(cur.brier, 4) : "—"}</div>
-                </div>
-                <div class="ev-m-cell">
-                  <div class="ev-m-lbl">O/U MAE (n=${cur.ou_live_audit?.n || 0})</div>
-                  <div class="ev-m-val">${cur.ou_live_audit?.mae_pts != null ? `${num(cur.ou_live_audit.mae_pts, 1)} pkt` : "—"}</div>
-                </div>
-                <div class="ev-m-cell">
-                  <div class="ev-m-lbl">O/U 180.5 Trafność</div>
-                  <div class="ev-m-val">${cur.ou_live_audit?.ou_180_5_acc_pct != null ? `${num(cur.ou_live_audit.ou_180_5_acc_pct, 1)}%` : "—"}</div>
-                </div>
-                <div class="ev-m-cell">
-                  <div class="ev-m-lbl">O/U Bias</div>
-                  <div class="ev-m-val">${cur.ou_live_audit?.bias_pts != null ? `${cur.ou_live_audit.bias_pts >= 0 ? "+" : ""}${num(cur.ou_live_audit.bias_pts, 1)}` : "—"}</div>
-                </div>
-                <div class="ev-m-cell">
-                  <div class="ev-m-lbl">MAP λ_hard</div>
-                  <div class="ev-m-val">${ab?.map_telemetry?.map_lambda_hard ?? "0.85"}</div>
-                </div>
-                <div class="ev-m-cell">
-                  <div class="ev-m-lbl">MAP λ_soft</div>
-                  <div class="ev-m-val">${ab?.map_telemetry?.map_lambda_soft ?? "0.35"}</div>
-                </div>
-              </div>
-            </div>`
-          : ""
-      }
-
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">Kalibracja wg pewności faworyta</h2>
-          <span class="card-meta">Kreska = oczekiwanie modelu</span>
-        </div>
-        <div class="cal-bucket-list">${bucketsHtml}</div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">Trafność wg typowanego wyniku (Top-1)</h2>
-          <span class="card-meta">${esc(cur.subtitle || "")}</span>
-        </div>
-        <div class="score-acc-grid">${perScoreHtml}</div>
-      </div>
+      </section>
 
       ${recentHtml}
 
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">Audyt QA Silnika Etapu 3</h2>
-          <span class="bet-status won">6/6 QA PASS</span>
+      <div class="details-section-label">Szczegóły statystyczne i audyt</div>
+
+      <details class="card glass-drawer">
+        <summary class="glass-drawer-summary">
+          <span class="drawer-title">${renderSportIcon("chart", 15)} Kalibracja pewności i trafność wyników</span>
+          <span class="det-chev">⌄</span>
+        </summary>
+        <div class="glass-drawer-body detail-stack">
+          <div>
+            <div class="card-header" style="margin-bottom:8px;">
+              <h3 class="card-title" style="font-size:13.5px;">Kalibracja wg pewności faworyta</h3>
+              <span class="card-meta">Kreska = model</span>
+            </div>
+            <div class="cal-bucket-list">${bucketsHtml}</div>
+          </div>
+          <div class="drawer-divider"></div>
+          <div>
+            <div class="card-header" style="margin-bottom:8px;">
+              <h3 class="card-title" style="font-size:13.5px;">Trafność wg typowanego wyniku</h3>
+              <span class="card-meta">${esc(cur.subtitle || "")}</span>
+            </div>
+            <div class="score-acc-grid">${perScoreHtml}</div>
+          </div>
         </div>
-        <div class="summary-strip">
-          <div>Tryb zapisu: <strong>${esc(health.storage_backend)}</strong> ${health.hf_sync_active ? "(HF Dataset Sync)" : ""}</div>
-          <div>SHA-256 live: <code>${esc(health.live_file_sha256)}</code> · Ostatni re-run: ${auditLog[0]?.elapsed_s ?? "—"}s (max_ml_err=${auditLog[0]?.max_ml_err ?? 0})</div>
+      </details>
+
+      ${
+        abCardHtml
+          ? `<details class="card glass-drawer">
+               <summary class="glass-drawer-summary">
+                 <span class="drawer-title">${renderSportIcon("ai", 15)} Porównanie A/B: Bazowy vs AI + 1C</span>
+                 <span class="det-chev">⌄</span>
+               </summary>
+               <div class="glass-drawer-body">
+                 ${abCardHtml}
+               </div>
+             </details>`
+          : ""
+      }
+
+      <details class="card glass-drawer">
+        <summary class="glass-drawer-summary">
+          <span class="drawer-title">${renderSportIcon("layers", 15)} Diagnostyka i metryki techniczne</span>
+          <span class="det-chev">⌄</span>
+        </summary>
+        <div class="glass-drawer-body detail-stack">
+          <div class="muted-xs" style="line-height:1.45;">
+            <strong>${esc(activeScopeMeta.label.replace(/\s*\(\d+\)$/, ""))}:</strong> ${esc(activeScopeMeta.desc)}
+          </div>
+          <div class="ev-metrics-grid">
+            <div class="ev-m-cell">
+              <div class="ev-m-lbl">AUC / Log-Loss</div>
+              <div class="ev-m-val">${cur.auc ?? "—"} / ${cur.log_loss ?? "—"}</div>
+            </div>
+            <div class="ev-m-cell">
+              <div class="ev-m-lbl">Exact RPS (↓)</div>
+              <div class="ev-m-val">${cur.exact_rps ?? "—"}</div>
+            </div>
+            <div class="ev-m-cell">
+              <div class="ev-m-lbl">Brier Score (↓)</div>
+              <div class="ev-m-val">${cur.brier != null ? num(cur.brier, 4) : "—"}</div>
+            </div>
+            ${
+              state.accuracyScope === "pl_m_2026_27_live" && cur.ou_live_audit?.n > 0
+                ? `<div class="ev-m-cell">
+                     <div class="ev-m-lbl">O/U 180.5 (n=${cur.ou_live_audit.n})</div>
+                     <div class="ev-m-val">${num(cur.ou_live_audit.ou_180_5_acc_pct, 1)}%</div>
+                   </div>
+                   <div class="ev-m-cell">
+                     <div class="ev-m-lbl">O/U MAE / Bias</div>
+                     <div class="ev-m-val">${num(cur.ou_live_audit.mae_pts, 1)} / ${cur.ou_live_audit.bias_pts >= 0 ? "+" : ""}${num(cur.ou_live_audit.bias_pts, 1)}</div>
+                   </div>
+                   <div class="ev-m-cell">
+                     <div class="ev-m-lbl">MAP λ_hard / soft</div>
+                     <div class="ev-m-val">${ab?.map_telemetry?.map_lambda_hard ?? "0.85"} / ${ab?.map_telemetry?.map_lambda_soft ?? "0.35"}</div>
+                   </div>`
+                : ""
+            }
+          </div>
+          <div class="summary-strip">
+            <div>Status QA: <strong>6/6 PASS</strong> · Tryb: <strong>${esc(health.storage_backend)}</strong> ${health.hf_sync_active ? "(HF Sync)" : ""}</div>
+            <div>SHA-256 live: <code>${esc(health.live_file_sha256)}</code> · Re-run: ${auditLog[0]?.elapsed_s ?? "—"}s</div>
+          </div>
+          ${
+            state.bootstrap.health?.static_mode
+              ? `<div class="muted-xs">Tryb 24/7 Static PWA (0 zł, zero usypiania).</div>`
+              : `<button id="btn-force-rerun" class="btn-secondary" style="width:100%">Wymuś re-run prognoz (~0.6 s)</button>`
+          }
         </div>
-        ${
-          state.bootstrap.health?.static_mode
-            ? `<div class="muted-xs" style="margin-top:8px">Tryb 24/7 Static PWA (0 zł, zero usypiania).</div>`
-            : `<div style="margin-top:10px; display:flex; gap:8px;">
-                 <button id="btn-force-rerun" class="btn-secondary" style="flex:1">Wymuś re-run prognoz (~0.6 s)</button>
-               </div>`
-        }
-      </div>
+      </details>
     </div>
   `;
 
@@ -3576,7 +3769,7 @@ function renderLedgerView() {
 
     ${
       filtered.length === 0
-        ? `<div class="empty-state">Dziennik zakładów jest pusty. Wyceniaj kursy w zakładce <strong>EV 12%</strong> i kliknij „Zaksięguj w Dzienniku”.</div>`
+        ? `<div class="empty-state">Dziennik jest pusty. Możesz zaimportować swoją historię z pliku JSON powyżej.</div>`
         : `<div class="detail-stack">${filtered
             .map(
               (b) => `

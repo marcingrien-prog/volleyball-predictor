@@ -7,7 +7,7 @@
    - True 3-Modal Gaussian Density Curve (SVG + 60 FPS ClipPath O/U slider)
    ========================================================================== */
 
-export const ASSET_VERSION = "7.14";
+export const ASSET_VERSION = "7.15";
 
 export const CLUB_BRANDING = {
   pl_m_luk_lublin: {
@@ -143,6 +143,89 @@ function escAttr(str) {
     .replaceAll("'", "&#39;");
 }
 
+export function renderSportIcon(name, size = 14) {
+  const s = Number(size || 14);
+  const paths = {
+    volleyball: `<circle cx="12" cy="12" r="9.5"/><path d="M12 2.5a14 14 0 0 1 0 19"/><path d="M3.5 8.5a14 14 0 0 1 17 0"/><path d="M3.5 15.5a14 14 0 0 0 17 0"/>`,
+    timer: `<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5"/><path d="M9 2h6"/><path d="M12 2v3"/>`,
+    pin: `<path d="M12 21s-6.5-5.2-6.5-10.5a6.5 6.5 0 1 1 13 0C18.5 15.8 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.2"/>`,
+    ai: `<path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/>`,
+    chart: `<path d="M4 19h16"/><rect x="6" y="11" width="3" height="8" rx="1"/><rect x="11" y="7" width="3" height="12" rx="1"/><rect x="16" y="4" width="3" height="15" rx="1"/>`,
+    radar: `<polygon points="12 3 20.5 9.2 17.2 19.5 6.8 19.5 3.5 9.2"/><polygon points="12 7.5 16.2 10.6 14.6 15.6 9.4 15.6 7.8 10.6"/>`,
+    flame: `<path d="M12 2.5c2.2 2.6 5.5 5.4 5.5 9.5a5.5 5.5 0 1 1-11 0c0-2 .9-3.9 2.3-5.4.2 1.5 1 2.4 2.1 2.8-.4-2.4-.1-4.8 1.1-6.9z"/>`,
+    layers: `<polygon points="12 3 21 8 12 13 3 8 12 3"/><polyline points="3 13 12 18 21 13"/><polyline points="3 17.5 12 22.5 21 17.5"/>`,
+  };
+  const d = paths[name] || paths.volleyball;
+  return `<svg class="sport-ico" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+}
+
+export function renderHeroCourtBgSvg() {
+  return `
+    <svg class="hero-court-bg" viewBox="0 0 420 200" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <linearGradient id="court-net-g" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.45"/>
+          <stop offset="50%" stop-color="#ffffff" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="#A78BFA" stop-opacity="0.06"/>
+        </linearGradient>
+        <linearGradient id="kinetic-slash-g" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.24"/>
+          <stop offset="50%" stop-color="#ffffff" stop-opacity="0.08"/>
+          <stop offset="100%" stop-color="#A78BFA" stop-opacity="0.24"/>
+        </linearGradient>
+      </defs>
+      <!-- Diagonal kinetic broadcast speed slashes -->
+      <polygon points="184,0 206,0 162,200 140,200" fill="url(#kinetic-slash-g)" opacity="0.55"/>
+      <polygon points="222,0 230,0 186,200 178,200" fill="rgba(255,255,255,0.045)"/>
+      <!-- Perspective volleyball court blueprint -->
+      <polygon points="44,188 376,188 334,94 86,94" fill="none" stroke="rgba(255,255,255,0.10)" stroke-width="1.2"/>
+      <line x1="156" y1="94" x2="142" y2="188" stroke="rgba(34,211,238,0.14)" stroke-width="1" stroke-dasharray="4 4"/>
+      <line x1="264" y1="94" x2="278" y2="188" stroke="rgba(167,139,250,0.14)" stroke-width="1" stroke-dasharray="4 4"/>
+      <!-- Center court net -->
+      <line x1="210" y1="42" x2="210" y2="188" stroke="url(#court-net-g)" stroke-width="1.8"/>
+      <path d="M196 54 L224 54 M196 66 L224 66 M196 78 L224 78 M196 90 L224 90" stroke="rgba(255,255,255,0.09)" stroke-width="0.9"/>
+      <circle cx="210" cy="42" r="2.4" fill="#22D3EE" opacity="0.65"/>
+    </svg>
+  `;
+}
+
+export function renderVolleyballWatermarkSvg() {
+  return `
+    <svg class="hit-vb-watermark" viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+      <circle cx="60" cy="60" r="52"/>
+      <path d="M60 8 C84 26, 84 94, 60 112"/>
+      <path d="M14 36 C42 46, 78 46, 106 36"/>
+      <path d="M14 84 C42 74, 78 74, 106 84"/>
+      <path d="M24 22 C44 48, 44 72, 24 98"/>
+    </svg>
+  `;
+}
+
+function _hexToRgb(hex) {
+  const clean = String(hex || "").replace("#", "");
+  if (clean.length !== 6) return [6, 182, 212];
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+/**
+ * Semantic-Safe Sport Duotone Palette (Electric Cyan vs Neon Violet).
+ * Red & Green are reserved strictly for status/risk ("dobrze / źle") so nothing ever collides!
+ */
+export function resolveMatchPalette(homeClubId, homeTeam, awayClubId, awayTeam) {
+  const hMeta = getClubMeta(homeClubId, homeTeam);
+  const aMeta = getClubMeta(awayClubId, awayTeam);
+  return {
+    homeColor: "#22D3EE", // Electric Cyan (Home)
+    awayColor: "#A78BFA", // Neon Violet (Away)
+    hMeta,
+    aMeta,
+  };
+}
+
 export function getClubMeta(clubId, teamName = "") {
   if (clubId && CLUB_BRANDING[clubId]) {
     return { club_id: clubId, ...CLUB_BRANDING[clubId] };
@@ -180,6 +263,14 @@ export function shortClubName(clubId, teamName = "") {
     .replace("Asseco ", "")
     .replace("PGE ", "")
     .trim();
+}
+
+export function renderGhostCrest(clubId, teamName = "", side = "home", variant = "hero") {
+  const meta = getClubMeta(clubId, teamName);
+  const hasLocalLogo = Boolean(meta.club_id && CLUB_BRANDING[meta.club_id]);
+  if (!hasLocalLogo) return "";
+  const logoSrc = `/static/logos/${meta.club_id}.png?v=${ASSET_VERSION}`;
+  return `<img class="ghost-crest ${escAttr(side)} ${escAttr(variant)}" src="${escAttr(logoSrc)}" alt="" aria-hidden="true" loading="lazy" decoding="async" />`;
 }
 
 /**
@@ -262,7 +353,7 @@ export function renderSemiGaugeSvg(pHome, pRawHome = null, showRawMarker = false
         <path d="${arcD}" pathLength="100" fill="none" stroke="url(#gauge-away-g)" stroke-width="11" stroke-linecap="round"
               stroke-dasharray="${awayLen} 100" stroke-dashoffset="-${homeLen}" class="gauge-arc-away"/>
         ${rawMarkerSvg}
-        <text x="${cx}" y="${cy - 8}" text-anchor="middle" class="gauge-inner-label">1 / 2</text>
+        <text x="${cx}" y="${cy - 8}" text-anchor="middle" class="gauge-inner-label">SZANSA 1 / 2</text>
       </svg>
       <div class="hero-gauge-pcts">
         <span class="g-home">${(ph * 100).toFixed(1)}%</span>
@@ -286,7 +377,6 @@ export function renderExactBarsMatrix(exactScores, homeClubId, homeTeam, awayClu
     const p = Number(e.prob || 0);
     const isLeader = Math.abs(p - maxP) < 1e-6;
     const barPct = Math.max(8, Math.min(100, (p / maxP) * 100)).toFixed(1);
-    const fair = p > 0.001 ? (1 / p).toFixed(2) : "—";
     return `
       <div class="ex-bar-tile ${sideCls} ${isLeader ? "is-leader" : ""}">
         <div class="ex-bar-bg" style="width:${barPct}%"></div>
@@ -294,7 +384,6 @@ export function renderExactBarsMatrix(exactScores, homeClubId, homeTeam, awayClu
           <span class="ex-bar-score">${isLeader ? "★ " : ""}${escAttr(e.score)}</span>
           <span class="ex-bar-right">
             <strong class="ex-bar-pct">${(p * 100).toFixed(1)}%</strong>
-            <span class="ex-bar-fair">@${fair}</span>
           </span>
         </div>
       </div>
@@ -326,9 +415,9 @@ export function renderExactBarsMatrix(exactScores, homeClubId, homeTeam, awayClu
  */
 export function renderSetsMiniBars(p3, p4, p5) {
   const vals = [
-    { label: "3 sety", p: Number(p3 || 0), cls: "s3" },
-    { label: "4 sety", p: Number(p4 || 0), cls: "s4" },
-    { label: "5 setów", p: Number(p5 || 0), cls: "s5" },
+    { label: "3 sety", n: 3, p: Number(p3 || 0), cls: "s3" },
+    { label: "4 sety", n: 4, p: Number(p4 || 0), cls: "s4" },
+    { label: "5 setów", n: 5, p: Number(p5 || 0), cls: "s5" },
   ];
   const maxP = Math.max(...vals.map((v) => v.p), 0.01);
   return `
@@ -336,14 +425,17 @@ export function renderSetsMiniBars(p3, p4, p5) {
       ${vals
         .map((v) => {
           const isTop = Math.abs(v.p - maxP) < 1e-6;
+          const isHotTb = v.n === 5 && v.p >= 0.25;
           const hPct = Math.max(18, Math.round((v.p / maxP) * 100));
+          const pips = Array.from({ length: v.n }, () => `<span class="set-pip"></span>`).join("");
           return `
-            <div class="sets-mini-card ${v.cls} ${isTop ? "is-top" : ""}">
+            <div class="sets-mini-card ${v.cls} ${isTop ? "is-top" : ""} ${isHotTb ? "is-hot-tb" : ""}">
+              <div class="set-pips-row" aria-hidden="true">${pips}</div>
               <div class="sets-mini-bar-wrap">
                 <div class="sets-mini-bar" style="height:${hPct}%"></div>
               </div>
               <div class="sets-mini-pct">${(v.p * 100).toFixed(0)}%</div>
-              <div class="sets-mini-lbl">${v.label}</div>
+              <div class="sets-mini-lbl">${isHotTb ? "🔥 Tie-break" : v.label}</div>
             </div>
           `;
         })
@@ -465,4 +557,174 @@ export function updateOuDensityCutLine(cutLine) {
     cutEl.setAttribute("x2", String(cutX));
   }
   if (dotEl) dotEl.setAttribute("cx", String(cutX));
+}
+
+/**
+ * 5-Axis Tactical Volleyball Radar SVG (Zero-CDN, Frosted Glass HUD).
+ * Axes: Zagrywka, Atak, Blok, Psychika, Przyjęcie (clockwise from top).
+ */
+export function renderTacticalRadarSvg(m, hShort, aShort) {
+  const hp = m.home_profile || {};
+  const ap = m.away_profile || {};
+  const hb = hp.box_stats || {};
+  const ab = ap.box_stats || {};
+  const s9 = m.stage9_consensus || {};
+  const sp = s9.exact_specialist || {};
+  const vx = s9.vortex || {};
+
+  const clampScore = (val, lo, hi) => {
+    const t = (Number(val) - lo) / Math.max(hi - lo, 1e-6);
+    return Math.round(Math.max(18, Math.min(96, 18 + t * 78)));
+  };
+
+  const rBaseH = clampScore(m.home_rating ?? 1500, 1280, 1780);
+  const rBaseA = clampScore(m.away_rating ?? 1500, 1280, 1780);
+
+  const serveH = hb.aces_per_set != null ? clampScore(hb.aces_per_set, 0.55, 2.05) : rBaseH;
+  const serveA = ab.aces_per_set != null ? clampScore(ab.aces_per_set, 0.55, 2.05) : rBaseA;
+
+  const attH = hb.att_perf_pct != null ? clampScore(hb.att_perf_pct, 39, 56) : rBaseH;
+  const attA = ab.att_perf_pct != null ? clampScore(ab.att_perf_pct, 39, 56) : rBaseA;
+
+  const blkH = hb.blk_per_set != null ? clampScore(hb.blk_per_set, 1.25, 3.15) : rBaseH;
+  const blkA = ab.blk_per_set != null ? clampScore(ab.blk_per_set, 1.25, 3.15) : rBaseA;
+
+  const psychRawH =
+    (Number(sp.home_kappa_close || 0) + Number(sp.home_rho_res || 0) + Number(sp.home_tau_tb || 0)) / 3;
+  const psychRawA =
+    (Number(sp.away_kappa_close || 0) + Number(sp.away_rho_res || 0) + Number(sp.away_tau_tb || 0)) / 3;
+  const psychH = sp.home_kappa_close != null ? clampScore(psychRawH, -0.35, 0.35) : rBaseH;
+  const psychA = sp.away_kappa_close != null ? clampScore(psychRawA, -0.35, 0.35) : rBaseA;
+
+  const recH =
+    hb.rec_pos_pct != null
+      ? clampScore(hb.rec_pos_pct, 41, 61)
+      : vx.p_so_home != null
+      ? clampScore(vx.p_so_home, 0.58, 0.72)
+      : rBaseH;
+  const recA =
+    ab.rec_pos_pct != null
+      ? clampScore(ab.rec_pos_pct, 41, 61)
+      : vx.p_so_away != null
+      ? clampScore(vx.p_so_away, 0.58, 0.72)
+      : rBaseA;
+
+  const axes = [
+    { key: "Zagrywka", h: serveH, a: serveA },
+    { key: "Atak", h: attH, a: attA },
+    { key: "Blok", h: blkH, a: blkA },
+    { key: "Psychika", h: psychH, a: psychA },
+    { key: "Przyjęcie", h: recH, a: recA },
+  ];
+
+  const cx = 140;
+  const cy = 114;
+  const maxR = 76;
+  const angleFor = (i) => -Math.PI / 2 + (i * 2 * Math.PI) / 5;
+  const pt = (i, r) => [cx + r * Math.cos(angleFor(i)), cy + r * Math.sin(angleFor(i))];
+
+  const ringPolys = [0.25, 0.5, 0.75, 1.0]
+    .map((frac) => {
+      const coords = axes.map((_, i) => pt(i, maxR * frac).map((v) => v.toFixed(1)).join(",")).join(" ");
+      return `<polygon points="${coords}" class="radar-ring ${frac === 1.0 ? "outer" : ""}"/>`;
+    })
+    .join("");
+
+  const spokes = axes
+    .map((_, i) => {
+      const [x, y] = pt(i, maxR);
+      return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" class="radar-spoke"/>`;
+    })
+    .join("");
+
+  const labels = axes
+    .map((ax, i) => {
+      const [x, y] = pt(i, maxR + 17);
+      const anchor = i === 0 ? "middle" : i === 1 || i === 2 ? "start" : "end";
+      const dy = i === 0 ? "-2" : i === 2 || i === 3 ? "9" : "4";
+      return `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" dy="${dy}" text-anchor="${anchor}" class="radar-axis-lbl">${escAttr(ax.key)}</text>`;
+    })
+    .join("");
+
+  const buildPoly = (vals) =>
+    vals.map((v, i) => pt(i, (v / 100) * maxR).map((n) => n.toFixed(1)).join(",")).join(" ");
+
+  const homeVals = axes.map((x) => x.h);
+  const awayVals = axes.map((x) => x.a);
+  const homeDots = homeVals
+    .map((v, i) => {
+      const [x, y] = pt(i, (v / 100) * maxR);
+      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" class="radar-dot home"/>`;
+    })
+    .join("");
+  const awayDots = awayVals
+    .map((v, i) => {
+      const [x, y] = pt(i, (v / 100) * maxR);
+      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" class="radar-dot away"/>`;
+    })
+    .join("");
+
+  // Find biggest edge for a 1-line human takeaway
+  let bestAxis = axes[0];
+  let bestDiff = 0;
+  for (const ax of axes) {
+    const d = ax.h - ax.a;
+    if (Math.abs(d) > Math.abs(bestDiff)) {
+      bestDiff = d;
+      bestAxis = ax;
+    }
+  }
+  const edgeText =
+    Math.abs(bestDiff) >= 6
+      ? `Największa przewaga: <strong>${escAttr(bestDiff > 0 ? hShort : aShort)}</strong> w elemencie <strong>${escAttr(bestAxis.key)}</strong>`
+      : "Wyrównany profil taktyczny obu zespołów";
+
+  const avgH = Math.round(homeVals.reduce((s, v) => s + v, 0) / 5);
+  const avgA = Math.round(awayVals.reduce((s, v) => s + v, 0) / 5);
+
+  return `
+    <div class="radar-wrap">
+      <svg class="radar-svg" viewBox="0 0 280 232" role="img" aria-label="5-osiowy radar taktyczny: ${escAttr(hShort)} vs ${escAttr(aShort)}">
+        ${ringPolys}
+        ${spokes}
+        <polygon points="${buildPoly(awayVals)}" class="radar-poly away"/>
+        <polygon points="${buildPoly(homeVals)}" class="radar-poly home"/>
+        ${awayDots}
+        ${homeDots}
+        ${labels}
+      </svg>
+      <div class="radar-legend">
+        <span class="radar-leg-pill home"><span class="radar-swatch home"></span>${escAttr(hShort)} <strong>${avgH}</strong></span>
+        <span class="radar-leg-pill away"><span class="radar-swatch away"></span>${escAttr(aShort)} <strong>${avgA}</strong></span>
+      </div>
+      <div class="radar-takeaway">${edgeText}</div>
+    </div>
+  `;
+}
+
+/**
+ * Circular SVG Progress Ring for Accuracy Hero KPIs (Zero-CDN, 60 FPS).
+ */
+export function renderAccuracyRingSvg(pctVal, variant = "home", title = "", sub = "") {
+  const p = Math.max(0, Math.min(100, Number(pctVal || 0)));
+  const r = 42;
+  const cx = 52;
+  const cy = 52;
+  const ringD = `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.01} ${cy - r}`;
+  return `
+    <div class="acc-ring-card ${escAttr(variant)}">
+      <div class="acc-ring-wrap">
+        <svg class="acc-ring-svg" viewBox="0 0 104 104" aria-label="${escAttr(title)}: ${p.toFixed(1)}%">
+          <path d="${ringD}" fill="none" stroke="rgba(148,163,184,0.14)" stroke-width="8" stroke-linecap="round"/>
+          <path d="${ringD}" pathLength="100" fill="none" class="acc-ring-arc ${escAttr(variant)}" stroke-width="8" stroke-linecap="round"
+                stroke-dasharray="${p.toFixed(1)} 100"/>
+        </svg>
+        <div class="acc-ring-center">
+          <strong class="acc-ring-val">${p.toFixed(1)}%</strong>
+        </div>
+      </div>
+      <div class="acc-ring-title">${escAttr(title)}</div>
+      <div class="acc-ring-sub">${escAttr(sub)}</div>
+    </div>
+  `;
 }
