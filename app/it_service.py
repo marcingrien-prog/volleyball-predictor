@@ -325,26 +325,29 @@ def _build_it_players_catalog(active_club_ids: set) -> List[Dict[str, Any]]:
         return []
     out: List[Dict[str, Any]] = []
     seen = set()
-    for (_seg, cid, pnorm), rec in idx.items():
-        if not str(cid).startswith("it_m_"):
+    for pkey, rec in idx.items():
+        if not isinstance(rec, dict):
             continue
-        if active_club_ids and cid not in active_club_ids:
+        season = str(rec.get("season") or "")
+        if season < "2024-25":
             continue
-        key = (cid, pnorm)
-        if key in seen:
+        tok = str(rec.get("token_key") or pkey)
+        if tok in seen:
             continue
-        seen.add(key)
+        seen.add(tok)
         out.append(
             {
-                "club_id": str(cid),
-                "player_name": str(rec.get("player_name") or pnorm),
-                "player_norm": str(pnorm),
-                "position_pl": str(rec.get("position_pl") or rec.get("role") or ""),
-                "shock_logit": round(float(rec.get("shock_logit", -0.14)), 4),
-                "source": "pms_it_m_prior",
+                "player_name": str(rec.get("player_name") or pkey).title(),
+                "token_key": tok,
+                "role": str(rec.get("role") or ""),
+                "season": season,
+                "pts_share": round(float(rec.get("pts_share") or 0.0), 4),
+                "matches": int(rec.get("matches") or 0),
+                "shock_logit": round(float(rec.get("shock_logit") or -0.14), 4),
+                "source": "pms_prior_2025_26",
             }
         )
-    out.sort(key=lambda x: (x["club_id"], x["shock_logit"]))
+    out.sort(key=lambda x: (x["shock_logit"], -x["matches"]))
     return out
 
 
