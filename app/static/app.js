@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.17";
+} from "./static_engine.js?v=7.18";
 import {
   getClubMeta,
   shortClubName,
@@ -26,9 +26,9 @@ import {
   renderGhostCrest,
   renderAccuracyRingSvg,
   resolveMatchPalette,
-} from "./ui_components.js?v=7.17";
+} from "./ui_components.js?v=7.18";
 
-const BUNDLE_VERSION = "7.17";
+const BUNDLE_VERSION = "7.18";
 let staticEngine = null;
 const staticEnginesByLeague = { PL_M: null, IT_M: null };
 
