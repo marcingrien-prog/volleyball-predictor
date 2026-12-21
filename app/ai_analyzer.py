@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import re
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
@@ -62,8 +63,18 @@ logger = logging.getLogger("volleyball_app.ai_analyzer")
 POLSAT_RSS_URL = "https://www.polsatsport.pl/rss/siatkowka.xml"
 PLUSLIGA_NEWS_URL = "https://www.plusliga.pl/message/section/news.html"
 SIATKA_PLUSLIGA_URL = "https://siatka.org/pokaz/plusliga/"
+SIATKA_RSS_URL = "https://siatka.org/feed/"
 GOOGLE_NEWS_RSS_TMPL = (
     "https://news.google.com/rss/search?q={query}&hl=pl&gl=PL&ceid=PL:pl"
+)
+GOOGLE_NEWS_IT_RSS_TMPL = (
+    "https://news.google.com/rss/search?q={query}&hl=it&gl=IT&ceid=IT:it"
+)
+IT_VOLLEY_RSS_FEEDS: Tuple[Tuple[str, str, str], ...] = (
+    ("https://www.volleyball.it/feed/", "volleyball.it", "rss_volleyball_it"),
+    ("https://www.ivolleymagazine.it/feed/", "ivolleymagazine.it", "rss_ivolley"),
+    ("https://www.volleynews.it/feed/", "volleynews.it", "rss_volleynews"),
+    ("https://www.legavolley.it/feed/", "legavolley.it", "rss_legavolley"),
 )
 
 DEFAULT_PRIMARY_MODEL = "gemini-4-hydrogen"
@@ -83,7 +94,12 @@ _WOMEN_LEAGUE_NOISE_RE = re.compile(
 )
 
 _GARBAGE_ARTICLE_RE = re.compile(
-    r"(?:gdzie\s+ogl[aą]da[cć]|gdzie\s+transmisja|transmisja\s+tv|stream\s+online|skr[oó]t\s+meczu|relacja\s+live|wynik\s+na\s+[zż]ywo|kiedy\s+mecz\s+o\s+kt[oó]rej)",
+    r"(?:gdzie\s+ogl[aą]da[cć]|gdzie\s+transmisja|transmisja\s+tv|transmisja\s+na\s+[zż]ywo|stream\s+online|skr[oó]t\s+meczu|relacja\s+live|wynik\s+na\s+[zż]ywo|kiedy\s+mecz\s+o\s+kt[oó]rej|o\s+kt[oó]rej\s+(?:dzisiaj\s+)?mecz|bilety\s*!|sprzeda[zż]\s+bilet[oó]w|ekstraklas|pi[łl]karz|pi[łl]k[aąi]\s+no[zż]n|koszyk[oó]wk|[łl]a[nń]cucki\s+sok[oó][łl]|pko\s+bp|betclic\s+1\s+liga|serie\s+a\s+calcio|calciomercato|bigliet)",
+    re.I,
+)
+
+_IT_WOMEN_NOISE_RE = re.compile(
+    r"(?:serie\s+a1\s+femminile|pallavolo\s+femminile|volley\s+femminile|imoco|conegliano|scandicci|igor\s+novara|chieri|busto\s+arsizio|vallefoglia|pinerolo|cuneo\s+granda|firenze\s+femminile|vero\s+volley\s+milano\s+femminile|numia\s+vero)",
     re.I,
 )
 
@@ -107,6 +123,19 @@ _HIGH_SIGNAL_KW = (
     "szostk",
     "protokol",
     "hala",
+    # Italian high-signal keywords
+    "infortun",
+    "assenz",
+    "forfait",
+    "recuper",
+    "rientr",
+    "champions league",
+    "coppa italia",
+    "allenator",
+    "formazion",
+    "sestett",
+    "indisponibil",
+    "stop ",
 )
 
 
@@ -173,13 +202,44 @@ class PolishVolleyballNewsCollector:
         return out
 
     def _fetch_siatka_plusliga_news(self, now_utc: datetime) -> List[Dict[str, Any]]:
-        """Direct 0-PLN HTML news collector from siatka.org/pokaz/plusliga/."""
+        """Direct 0-PLN RSS + HTML news collector from siatka.org."""
         out: List[Dict[str, Any]] = []
+        seen = set()
+        # 1. Try clean WordPress RSS feed first (immune to HTML layout changes)
+        try:
+            xml_txt = self._fetch_text(SIATKA_RSS_URL)
+            root = ET.fromstring(xml_txt)
+            for item in root.findall(".//item")[:45]:
+                title = _strip_html(item.findtext("title") or "")
+                link = (item.findtext("link") or "").strip()
+                desc = _strip_html(item.findtext("description") or "")[:500]
+                pub = _parse_rss_date(item.findtext("pubDate"))
+                if not title or not link or link in seen:
+                    continue
+                if _WOMEN_LEAGUE_NOISE_RE.search(f"{title} {link}") or _GARBAGE_ARTICLE_RE.search(title):
+                    continue
+                seen.add(link)
+                out.append(
+                    {
+                        "title": title[:170],
+                        "url": link,
+                        "domain": "siatka.org",
+                        "published_at_utc": pub or now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "snippet": desc or title[:260],
+                        "retrieved_via": "rss_siatka",
+                    }
+                )
+        except Exception as exc:
+            logger.debug("siatka.org RSS fetch skipped: %s", exc)
+
+        if len(out) >= 10:
+            return out
+
+        # 2. Fallback HTML scrape of siatka.org/pokaz/plusliga/
         try:
             html = self._fetch_text(SIATKA_PLUSLIGA_URL)
-            seen = set()
             links = re.findall(
-                r'<a[^>]+href="(https://siatka\.org/pokaz/[^"]+)"[^>]*>(.*?)</a>',
+                r'<a[^>]+href="(https://siatka\.org/(?:pokaz|wiadomosci)/[^"]+)"[^>]*>(.*?)</a>',
                 html,
                 re.S | re.I,
             )
@@ -265,11 +325,11 @@ class PolishVolleyballNewsCollector:
 
         h_s = _short(home_team)
         a_s = _short(away_team)
-        # Dual query: general PlusLiga coverage + high-recall injury/roster/CEV query (both 0 PLN!)
+        # Dual volleyball-scoped query: prevents Ekstraklasa football / basketball contamination (Stage-11 BUG AI-3 fix)
         queries = (
-            (f'("{h_s}" OR "{a_s}") (PlusLiga OR "TAURON Liga") when:10d', 12),
+            (f'("{h_s}" OR "{a_s}") (PlusLiga OR siatkówka OR "TAURON Liga") when:10d', 12),
             (
-                f'("{h_s}" OR "{a_s}") (kontuzja OR uraz OR absencja OR chory OR "nie zagra" OR wraca OR skład OR CEV) when:10d',
+                f'("{h_s}" OR "{a_s}") (PlusLiga OR siatkówka OR CEV) (kontuzja OR uraz OR absencja OR chory OR "nie zagra" OR wraca OR skład OR CEV) when:10d',
                 10,
             ),
         )
@@ -346,7 +406,10 @@ class PolishVolleyballNewsCollector:
             ]
             priority_p = [p for p in good if any(k in norm_ascii(p) for k in _HIGH_SIGNAL_KW)]
             other_p = [p for p in good if p not in priority_p]
-            ordered = (good[:2] + [p for p in priority_p if p not in good[:2]] + [p for p in other_p if p not in good[:2]])
+            # Stage-11 BUG AI-1 fix: put high-signal injury/roster/CEV paragraphs FIRST before lead fill!
+            lead_p = [p for p in good[:2] if p not in priority_p]
+            rest_p = [p for p in other_p if p not in lead_p]
+            ordered = priority_p + lead_p + rest_p
             joined = " ".join(ordered)[:max_chars]
             return joined, real_pub
         except Exception:
@@ -433,7 +496,214 @@ class PolishVolleyballNewsCollector:
                     published_at_utc=pub_iso,
                     source_tier=raw["source_tier"],
                     retrieved_via=str(raw.get("retrieved_via", "rss")),
-                    snippet=snippet[:490],
+                    snippet=snippet[:2350],
+                )
+            )
+        return sources
+
+
+class ItalianVolleyballNewsCollector:
+    """100% FREE multi-source Italian SuperLega volleyball collector (volleyball.it, ivolleymagazine, volleynews, legavolley, Google News IT)."""
+
+    def __init__(self, timeout: float = 12.0) -> None:
+        self.timeout = timeout
+        self._shared_pool: Optional[List[Dict[str, Any]]] = None
+
+    def _fetch_text(self, url: str) -> str:
+        headers = {**_HTTP_HEADERS, "Accept-Language": "it-IT,it;q=0.9,en;q=0.5"}
+        with httpx.Client(headers=headers, follow_redirects=True, timeout=self.timeout) as client:
+            resp = client.get(url)
+            resp.raise_for_status()
+            return resp.text
+
+    def _fetch_it_rss_feeds(self) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for feed_url, dom, tag in IT_VOLLEY_RSS_FEEDS:
+            try:
+                xml_txt = self._fetch_text(feed_url)
+                root = ET.fromstring(xml_txt)
+                for item in root.findall(".//item")[:40]:
+                    title = _strip_html(item.findtext("title") or "")
+                    link = (item.findtext("link") or "").strip()
+                    desc = _strip_html(item.findtext("description") or "")[:600]
+                    pub = _parse_rss_date(item.findtext("pubDate"))
+                    if title and link:
+                        out.append(
+                            {
+                                "title": title[:170],
+                                "url": link,
+                                "domain": extract_domain(link) or dom,
+                                "published_at_utc": pub,
+                                "snippet": desc or title[:260],
+                                "retrieved_via": tag,
+                            }
+                        )
+            except Exception as exc:
+                logger.debug("Italian RSS feed %s skipped: %s", dom, exc)
+        return out
+
+    def _fetch_google_news_it(self, home_team: str, away_team: str) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+
+        def _short_it(name: str) -> str:
+            for pfx in (
+                "Sir Susa Vim ",
+                "Sir Safety ",
+                "Cucine Lube ",
+                "Gas Sales Bluenergy ",
+                "Allianz ",
+                "Rana ",
+                "Valsa Group ",
+                "Mint Vero Volley ",
+                "Sonepar ",
+                "MA Acqua S.Bernardo ",
+                "Tinet ",
+                "Yuasa Battery ",
+            ):
+                if name.startswith(pfx):
+                    return name[len(pfx):].strip()
+            return name.strip()
+
+        h_s = _short_it(home_team)
+        a_s = _short_it(away_team)
+        queries = (
+            (f'("{h_s}" OR "{a_s}") (SuperLega OR pallavolo OR volley) when:10d', 12),
+            (
+                f'("{h_s}" OR "{a_s}") (SuperLega OR pallavolo OR volley) (infortunio OR assenza OR forfait OR recupera OR rientra OR "Champions League" OR CEV OR formazione) when:10d',
+                10,
+            ),
+        )
+        seen_links = set()
+        for q_raw, lim in queries:
+            url = GOOGLE_NEWS_IT_RSS_TMPL.format(query=urllib.parse.quote(q_raw))
+            try:
+                xml_txt = self._fetch_text(url)
+                root = ET.fromstring(xml_txt)
+                for item in root.findall(".//item")[:lim]:
+                    title = _strip_html(item.findtext("title") or "")
+                    link = (item.findtext("link") or "").strip()
+                    if not title or not link or link in seen_links:
+                        continue
+                    seen_links.add(link)
+                    pub = _parse_rss_date(item.findtext("pubDate"))
+                    src_el = item.find("source")
+                    src_url = src_el.attrib.get("url", "") if src_el is not None else ""
+                    src_dom = extract_domain(src_url) if src_url else extract_domain(link)
+                    desc = _strip_html(item.findtext("description") or "")[:450]
+                    out.append(
+                        {
+                            "title": title[:170],
+                            "url": link,
+                            "domain": src_dom or "news.google.com",
+                            "published_at_utc": pub,
+                            "snippet": desc or title,
+                            "retrieved_via": "rss_google_news_it",
+                        }
+                    )
+            except Exception as exc:
+                logger.debug("Google News IT RSS fetch skipped: %s", exc)
+        return out
+
+    def _enrich_it_article(self, url: str, domain: str, *, max_chars: int = 2200) -> Tuple[str, Optional[str]]:
+        if "news.google.com" in url or domain not in ("volleyball.it", "ivolleymagazine.it", "volleynews.it", "legavolley.it"):
+            return "", None
+        try:
+            html = self._fetch_text(url)
+            real_pub: Optional[str] = None
+            for pat in (
+                r'"datePublished"\s*:\s*"([^"]+)"',
+                r'property="article:published_time"\s+content="([^"]+)"',
+                r'<time[^>]+datetime="([^"]+)"',
+            ):
+                m_dt = re.search(pat, html, re.I)
+                if m_dt:
+                    parsed_dt = parse_iso_utc(m_dt.group(1))
+                    if parsed_dt is not None:
+                        real_pub = parsed_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                        break
+            paras = re.findall(r"<p[^>]*>(.*?)</p>", html, flags=re.S | re.I)
+            clean_p = [_strip_html(p) for p in paras]
+            good = [p for p in clean_p if len(p) >= 55 and "cookie" not in p.lower() and "privacy" not in p.lower()]
+            priority_p = [p for p in good if any(k in norm_ascii(p) for k in _HIGH_SIGNAL_KW)]
+            lead_p = [p for p in good[:2] if p not in priority_p]
+            rest_p = [p for p in good if p not in priority_p and p not in lead_p]
+            return " ".join(priority_p + lead_p + rest_p)[:max_chars], real_pub
+        except Exception:
+            return "", None
+
+    def collect_for_match(
+        self,
+        *,
+        home_club_id: str,
+        home_team: str,
+        away_club_id: str,
+        away_team: str,
+        now_utc: Optional[datetime] = None,
+        max_sources: int = 8,
+        enrich_top: int = 5,
+    ) -> List[AiSourceItem]:
+        now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        if self._shared_pool is None:
+            self._shared_pool = self._fetch_it_rss_feeds()
+
+        candidates = list(self._shared_pool) + self._fetch_google_news_it(home_team, away_team)
+        h_aliases = build_club_aliases(home_club_id, home_team)
+        a_aliases = build_club_aliases(away_club_id, away_team)
+        all_aliases = set(h_aliases + a_aliases)
+
+        scored: List[Tuple[int, float, Dict[str, Any]]] = []
+        seen_urls = set()
+        for item in candidates:
+            u = str(item.get("url") or "").strip()
+            if not u or u in seen_urls:
+                continue
+            tier = classify_source_tier(u, domain_override=item.get("domain"))
+            if tier == "banned":
+                continue
+            pub_dt = parse_iso_utc(item.get("published_at_utc"))
+            if pub_dt is not None and (now - pub_dt) > timedelta(days=14):
+                continue
+            raw_text = f"{item.get('title', '')} {item.get('snippet', '')}"
+            if _IT_WOMEN_NOISE_RE.search(raw_text) or _GARBAGE_ARTICLE_RE.search(raw_text):
+                continue
+            blob = norm_ascii(raw_text)
+            hits = sum(1 for al in all_aliases if al in blob)
+            if hits == 0:
+                continue
+            seen_urls.add(u)
+            kw_bonus = 2 if any(k in blob for k in _HIGH_SIGNAL_KW) else 0
+            tier_score = 3 if tier == "tier1" else 1
+            age_hours = (now - pub_dt).total_seconds() / 3600.0 if pub_dt else 72.0
+            scored.append((tier_score + kw_bonus + min(hits, 2), -age_hours, {**item, "source_tier": tier}))
+
+        scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        sources: List[AiSourceItem] = []
+        enriched_count = 0
+        for _, _, raw in scored[: max_sources + 3]:
+            if len(sources) >= max_sources:
+                break
+            snippet = str(raw.get("snippet") or "")
+            pub_iso = raw.get("published_at_utc")
+            if enriched_count < enrich_top and raw["source_tier"] == "tier1" and "news.google.com" not in raw["url"]:
+                lead, real_pub = self._enrich_it_article(raw["url"], raw["domain"])
+                if real_pub:
+                    pub_iso = real_pub
+                    real_dt = parse_iso_utc(real_pub)
+                    if real_dt is not None and (now - real_dt) > timedelta(days=14):
+                        continue
+                if lead:
+                    snippet = lead
+                    enriched_count += 1
+            sources.append(
+                AiSourceItem(
+                    id=f"S{len(sources) + 1}",
+                    title=str(raw["title"])[:175],
+                    url=str(raw["url"])[:495],
+                    domain=str(raw["domain"])[:115],
+                    published_at_utc=pub_iso,
+                    source_tier=raw["source_tier"],
+                    retrieved_via=str(raw.get("retrieved_via", "rss")),
+                    snippet=snippet[:2350],
                 )
             )
         return sources
@@ -546,6 +816,42 @@ def _extract_json_from_text(raw_text: str) -> Dict[str, Any]:
     return json.loads(s)
 
 
+def _build_gemini_safe_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Stage-11 BUG AI-2 fix: inline Pydantic `$defs`/`$ref` and simplify `anyOf: [T, {"type":"null"}]`
+    so `gemini-4-hydrogen` structured JSON output avoids HTTP 500 InternalServerError.
+    """
+    defs = dict(schema.get("$defs") or {})
+
+    def _resolve(node: Any) -> Any:
+        if isinstance(node, list):
+            return [_resolve(x) for x in node]
+        if not isinstance(node, dict):
+            return node
+        if "$ref" in node:
+            ref_name = str(node["$ref"]).split("/")[-1]
+            target = defs.get(ref_name)
+            if isinstance(target, dict):
+                merged = {**target, **{k: v for k, v in node.items() if k != "$ref"}}
+                return _resolve(merged)
+        if "anyOf" in node and isinstance(node["anyOf"], list):
+            non_null = [x for x in node["anyOf"] if not (isinstance(x, dict) and x.get("type") == "null")]
+            if non_null:
+                chosen = dict(non_null[0])
+                for k, v in node.items():
+                    if k not in ("anyOf", "default", "title"):
+                        chosen.setdefault(k, v)
+                return _resolve(chosen)
+        out: Dict[str, Any] = {}
+        for k, v in node.items():
+            if k in ("$defs", "title", "default"):
+                continue
+            out[k] = _resolve(v)
+        return out
+
+    return _resolve(schema)
+
+
 def _call_gemini_interactions(
     *,
     api_key: str,
@@ -558,9 +864,11 @@ def _call_gemini_interactions(
 ) -> Tuple[str, List[Dict[str, str]]]:
     """
     Call Gemini v1 Interactions API via `google-genai` SDK if available, else via direct `httpx` REST.
+    Uses flat Gemini-safe JSON schema + `thinking_level="low"` + 1 retry on transient 5xx/429.
     Returns `(output_text, grounded_web_citations)`.
     """
     citations: List[Dict[str, str]] = []
+    flat_schema = _build_gemini_safe_schema(response_schema) if response_schema is not None else None
 
     # Path A: Official google-genai >= 3.8.0 SDK (Interactions API on stable v1)
     try:
@@ -574,16 +882,29 @@ def _call_gemini_interactions(
             "store": False,
         }
         if "gemini-4" in model:
-            kwargs["generation_config"] = {"thinking_level": "medium"}
+            kwargs["generation_config"] = {"thinking_level": "low"}
         if use_google_search:
             kwargs["tools"] = [{"type": "google_search"}]
-        if response_schema is not None and not use_google_search:
+        if flat_schema is not None and not use_google_search:
             kwargs["response_format"] = {
                 "type": "text",
                 "mime_type": "application/json",
-                "schema": response_schema,
+                "schema": flat_schema,
             }
-        interaction = client.interactions.create(**kwargs)
+        last_exc: Optional[Exception] = None
+        interaction = None
+        for attempt in range(2):
+            try:
+                interaction = client.interactions.create(**kwargs)
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt == 0 and any(tok in type(exc).__name__.lower() for tok in ("internal", "rate", "timeout", "unavailable", "server")):
+                    time.sleep(1.2)
+                    continue
+                raise
+        if interaction is None and last_exc is not None:
+            raise last_exc
         text = str(getattr(interaction, "output_text", "") or "")
         for step in getattr(interaction, "steps", None) or []:
             st_type = getattr(step, "type", "") or (step.get("type") if isinstance(step, dict) else "")
@@ -616,23 +937,30 @@ def _call_gemini_interactions(
         "store": False,
     }
     if "gemini-4" in model:
-        payload["generation_config"] = {"thinking_level": "medium"}
+        payload["generation_config"] = {"thinking_level": "low"}
     if use_google_search:
         payload["tools"] = [{"type": "google_search"}]
-    if response_schema is not None and not use_google_search:
+    if flat_schema is not None and not use_google_search:
         payload["response_format"] = {
             "type": "text",
             "mime_type": "application/json",
-            "schema": response_schema,
+            "schema": flat_schema,
         }
 
     with httpx.Client(timeout=timeout) as client:
-        resp = client.post(
-            "https://generativelanguage.googleapis.com/v1/interactions",
-            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-            json=payload,
-        )
-        resp.raise_for_status()
+        resp = None
+        for attempt in range(2):
+            resp = client.post(
+                "https://generativelanguage.googleapis.com/v1/interactions",
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=payload,
+            )
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                time.sleep(1.2)
+                continue
+            resp.raise_for_status()
+            break
+        assert resp is not None
         data = resp.json()
 
     text_parts: List[str] = []
@@ -740,28 +1068,33 @@ def _build_extraction_prompts(
     research_notes: str = "",
     roster_context: str = "",
     deterministic_context: str = "",
+    recap_memory: str = "",
+    league_id: str = "PL_M",
 ) -> Tuple[str, str]:
+    league_label = "włoska SuperLega 2026-27" if league_id == "IT_M" else "PlusLiga 2026-27"
     system_instruction = (
-        "Jesteś elitarnym analitykiem ilościowym siatkówki (PlusLiga 2026-27) współpracującym ze skalibrowanym "
-        "silnikiem matematycznym Stage 3 (1C Glicko-2). Twoim zadaniem NIE JEST zgadywanie procentów ani ręczne "
-        "ustalanie korekty — zwracasz WYŁĄCZNIE zweryfikowane fakty spoza bazy ligowej oraz krótki, rzeczowy opis "
-        "przebiegu meczu po polsku.\n"
+        f"Jesteś elitarnym analitykiem ilościowym siatkówki ({league_label}) współpracującym ze skalibrowanym "
+        "silnikiem matematycznym Stage-11 (rdzeń 1C Glicko-2 + 6-silnikowy konsensus: GlobalRidge, Vortex, Hodge, Bio, CrossLeague). "
+        "Twoim zadaniem NIE JEST zgadywanie procentów ani ręczne ustalanie korekty — zwracasz WYŁĄCZNIE zweryfikowane fakty "
+        "spoza bazy ligowej oraz krótki, rzeczowy opis przebiegu meczu po polsku.\n"
         "TWARDE ZASADY ANTY-HALUCYNACYJNE:\n"
-        f"1. Dzisiejsza data: {today_iso} (sezon PlusLigi 2026-27). IGNORUJ stare artykuły z 2024/2025 lub sezonu 2025-26!\n"
-        "2. ZAKAZ double-countingu: forma ligowa, serie zwycięstw/porażek, tabela, H2H, normalna przewaga własnej hali "
-        "oraz stare kontuzje (>=3 mecze pauzy) są JUŻ w Glicko-2 — nie zwracaj ich jako czynników korekty!\n"
+        f"1. Dzisiejsza data: {today_iso} (sezon {league_label}). IGNORUJ stare artykuły z 2024/2025 lub sezonu 2025-26!\n"
+        "2. ZAKAZ double-countingu: forma ligowa, serie zwycięstw/porażek, tabela, H2H, normalna przewaga własnej hali, "
+        "Pamięć Recapów oraz stare kontuzje (>=3 mecze pauzy) są JUŻ w modelach — nie zwracaj ich jako czynników korekty!\n"
         "3. Zwracaj czynniki WYŁĄCZNIE gdy wynikają wprost z dostarczonych źródeł [S1..Sn]. W polu `source_ids` "
-        "wolno używać TYLKO identyfikatorów z listy źródeł. Gdy brak istotnych newsów (kontuzje, choroby, zmęczenie CEV/PP, "
+        "wolno używać TYLKO identyfikatorów z listy źródeł. Gdy brak istotnych newsów (kontuzje, choroby, zmęczenie CEV/Puchar, "
         "rotacja, zmiana hali/trenera, świeży transfer) — zwróć pustą listę `factors: []`! Brak sensacji to dobra analiza.\n"
-        "4. W polach `match_flow_pl` (2-3 zdania: prognozowany przebieg meczu i dynamika setów) oraz `reasoning_pl` "
-        "(2-3 zdania: dlaczego tak uważasz, łącząc matematykę 1C z doniesieniami) NIE wymyślaj liczb sprzecznych "
-        "z podanym snapshotem 1C."
+        "4. Gdy silniki konsensusu są podzielone (`split vote`) lub wykryto wysokie ryzyko błędu (`minefield`), "
+        "wyjaśnij krótko w `reasoning_pl` i `watch_before_whistle_pl`, skąd wynika niepewność i na co patrzeć przed pierwszym gwizdkiem.\n"
+        "5. NIE wymyślaj liczb sprzecznych z podanym snapshotem 1C (również w `watch_before_whistle_pl`). Odpowiadaj zawsze po polsku."
     )
 
     h_prof = match_detail.get("home_profile") or {}
     a_prof = match_detail.get("away_profile") or {}
     h2h = match_detail.get("h2h") or {}
     tp = match_detail.get("tp") or {}
+    s9 = match_detail.get("stage9_consensus") or {}
+    cg = match_detail.get("context_guards") or {}
 
     src_lines = []
     for s in sources:
@@ -771,7 +1104,62 @@ def _build_extraction_prompts(
         )
     sources_block = "\n".join(src_lines) if src_lines else "(Brak świeżych artykułów w źródłach RSS dla tych drużyn.)"
 
+    # Stage-11: Fuse 6-engine consensus + split-vote signal + context guards + live box_stats into AI prompt
+    s9_lines: List[str] = []
+    if s9:
+        p_hyb = float(s9.get("p_hybrid_home", match_detail.get("p_home", 0.5)))
+        v_h = int(s9.get("votes_home", 0))
+        tot_e = int(s9.get("total_engines", 5))
+        ag = str(s9.get("agreement") or "")
+        rp = s9.get("risk_profile") or {}
+        s9_lines.append(
+            f"- Hybryda Stage-11: Gospodarz {p_hyb*100:.1f}% ({v_h}/{tot_e} silników za gosp., zgoda={ag})"
+        )
+        eng_parts = []
+        for ek, lbl in (
+            ("global_ridge", "Ridge"),
+            ("vortex", "Vortex"),
+            ("hodge", "Hodge"),
+            ("biologistic", "Bio"),
+            ("cross_league", "Cross"),
+        ):
+            sub = s9.get(ek) or {}
+            if sub.get("p_home") is not None:
+                eng_parts.append(f"{lbl}={float(sub['p_home'])*100:.0f}%")
+        if eng_parts:
+            s9_lines.append(f"- Rozkład silników: {', '.join(eng_parts)}")
+        if rp:
+            s9_lines.append(
+                f"- Profil ryzyka (Minefield v2): {rp.get('label_pl', rp.get('tier'))} "
+                f"(score={rp.get('error_risk_score')}%, rozrzut={rp.get('engine_std_pp', 0)} pp) "
+                f"| powody: {'; '.join(rp.get('reasons_pl') or []) or 'brak'}"
+            )
+        if ag == "divergence":
+            s9_lines.append(
+                "- UWAGA SPLIT-VOTE: silniki są podzielone (historycznie skuteczność 1C spada tu z 75.7% do 35.7%!) — "
+                "zwróć szczególną uwagę na kontuzje, zmęczenie i dopasowanie stylów."
+            )
+
+    box_lines: List[str] = []
+    for side_lbl, prof in (("Gospodarz", h_prof), ("Gość", a_prof)):
+        bs = prof.get("box_stats") or {}
+        if bs:
+            box_lines.append(
+                f"- {side_lbl} boxscore: atak {bs.get('att_perf_pct', '?')}%, przyj.poz {bs.get('rec_pos_pct', '?')}%, "
+                f"asy/set {bs.get('aces_per_set', '?')}, bloki/set {bs.get('blk_per_set', '?')}"
+            )
+
+    cg_flags = []
+    if cg:
+        if cg.get("favorite_trap_risk"):
+            cg_flags.append(f"pułapka faworyta ({cg.get('favorite_trap_risk')})")
+        if cg.get("sandwich_risk"):
+            cg_flags.append(f"efekt kanapki CEV ({cg.get('sandwich_risk')})")
+        for mf in (cg.get("motivation_flags") or [])[:3]:
+            cg_flags.append(str(mf))
+
     prompt = (
+        f"LIGA: {league_label}\n"
         f"MECZ: {match_detail['home_team']} (GOSPODARZ) vs {match_detail['away_team']} (GOŚĆ)\n"
         f"DATA: {match_detail['date']} {match_detail.get('time') or '(brak godz.)'} | ID: {match_detail['match_id']}\n\n"
         f"SUROWA MATEMATYKA STAGE 3 (1C):\n"
@@ -782,9 +1170,20 @@ def _build_extraction_prompts(
         f"- Suma punktów (mediana / IQR): {tp.get('median')} pkt ({tp.get('iqr_low')}–{tp.get('iqr_high')})\n"
         f"- Ranking Glicko-2: Gospodarz #{h_prof.get('rank')} ({match_detail['home_rating']}, forma {''.join(h_prof.get('form') or [])}, dom {h_prof.get('home_record')}) | "
         f"Gość #{a_prof.get('rank')} ({match_detail['away_rating']}, forma {''.join(a_prof.get('form') or [])}, wyjazd {a_prof.get('away_record')})\n"
-        f"- H2H: {h2h.get('home_wins', 0)}:{h2h.get('away_wins', 0)} (łącznie {h2h.get('total', 0)} meczów)\n\n"
-        f"ZAMKNIĘTY REJESTR ZWERYFIKOWANYCH ŹRÓDEŁ (cytuj wyłącznie ID S1..Sn):\n{sources_block}\n"
+        f"- H2H: {h2h.get('home_wins', 0)}:{h2h.get('away_wins', 0)} (łącznie {h2h.get('total', 0)} meczów)\n"
     )
+    if s9_lines:
+        prompt += "\nKONSENSUS 6 SILNIKÓW STAGE-11:\n" + "\n".join(s9_lines) + "\n"
+    if box_lines:
+        prompt += "\nSTATYSTYKI TAKTYCZNE (LIVE BOXSCORE):\n" + "\n".join(box_lines) + "\n"
+    if cg_flags:
+        prompt += "\nSTRAŻNICY KONTEKSTU:\n- " + "; ".join(cg_flags) + "\n"
+    if recap_memory:
+        prompt += (
+            "\nPAMIĘĆ RECAPÓW POMECZOWYCH (TYLKO do narracji i oceny wariancji — NIE zwracaj jako czynników korekty w `factors`!):\n"
+            f"{recap_memory[:700]}\n"
+        )
+    prompt += f"\nZAMKNIĘTY REJESTR ZWERYFIKOWANYCH ŹRÓDEŁ (cytuj wyłącznie ID S1..Sn):\n{sources_block}\n"
     if roster_context:
         prompt += f"\nKADRY LIVE 2026-27 (pomoc w weryfikacji nazwisk i ról):\n{roster_context[:900]}\n"
     if deterministic_context:
@@ -799,19 +1198,55 @@ def _build_extraction_prompts(
     return system_instruction, prompt
 
 
+def _build_devils_advocate_prompts(
+    *,
+    match_detail: Dict[str, Any],
+    pass1_payload: AiLlmExtractionPayload,
+    sources: Sequence[AiSourceItem],
+    today_iso: str,
+    league_id: str = "PL_M",
+) -> Tuple[str, str]:
+    """Pass 2 (Adwokat Diabła): adversarial self-audit on minefield / split-vote / shifted matches."""
+    league_label = "włoska SuperLega 2026-27" if league_id == "IT_M" else "PlusLiga 2026-27"
+    sys_inst = (
+        f"Jesteś niezależnym recenzentem (Adwokat Diabła) w systemie predykcyjnym siatkówki ({league_label}, dziś {today_iso}). "
+        "Sprawdź wstępną ekstrakcję Pass 1 pod kątem 3 pułapek:\n"
+        "1. Czy któryś czynnik z `factors` jest stary (sezon 2024/25 lub 2025/26), niepotwierdzony, albo dubluje formę/tabelę/H2H z Glicko-2? Jeśli tak — USUŃ go.\n"
+        "2. Czy w źródłach [S1..Sn] pominięto kluczową, potwierdzoną absencję/uraz lub zmęczenie CEV z ostatnich dni? Jeśli tak — DODAJ ją wyłącznie z poprawnym `source_ids`.\n"
+        "3. Zaostrz `reasoning_pl` i `watch_before_whistle_pl` tak, by jasno pokazać największe ryzyko dla faworyta i (jeśli występuje) rozjazd silników.\n"
+        "Zwróć finalny, poprawiony JSON `AiLlmExtractionPayload` po polsku bez zmyślania liczb."
+    )
+    src_compact = "\n".join(f"[{s.id}] ({s.domain}, {s.published_at_utc or 'brak'}) {s.title} | {s.snippet[:600]}" for s in sources[:6])
+    prompt = (
+        f"MECZ: {match_detail['home_team']} vs {match_detail['away_team']} ({match_detail['date']})\n"
+        f"1C: Gosp. {match_detail['p_home']*100:.1f}% vs Gość {match_detail['p_away']*100:.1f}%\n\n"
+        f"WSTĘPNA EKSTRAKCJA PASS 1:\n{json.dumps(pass1_payload.model_dump(), ensure_ascii=False)[:2200]}\n\n"
+        f"ŹRÓDŁA [S1..Sn]:\n{src_compact or '(brak)'}\n\n"
+        "Zwróć zweryfikowany JSON `AiLlmExtractionPayload`."
+    )
+    return sys_inst, prompt
+
+
 class MatchAiAnalyzer:
     """Orchestrates 0-PLN Polish news collection, Gemini Free Tier extraction, guardrails & 1C projection."""
 
     def __init__(
         self,
         *,
-        news_collector: Optional[PolishVolleyballNewsCollector] = None,
+        news_collector: Optional[Any] = None,
         llm_caller: Optional[Callable[..., Tuple[str, List[Dict[str, str]]]]] = None,
         api_key: Optional[str] = None,
         primary_model: Optional[str] = None,
         fast_model: Optional[str] = None,
+        league_id: str = "PL_M",
     ) -> None:
-        self.news_collector = news_collector or PolishVolleyballNewsCollector()
+        self.league_id = str(league_id or "PL_M")
+        if news_collector is not None:
+            self.news_collector = news_collector
+        elif self.league_id == "IT_M":
+            self.news_collector = ItalianVolleyballNewsCollector()
+        else:
+            self.news_collector = PolishVolleyballNewsCollector()
         self.llm_caller = llm_caller or _call_gemini_interactions
         self.api_key = (
             api_key
@@ -838,7 +1273,9 @@ class MatchAiAnalyzer:
         deterministic_sources: Optional[List[AiSourceItem]] = None,
         roster_context: str = "",
         deterministic_context: str = "",
+        recap_memory: str = "",
         use_decision_gate: bool = False,
+        enable_two_pass_reasoning: bool = True,
     ) -> AiMatchInsightRecord:
         now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
         today_iso = now.strftime("%Y-%m-%d")
@@ -938,8 +1375,11 @@ class MatchAiAnalyzer:
                 research_notes=research_notes,
                 roster_context=roster_context,
                 deterministic_context=deterministic_context,
+                recap_memory=recap_memory,
+                league_id=self.league_id,
             )
             schema = AiLlmExtractionPayload.model_json_schema()
+            reasoning_passes = 1
 
             for candidate_model in (self.fast_model if want_search else self.primary_model, self.fast_model):
                 try:
@@ -961,6 +1401,39 @@ class MatchAiAnalyzer:
                     logger.warning("Gemini extraction failed on %s: %s", candidate_model, exc)
                     extra_warnings.append(f"LLM_FALLBACK({candidate_model}): {type(exc).__name__}")
                     continue
+
+            # Stage-11 Pass 2 (Adwokat Diabła): run adversarial challenge ONLY on high-leverage matches
+            s9_ctx = match_detail.get("stage9_consensus") or {}
+            rp_ctx = s9_ctx.get("risk_profile") or {}
+            is_high_leverage = (
+                bool(rp_ctx.get("is_minefield"))
+                or str(s9_ctx.get("agreement") or "") == "divergence"
+                or (llm_payload is not None and len(llm_payload.factors) >= 1)
+            )
+            if enable_two_pass_reasoning and llm_payload is not None and is_high_leverage:
+                try:
+                    da_sys, da_prompt = _build_devils_advocate_prompts(
+                        match_detail=match_detail,
+                        pass1_payload=llm_payload,
+                        sources=sources,
+                        today_iso=today_iso,
+                        league_id=self.league_id,
+                    )
+                    raw_da, _ = self.llm_caller(
+                        api_key=self.api_key,
+                        model=self.fast_model,
+                        system_instruction=da_sys,
+                        prompt=da_prompt,
+                        response_schema=schema,
+                        use_google_search=False,
+                    )
+                    da_payload = AiLlmExtractionPayload.model_validate(_extract_json_from_text(raw_da))
+                    llm_payload = da_payload
+                    reasoning_passes = 2
+                except Exception as exc:
+                    logger.debug("Pass-2 Devil's Advocate skipped (kept Pass-1): %s", exc)
+        else:
+            reasoning_passes = 0
 
         # 3. Merge deterministic pre-whistle/CEV factors + optional FREE gemini-decision-1 verification gate
         llm_factors: List[AiExtractedFactor] = list(llm_payload.factors) if llm_payload else []
@@ -1071,8 +1544,11 @@ class MatchAiAnalyzer:
             reasoning_pl, san_r = sanitize_narrative_against_1c(
                 llm_payload.reasoning_pl, raw_1c, ai_1c, det_narr["reasoning_pl"]
             )
-            watch_pl = (llm_payload.watch_before_whistle_pl or det_narr["watch_before_whistle_pl"]).strip()[:235]
-            if san_h or san_f or san_r:
+            watch_raw = (llm_payload.watch_before_whistle_pl or det_narr["watch_before_whistle_pl"]).strip()[:235]
+            watch_pl, san_w = sanitize_narrative_against_1c(
+                watch_raw, raw_1c, ai_1c, det_narr["watch_before_whistle_pl"]
+            )
+            if san_h or san_f or san_r or san_w:
                 extra_warnings.append("NARRATIVE_NUMBER_GUARD_SANITIZED")
             conf = llm_payload.overall_confidence
             status = "ok" if guard["factors_accepted"] else "no_news"
@@ -1103,6 +1579,9 @@ class MatchAiAnalyzer:
             model_name=model_used,
             confidence=conf,
             ai_lambda_applied=float(ai_lambda),
+            ai_lambda_hard=float(ai_lambda_hard if ai_lambda_hard is not None else ai_lambda),
+            ai_lambda_soft=float(ai_lambda_soft if ai_lambda_soft is not None else ai_lambda),
+            reasoning_passes=int(reasoning_passes),
             raw_delta_logit=float(guard["raw_delta_logit"]),
             effective_delta_logit=eff_delta,
             delta_hca_logit=d_hca,

@@ -41,6 +41,7 @@ from src.stage2.coldstart_shock import (
     _normalize_player_query,
 )
 from src.stage2.live_store import PL_M_2026_27_ALIASES
+from src.stage2.it_live_store import IT_M_2026_27_ALIASES
 
 PRE_MATCH_LOCK_MINUTES = 15
 SEASON_START_UTC = datetime(2026, 9, 1, 0, 0, 0, tzinfo=timezone.utc)
@@ -96,6 +97,25 @@ TIER1_DOMAINS = (
     "gkskatowice.eu",
     "chkschelm.pl",
     "cuprumstilon.pl",
+    # Italian SuperLega Tier-1 verified sources (0 PLN)
+    "legavolley.it",
+    "volleyball.it",
+    "ivolleymagazine.it",
+    "volleynews.it",
+    "gazzetta.it",
+    "corrieredellosport.it",
+    "sirsafetyperugia.it",
+    "trentinovolley.it",
+    "lubevolley.it",
+    "gassalespiacenza.it",
+    "powervolleymilano.it",
+    "veronavolley.it",
+    "modenavolley.it",
+    "verovolley.com",
+    "pallavolopadova.com",
+    "cisternavolley.it",
+    "cuneovolley.it",
+    "tinetprata.it",
 )
 
 BANNED_DOMAIN_SUBSTRINGS = (
@@ -118,6 +138,14 @@ BANNED_DOMAIN_SUBSTRINGS = (
     "facebook.com/groups",
     "mecze24.pl",
     "meczyki.pl",
+    "gol24.pl",
+    "transfery.info",
+    "igol.pl",
+    "90minut.pl",
+    "weszlo.com",
+    "ebilet.pl",
+    "eventim.pl",
+    "biletyna.pl",
 )
 
 OLD_SEASON_RE = re.compile(
@@ -210,14 +238,23 @@ def compute_kickoff_utc(match_date: str, match_time: Optional[str]) -> Tuple[dat
 
 def build_club_aliases(club_id: str, team_name: str) -> List[str]:
     aliases = set()
-    for raw in (team_name, club_id.replace("pl_m_", "").replace("_", " ")):
+    cid_clean = club_id.replace("pl_m_", "").replace("it_m_", "").replace("_", " ")
+    stop_toks = (
+        "energa", "aluron", "bogdanka", "neonet", "podziemia", "kredowe",
+        "malow", "giek", "asseco", "indykpol", "volley", "pallavolo",
+        "bluenergy", "safety", "group", "valsa", "acqua", "bernardo", "mint",
+    )
+    for raw in (team_name, cid_clean):
         na = norm_ascii(raw)
         if na:
             aliases.add(na)
             for tok in re.split(r"[\s\-]+", na):
-                if len(tok) >= 4 and tok not in ("energa", "aluron", "bogdanka", "neonet", "podziemia", "kredowe", "malow", "giek", "asseco", "indykpol"):
+                if len(tok) >= 4 and tok not in stop_toks:
                     aliases.add(tok)
     for alias, cid in PL_M_2026_27_ALIASES.items():
+        if cid == club_id:
+            aliases.add(alias)
+    for alias, cid in IT_M_2026_27_ALIASES.items():
         if cid == club_id:
             aliases.add(alias)
     # Prevent Jastrzebski Wegiel articles from binding to Barkom Kazany Lwow

@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=7.18";
+} from "./static_engine.js?v=8.0";
 import {
   getClubMeta,
   shortClubName,
@@ -26,9 +26,9 @@ import {
   renderGhostCrest,
   renderAccuracyRingSvg,
   resolveMatchPalette,
-} from "./ui_components.js?v=7.18";
+} from "./ui_components.js?v=8.0";
 
-const BUNDLE_VERSION = "7.18";
+const BUNDLE_VERSION = "8.0";
 let staticEngine = null;
 const staticEnginesByLeague = { PL_M: null, IT_M: null };
 
@@ -929,12 +929,14 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
   const pV = Number(s9.vortex.p_home ?? 0.5);
   const pB = Number(s9.biologistic.p_home ?? 0.5);
   const hasW2 = Boolean(s9.hodge && s9.cross_league);
+  const hasGR = Boolean(s9.global_ridge && s9.global_ridge.p_home != null);
   const pHg = hasW2 ? Number(s9.hodge.p_home ?? 0.5) : null;
   const pCr = hasW2 ? Number(s9.cross_league.p_home ?? 0.5) : null;
+  const pGr = hasGR ? Number(s9.global_ridge.p_home ?? 0.5) : null;
   const pH = Number(s9.p_hybrid_home ?? p1c);
   const dpp = Number(s9.delta_vs_1c_pp ?? 0);
   const sgn = dpp >= 0 ? "+" : "";
-  const nEng = Number(s9.total_engines || (hasW2 ? 5 : 3));
+  const nEng = Number(s9.total_engines || (hasGR ? 6 : hasW2 ? 5 : 3));
 
   const agreeMap = {
     strong_agree: { cls: "ok", lbl: `✓ Pełna zgoda ${nEng}/${nEng}` },
@@ -977,9 +979,18 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
         </div>
         <div class="s9-diag-tile">
           <span class="s9-diag-lbl">Transfery IT↔PL &amp; Rotacja</span>
-          <span class="s9-diag-val">Serie A: ${Number(s9.cross_league.it_exp_home || 0)} vs ${Number(s9.cross_league.it_exp_away || 0)} · Churn ${Math.round((s9.cross_league.churn_home || 0) * 100)}%/${Math.round((s9.cross_league.churn_away || 0) * 100)}%</span>
+          <span class="s9-diag-val">${m.league_id === "IT_M" ? "PlusLiga" : "Serie A"}: ${Number(s9.cross_league.it_exp_home || 0)} vs ${Number(s9.cross_league.it_exp_away || 0)} · Churn ${Math.round((s9.cross_league.churn_home || 0) * 100)}%/${Math.round((s9.cross_league.churn_away || 0) * 100)}%</span>
           <span class="s9-diag-note">${esc(s9.cross_league.roster_note || "")}</span>
         </div>
+        ${
+          hasGR
+            ? `<div class="s9-diag-tile">
+                <span class="s9-diag-lbl">Global Ridge Graph (Małe Pkt)</span>
+                <span class="s9-diag-val">Δpkt/set ${num(s9.global_ridge.ridge_winsor_diff ?? 0, 2)} · Trend ${num(s9.global_ridge.ridge_fast_slow_diff ?? 0, 2)}</span>
+                <span class="s9-diag-note">${esc(s9.global_ridge.ridge_note || "")}</span>
+              </div>`
+            : ""
+        }
       `
     : "";
 
@@ -1004,6 +1015,7 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
   const favPctAll = Math.round((favIsHome ? pH : 1 - pH) * 100);
   const engines = [
     { name: "1C", desc: "Siła", p: p1c },
+    ...(hasGR ? [{ name: "Ridge", desc: "Graf pkt", p: pGr }] : []),
     { name: "Vortex", desc: "Akcje", p: pV },
     ...(hasW2 ? [{ name: "Hodge", desc: "Graf", p: pHg }, { name: "IT↔PL", desc: "Skład", p: pCr }] : []),
     { name: "Bio", desc: "Trasa", p: pB },
@@ -1056,7 +1068,7 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
         ${meterSegsHtml}
       </div>
 
-      <div class="s9-vote-grid">
+      <div class="s9-vote-grid ${engines.length >= 6 ? "cols-6" : ""}">
         ${engineTilesHtml}
       </div>
 
@@ -1067,6 +1079,7 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
         <div class="s9-bars">
           ${rowBar(`Hybryda (${sgn}${num(dpp, 1)} pp vs 1C)`, pH, true)}
           ${rowBar("1C · Glicko-2 (bazowy)", p1c)}
+          ${hasGR ? rowBar("Global Ridge · Graf małych punktów", pGr) : ""}
           ${rowBar("Vortex · Łańcuch Markowa 4-fazowy", pV)}
           ${hasW2 ? rowBar("Graf Hodge’a · Dekompozycja ligi", pHg) : ""}
           ${hasW2 ? rowBar("Transfery IT↔PL · Topologia składu", pCr) : ""}
@@ -1088,7 +1101,7 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
         </div>
 
         <div class="s9-foot">
-          Walk-forward 2026-27 (N=79): Autorskie 0% Glicko <strong>72.2%</strong> · Hybryda <strong>70.9%</strong> vs 1C 67.1%
+          Walk-forward 2026-27 (N=${Number(s9.benchmark?.live_2026_27_n || 84)}): Ridge <strong>${(Number(s9.benchmark?.live_2026_27_global_ridge_acc ?? s9.benchmark?.live_2026_27_pure_autorski_acc ?? 0.75) * 100).toFixed(1)}%</strong> · Hybryda <strong>${(Number(s9.benchmark?.live_2026_27_hybrid_acc ?? 0.726) * 100).toFixed(1)}%</strong> vs 1C ${(Number(s9.benchmark?.live_2026_27_base_1c_acc ?? 0.691) * 100).toFixed(1)}%
         </div>
       </details>
     </section>

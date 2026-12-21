@@ -164,18 +164,47 @@ function logit(p) {
 
 export const STAGE9_WEIGHTS = { c1: 0.55, vortex: 0.27, bio: 0.18 };
 export const STAGE9_W2_WEIGHTS = { c1: 0.45, vortex: 0.18, bio: 0.12, hodge: 0.15, cross: 0.10 };
+export const STAGE11_LOGIT_WEIGHTS = {
+  c1: 0.6568,
+  vortex: 0.0236,
+  bio: 0.1103,
+  hodge: 0.0555,
+  cross: 0.1723,
+  global_ridge: 0.1092,
+};
+export const STAGE11_W2_TEMP_SCALE = 1.1525;
 
-export function stage9HybridProbs(p1cHome, pVortexHome, pBioHome, pHodgeHome = null, pCrossHome = null) {
+export function stage9HybridProbs(
+  p1cHome,
+  pVortexHome,
+  pBioHome,
+  pHodgeHome = null,
+  pCrossHome = null,
+  pGlobalRidgeHome = null,
+  rosterDeltaLogit = 0.0
+) {
   let z = 0.0;
-  if (pHodgeHome !== null && pCrossHome !== null) {
+  if (pHodgeHome !== null && pCrossHome !== null && pGlobalRidgeHome !== null) {
+    const w = STAGE11_LOGIT_WEIGHTS;
+    z =
+      w.c1 * logit(p1cHome) +
+      w.vortex * logit(pVortexHome) +
+      w.bio * logit(pBioHome) +
+      w.hodge * logit(pHodgeHome) +
+      w.cross * logit(pCrossHome) +
+      w.global_ridge * logit(pGlobalRidgeHome) +
+      Number(rosterDeltaLogit || 0.0);
+  } else if (pHodgeHome !== null && pCrossHome !== null) {
     const w = STAGE9_W2_WEIGHTS;
     const wSum = w.c1 + w.vortex + w.bio + w.hodge + w.cross;
     z =
-      (w.c1 / wSum) * logit(p1cHome) +
-      (w.vortex / wSum) * logit(pVortexHome) +
-      (w.bio / wSum) * logit(pBioHome) +
-      (w.hodge / wSum) * logit(pHodgeHome) +
-      (w.cross / wSum) * logit(pCrossHome);
+      STAGE11_W2_TEMP_SCALE *
+        ((w.c1 / wSum) * logit(p1cHome) +
+          (w.vortex / wSum) * logit(pVortexHome) +
+          (w.bio / wSum) * logit(pBioHome) +
+          (w.hodge / wSum) * logit(pHodgeHome) +
+          (w.cross / wSum) * logit(pCrossHome)) +
+      Number(rosterDeltaLogit || 0.0);
   } else {
     const wSum = STAGE9_WEIGHTS.c1 + STAGE9_WEIGHTS.vortex + STAGE9_WEIGHTS.bio;
     z =
@@ -191,27 +220,28 @@ export function computeMatchRiskProfile(
   pHybridHome,
   votesHome,
   totalEngines,
-  { fatHome = 0, fatAway = 0, curlEnergy = 0, rEff = 1 } = {}
+  { fatHome = 0, fatAway = 0, curlEnergy = 0, rEff = 1, engineProbs = null } = {}
 ) {
   const pH = clip(Number(pHybridHome ?? 0.5), 1e-5, 1.0 - 1e-5);
   const favIsHome = pH >= 0.5;
   const pFav = favIsHome ? pH : 1.0 - pH;
   const baseErr = (1.0 - pFav) * 100.0;
   const voteSplit = votesHome !== 0 && votesHome !== totalEngines;
-  const fatFav = favIsHome ? Number(fatHome || 0) : Number(fatAway || 0);
-  const fatDog = favIsHome ? Number(fatAway || 0) : Number(fatHome || 0);
-  let mod = 0.0;
-  if (voteSplit) mod += 4.5;
-  if (fatFav - fatDog >= 0.25) mod += 3.0;
-  if (Number(curlEnergy || 0) >= 0.015) mod += 2.0;
-  if (Number(rEff || 1) >= 1.5) mod += 2.0;
-  const score = Number(clip(baseErr + mod, 5.0, 95.0).toFixed(1));
+  let stdP = 0.0;
+  if (Array.isArray(engineProbs) && engineProbs.length >= 2) {
+    const nums = engineProbs.map((x) => Number(x));
+    const mean = nums.reduce((a, b) => a + b, 0) / nums.length;
+    stdP = Math.sqrt(nums.reduce((a, x) => a + (x - mean) ** 2, 0) / nums.length);
+  } else if (voteSplit) {
+    stdP = 0.08;
+  }
+  const score = Number(clip(baseErr + 15.0 * stdP, 5.0, 95.0).toFixed(1));
   let tier = "caution";
   let labelPl = "Ostrożnie";
-  if (pFav >= 0.72 && !voteSplit && score <= 31.0) {
+  if (pFav >= 0.72 && !voteSplit && score <= 30.0) {
     tier = "clean";
     labelPl = "Pewny sygnał";
-  } else if (pFav < 0.62 || score >= 40.0 || (voteSplit && pFav < 0.67)) {
+  } else if (pFav < 0.62 || score >= 39.0 || (voteSplit && pFav < 0.67)) {
     tier = "minefield";
     labelPl = "Ryzyko błędu";
   }
@@ -220,6 +250,7 @@ export function computeMatchRiskProfile(
     label_pl: labelPl,
     error_risk_score: score,
     base_error_pct: Number(baseErr.toFixed(1)),
+    engine_std_pp: Number((stdP * 100.0).toFixed(2)),
     is_minefield: tier === "minefield",
   };
 }
@@ -707,6 +738,7 @@ export class StaticVolleyballEngine {
     const hcaEff = hcaBase >= 0.0 ? Math.max(0.0, hcaBase + aiHcaDelta) : hcaBase + aiHcaDelta;
     const adjP = sigmoid(clip(logit(pBase) + deltaLogit, -10.0, 10.0));
 
+    const isPl = (this.bundle?.league_id || "PL_M") === "PL_M" ? 1 : 0;
     const setRes = predictBo5SetModel(adjP, hcaEff, rdEff, this.bundle.artifacts.set_model_pl_m);
     const tp = predictTotalPoints(
       setRes.p_home,
@@ -714,7 +746,8 @@ export class StaticVolleyballEngine {
       setRes.p_3sets,
       setRes.p_4sets,
       setRes.p_5sets,
-      this.bundle.artifacts.total_points_model
+      this.bundle.artifacts.total_points_model,
+      isPl
     );
     const labels = ["3:0", "3:1", "3:2", "2:3", "1:3", "0:3"];
     const exactScores = labels.map((lbl, i) => ({
@@ -806,13 +839,15 @@ export class StaticVolleyballEngine {
         rdEff,
         this.bundle.artifacts.set_model_pl_m
       );
+      const isPlAnc = (this.bundle?.league_id || "PL_M") === "PL_M" ? 1 : 0;
       const tpAnc = predictTotalPoints(
         setRes.p_home,
         m.avg_pts_per_set_ewma,
         setRes.p_3sets,
         setRes.p_4sets,
         setRes.p_5sets,
-        this.bundle.artifacts.total_points_model
+        this.bundle.artifacts.total_points_model,
+        isPlAnc
       );
       const exactLabels = ["3:0", "3:1", "3:2", "2:3", "1:3", "0:3"];
       snap = {

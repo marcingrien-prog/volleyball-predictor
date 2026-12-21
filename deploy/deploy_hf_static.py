@@ -102,9 +102,9 @@ def build_static_bundle(dst: Path) -> None:
             "league_id": "IT_M",
             "bootstrap": it_boot,
             "matches_detailed": list((it_boot.get("match_details") or {}).values()),
-            "ai_insights": {},
-            "post_match_recaps": {},
-            "players": [],
+            "ai_insights": it_boot.get("ai_insights") or {},
+            "post_match_recaps": it_boot.get("post_match_recaps") or {},
+            "players": it_boot.get("players") or [],
             "artifacts": it_boot.get("artifacts") or {},
         }
         (static_dst / "bundle_it_m.json").write_text(

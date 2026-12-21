@@ -162,19 +162,19 @@
       "historical_venues": []
     },
     "it_m_tinet_prata_di_pordenone": {
-      "team_name": "Tinet Prata di Pordenone",
+      "canonical_name": "Tinet Prata di Pordenone",
+      "active_2026_27": true,
+      "arena_name": "PalaPrata",
       "city": "Prata di Pordenone",
-      "arena": "PalaPrata",
       "lat": 45.8936,
       "lon": 12.5878,
       "capacity": 1600,
       "altitude_m": 17,
-      "active_2026_27": true,
-      "historical_venues": {}
+      "historical_venues": []
     },
     "it_m_m_g_grottazzolina": {
       "canonical_name": "Yuasa Battery Grottazzolina",
-      "active_2026_27": true,
+      "active_2026_27": false,
       "arena_name": "PalaSavelli",
       "city": "Porto San Giorgio",
       "lat": 43.1886,

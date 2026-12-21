@@ -50,6 +50,7 @@ from app.external_data_store import (
 )
 from app.post_match_recaps import (
     build_post_match_diagnostics,
+    build_team_recap_memory,
     merge_recap,
     read_post_match_recaps_latest,
 )
@@ -1035,6 +1036,13 @@ class VolleyballAppService:
         active_lam_h = 0.0 if (cal_state.get("mode") == "shadow" or cal_state.get("mode_hard") == "shadow") else float(cal_state.get("active_lambda_hard", active_lam))
         active_lam_s = 0.0 if (cal_state.get("mode") == "shadow" or cal_state.get("mode_soft") == "shadow") else float(cal_state.get("active_lambda_soft", active_lam))
 
+        recap_mem = build_team_recap_memory(
+            self._post_match_recaps,
+            home_club_id=str(row["home_club_id"]),
+            away_club_id=str(row["away_club_id"]),
+            home_team=str(row["home_team"]),
+            away_team=str(row["away_team"]),
+        )
         rec = eng.analyze_match(
             row=row,
             match_detail=det,
@@ -1044,6 +1052,8 @@ class VolleyballAppService:
             ai_lambda=active_lam,
             ai_lambda_hard=active_lam_h,
             ai_lambda_soft=active_lam_s,
+            recap_memory=recap_mem,
+            use_decision_gate=True,
         )
         with self._write_lock:
             self.config.persistence.backup_file(self.config.ai_insights_path)

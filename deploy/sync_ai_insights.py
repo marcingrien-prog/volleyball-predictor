@@ -35,10 +35,12 @@ from app.ai_guardrails import compute_kickoff_utc, parse_iso_utc
 from app.ai_insights_store import (
     DEFAULT_AI_CALIBRATION_STATE_PATH,
     DEFAULT_AI_INSIGHTS_PATH,
+    DEFAULT_IT_AI_INSIGHTS_PATH,
     append_ai_insight,
     read_ai_insights_latest,
     read_calibration_state,
 )
+from app.post_match_recaps import build_team_recap_memory
 from app.external_data_store import (
     DEFAULT_EXTERNAL_CUPS_PATH,
     DEFAULT_LIVE_PMS_PATH,
@@ -319,6 +321,7 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--force-refresh", action="store_true")
     parser.add_argument("--force-publish", action="store_true")
+    parser.add_argument("--league", choices=("PL_M", "IT_M", "both"), default="PL_M", help="Target league (default: PL_M)")
     parser.add_argument("--enable-decision-gate", action="store_true", help="Enable 100% FREE gemini-decision-1 4-question verification gate")
     args = parser.parse_args()
 
@@ -438,6 +441,13 @@ def main() -> None:
             live_pms,
         )
 
+        recap_mem = build_team_recap_memory(
+            svc._post_match_recaps,
+            home_club_id=str(row["home_club_id"]),
+            away_club_id=str(row["away_club_id"]),
+            home_team=str(row["home_team"]),
+            away_team=str(row["away_team"]),
+        )
         rec = analyzer.analyze_match(
             row=row,
             match_detail=det,
@@ -452,6 +462,7 @@ def main() -> None:
             deterministic_sources=det_sources,
             roster_context=roster_ctx,
             deterministic_context=det_ctx,
+            recap_memory=recap_mem,
             use_decision_gate=use_dec,
         )
         persistence.backup_file(DEFAULT_AI_INSIGHTS_PATH)
@@ -463,9 +474,107 @@ def main() -> None:
             f"factors={len(saved['factors_accepted'])} | sources={len(saved['sources'])}"
         )
 
+    # Optional IT_M SuperLega AI sync (0 PLN: Italian Tier-1 RSS + CEV fatigue + Polish narrative)
+    updated_it = 0
+    if args.league in ("IT_M", "both"):
+        try:
+            from app.it_service import build_it_m_bootstrap
+            from deploy.sync_external_cups import DEFAULT_IT_EXTERNAL_CUPS_PATH
+            from src.stage2.it_live_update import run_it_m_live_update
+            from src.stage2.set_model import CoherentBo5SetModel
+            from src.stage2.total_points_model import ThreeModalTotalPointsModel
+
+            if not args.dry_run:
+                try:
+                    sync_external_cups(DEFAULT_IT_EXTERNAL_CUPS_PATH, dry_run=False, league_id="IT_M")
+                except Exception as exc_itc:
+                    print(f"[CUPS-IT] Ostrzezenie: {exc_itc}")
+
+            it_boot = build_it_m_bootstrap(force_refresh=True)
+            it_res = run_it_m_live_update(write_outputs=False)
+            it_up = it_res["upcoming"]
+            it_existing = read_ai_insights_latest(DEFAULT_IT_AI_INSIGHTS_PATH)
+            it_cups = read_external_cups_latest(DEFAULT_IT_EXTERNAL_CUPS_PATH)
+            it_art = it_boot.get("artifacts") or {}
+            it_set_model = CoherentBo5SetModel.from_dict(it_art["set_model"])
+            it_tp_model = ThreeModalTotalPointsModel.from_dict(it_art["total_points_model"])
+            it_analyzer = MatchAiAnalyzer(league_id="IT_M")
+
+            for _, irow in it_up.iterrows():
+                imid = str(irow["match_id"])
+                if args.match_id.strip() and imid != args.match_id.strip():
+                    continue
+                t_str = str(irow.get("time") or "").strip()
+                ko_utc, _ = compute_kickoff_utc(str(irow["date"]), t_str)
+                h_left = (ko_utc - now).total_seconds() / 3600.0
+                if not args.match_id.strip():
+                    if h_left > args.horizon_days * 24.0:
+                        continue
+                    ttl_h = _ttl_hours_for_horizon(h_left)
+                    if ttl_h is None:
+                        continue
+                    prev_it = it_existing.get(imid)
+                    if prev_it is not None and not args.force_refresh:
+                        p_dt = parse_iso_utc(prev_it.get("generated_at_utc"))
+                        if p_dt is not None and (now - p_dt) < timedelta(hours=ttl_h):
+                            continue
+                idet = (it_boot.get("match_details") or {}).get(imid)
+                if not idet:
+                    continue
+                it_det_factors, it_det_sources, it_det_ctx = _build_deterministic_inputs_for_match(
+                    match_id=imid,
+                    home_cid=str(irow["home_club_id"]),
+                    home_team=str(irow["home_team"]),
+                    away_cid=str(irow["away_club_id"]),
+                    away_team=str(irow["away_team"]),
+                    match_date=str(irow["date"]),
+                    match_time=t_str,
+                    hours_left=h_left,
+                    live_pms={},
+                    cups_by_key=it_cups,
+                    lineups_by_id={},
+                    now_utc=now,
+                    dry_run=args.dry_run,
+                )
+                it_recap_mem = build_team_recap_memory(
+                    it_boot.get("post_match_recaps") or {},
+                    home_club_id=str(irow["home_club_id"]),
+                    away_club_id=str(irow["away_club_id"]),
+                    home_team=str(irow["home_team"]),
+                    away_team=str(irow["away_team"]),
+                )
+                irec = it_analyzer.analyze_match(
+                    row=irow,
+                    match_detail=idet,
+                    set_model=it_set_model,
+                    tp_model=it_tp_model,
+                    mode=args.mode,
+                    ai_lambda=active_lam,
+                    ai_lambda_hard=active_lam_hard,
+                    ai_lambda_soft=active_lam_soft,
+                    now_utc=now,
+                    deterministic_factors=it_det_factors,
+                    deterministic_sources=it_det_sources,
+                    deterministic_context=it_det_ctx,
+                    recap_memory=it_recap_mem,
+                    use_decision_gate=use_dec,
+                )
+                persistence.backup_file(DEFAULT_IT_AI_INSIGHTS_PATH)
+                isaved = append_ai_insight(irec, DEFAULT_IT_AI_INSIGHTS_PATH)
+                updated_it += 1
+                print(
+                    f"  [OK-IT] {imid} ({isaved['grounding_mode']}): "
+                    f"delta_logit={isaved['effective_delta_logit']:+.4f} | "
+                    f"factors={len(isaved['factors_accepted'])} | sources={len(isaved['sources'])}"
+                )
+        except Exception as exc_it:
+            print(f"[AI-SYNC-IT] Ostrzezenie: {exc_it}")
+
     if persistence.is_hf_active:
         if updated > 0 and DEFAULT_AI_INSIGHTS_PATH.exists():
-            persistence.push_file(DEFAULT_AI_INSIGHTS_PATH, f"AI Match Insights sync ({updated} matches)")
+            persistence.push_file(DEFAULT_AI_INSIGHTS_PATH, f"AI Match Insights sync ({updated} PL_M matches)")
+        if updated_it > 0 and DEFAULT_IT_AI_INSIGHTS_PATH.exists():
+            persistence.push_file(DEFAULT_IT_AI_INSIGHTS_PATH, f"AI Match Insights sync ({updated_it} IT_M matches)")
         if DEFAULT_PREMATCH_LINEUPS_PATH.exists():
             persistence.push_file(DEFAULT_PREMATCH_LINEUPS_PATH, "Sync pre-whistle lineups")
         if DEFAULT_EXTERNAL_CUPS_PATH.exists():

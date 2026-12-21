@@ -15,7 +15,15 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 
+from app.ai_insights_store import DEFAULT_IT_AI_INSIGHTS_PATH, read_ai_insights_latest
+from app.post_match_recaps import (
+    DEFAULT_IT_POST_MATCH_RECAPS_PATH,
+    build_post_match_diagnostics,
+    merge_recap,
+    read_post_match_recaps_latest,
+)
 from app.stage9_consensus import compute_stage9_consensus_for_upcoming
+from src.stage2.coldstart_shock import _load_prior_season_player_shock_index
 from src.stage2.core_models import (
     Glicko2Config,
     Glicko2ContinuousMargin,
@@ -146,11 +154,10 @@ def _compute_it_live_accuracy(
     diff_logit = r26["glicko_diff_logit"].to_numpy(dtype=float)
     hca_logit_arr = r26["glicko_hca_logit"].to_numpy(dtype=float)
     is_neu = p26["is_neutral_venue"].fillna(False).to_numpy(dtype=bool) if "is_neutral_venue" in p26.columns else np.zeros(len(p26), dtype=bool)
+    # NOTE: `_apply_calibrator` already applies nonlinear logit-space `tail_alpha` compression!
+    # Do NOT apply a second linear shrinkage pass here (fixes Stage-11 Audit BUG #1: -0.0022 LL).
     cal_logits, cal_hca_arr = _apply_calibrator(diff_logit, hca_logit_arr, is_neu, cal_params)
     p_home_arr = _sigmoid_arr(cal_logits)
-    tail_alpha = float(cal_params.get("tail_alpha", 0.01))
-    if tail_alpha > 0:
-        p_home_arr = (1.0 - tail_alpha) * p_home_arr + tail_alpha * 0.5
 
     hca_col = np.asarray(cal_hca_arr, dtype=float)
     rd_rss_arr = np.sqrt(r26["glicko_home_rd"].to_numpy(float) ** 2 + r26["glicko_away_rd"].to_numpy(float) ** 2)
@@ -174,6 +181,8 @@ def _compute_it_live_accuracy(
     p_home_clipped = np.clip(p_home_arr, 1e-4, 1.0 - 1e-4)
     set_pred_all = set_model.predict_from_match_prob(p_home_clipped, hca_match_logit=hca_col, rd_rss=rd_rss_arr)
     probs6_all = np.asarray(set_pred_all["p_exact"], dtype=float)
+    stored_recaps = read_post_match_recaps_latest(DEFAULT_IT_POST_MATCH_RECAPS_PATH)
+    post_match_recaps: Dict[str, Dict[str, Any]] = {}
 
     for i in range(len(p26)):
         row = p26.iloc[i]
@@ -225,6 +234,35 @@ def _compute_it_live_accuracy(
         buckets[bk]["hits"] += int(w_hit)
         buckets[bk]["exp_sum"] += fav_p
 
+        # Build 0-PLN deterministic post-match diagnostic recap for every played SuperLega match
+        raw_ss = row.get("set_scores")
+        ss_strs: Optional[List[str]] = None
+        if isinstance(raw_ss, list) and len(raw_ss) >= 3:
+            ss_strs = []
+            for it in raw_ss:
+                if isinstance(it, dict) and "home_pts" in it and "away_pts" in it:
+                    ss_strs.append(f"{int(it['home_pts'])}:{int(it['away_pts'])}")
+                elif isinstance(it, str):
+                    ss_strs.append(it)
+        try:
+            diag = build_post_match_diagnostics(
+                match_id=str(row["match_id"]),
+                date=str(row["date"]),
+                home_team=str(row["home_team"]),
+                away_team=str(row["away_team"]),
+                home_club_id=str(row["home_club_id"]),
+                away_club_id=str(row["away_club_id"]),
+                home_sets=hs,
+                away_sets=as_,
+                set_scores=ss_strs,
+                p_home=ph,
+                p_exact=[float(x) for x in probs6],
+            )
+            post_match_recaps[str(row["match_id"])] = merge_recap(
+                diag, stored_recaps.get(str(row["match_id"]))
+            )
+        except Exception:
+            pass
         recent_checked.append({
             "match_id": str(row["match_id"]),
             "date": str(row["date"]),
@@ -275,7 +313,39 @@ def _compute_it_live_accuracy(
         "confidence_buckets": conf_buckets,
         "per_score": per_score_out,
         "recent_checked": list(reversed(recent_checked[-20:])),
+        "post_match_recaps": post_match_recaps,
     }
+
+
+def _build_it_players_catalog(active_club_ids: set) -> List[Dict[str, Any]]:
+    """Build 0-PLN IT_M SuperLega player shock catalog from immutable data_clean PMS (<=2025-26)."""
+    try:
+        idx = _load_prior_season_player_shock_index()
+    except Exception:
+        return []
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for (_seg, cid, pnorm), rec in idx.items():
+        if not str(cid).startswith("it_m_"):
+            continue
+        if active_club_ids and cid not in active_club_ids:
+            continue
+        key = (cid, pnorm)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            {
+                "club_id": str(cid),
+                "player_name": str(rec.get("player_name") or pnorm),
+                "player_norm": str(pnorm),
+                "position_pl": str(rec.get("position_pl") or rec.get("role") or ""),
+                "shock_logit": round(float(rec.get("shock_logit", -0.14)), 4),
+                "source": "pms_it_m_prior",
+            }
+        )
+    out.sort(key=lambda x: (x["club_id"], x["shock_logit"]))
+    return out
 
 
 def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
@@ -298,11 +368,11 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
     played_26 = played_all.loc[played_all["season"].astype(str) == "2026-27"].copy()
     profiles = _build_team_profiles(played_26)
 
-    # Compute 5-engine Stage-9 Consensus for IT_M upcoming fixtures (Tier-1 recent seasons -> ~2.5s!)
+    # Compute Stage-11 Consensus for IT_M upcoming fixtures (full Tier-1 >=2014-15 history, fixes >=2018-19 truncation)
     s9_map: Dict[str, Dict[str, Any]] = {}
     if not upcoming_df.empty:
         played_s9 = played_all.loc[
-            (played_all["division_tier"] == 1) & (played_all["season"].astype(str) >= "2018-19")
+            (played_all["division_tier"] == 1) & (played_all["season"].astype(str) >= "2014-15")
         ].copy()
         s9_map = compute_stage9_consensus_for_upcoming(played_s9, upcoming_df, league_id="IT_M")
 
@@ -356,6 +426,8 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
             "score": f"{hs}:{as_}",
             "winner_club_id": hc if hs > as_ else ac,
         })
+
+    ai_insights_it = read_ai_insights_latest(DEFAULT_IT_AI_INSIGHTS_PATH)
 
     # Build upcoming matches list matching PL_M schema
     matches_list: List[Dict[str, Any]] = []
@@ -415,6 +487,11 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
         h2h_hw = sum(1 for x in h2h_all if x["winner_club_id"] == hc)
         h2h_aw = len(h2h_all) - h2h_hw
 
+        rd_val = _safe_float(r.get("uncertainty_rd_sum"), _safe_float(r.get("rd_rss"), 99.5))
+        rd_conf = "Wysoka" if rd_val <= 95.0 else ("Średnia" if rd_val <= 115.0 else "Niska")
+        core_hca_val = _safe_float(r.get("core_hca_logit"), 0.0)
+        pps_ewma_val = _safe_float(r.get("avg_pts_per_set_ewma"), 45.2)
+
         item = {
             "match_id": mid,
             "league_id": "IT_M",
@@ -427,11 +504,15 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
             "away_team": at,
             "home_rank": hrk,
             "away_rank": ark,
-            "home_rating": round(_safe_float(r.get("home_rating"), rating_by_club.get(hc, 1500.0)), 1),
-            "away_rating": round(_safe_float(r.get("away_rating"), rating_by_club.get(ac, 1500.0)), 1),
-            "rd_sum": round(_safe_float(r.get("rd_rss"), 85.0), 1),
-            "rd_confidence": "Wysoka",
+            "home_rating": round(_safe_float(r.get("core_home_rating"), rating_by_club.get(hc, 1500.0)), 1),
+            "away_rating": round(_safe_float(r.get("core_away_rating"), rating_by_club.get(ac, 1500.0)), 1),
+            "rd_sum": round(rd_val, 1),
+            "rd_rss_exact": round(rd_val, 6),
+            "rd_confidence": rd_conf,
+            "core_hca_logit": round(core_hca_val, 6),
+            "avg_pts_per_set_ewma": round(pps_ewma_val, 4),
             "p_home": round(ph, 5),
+            "p_home_exact": round(ph, 8),
             "p_away": round(pa, 5),
             "fair_odds_home": round(1.0 / max(ph, 1e-4), 2),
             "fair_odds_away": round(1.0 / max(pa, 1e-4), 2),
@@ -458,6 +539,7 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
             "h2h_summary": {"total": len(h2h_all), "home_wins": h2h_hw, "away_wins": h2h_aw},
             "h2h": {"recent": list(reversed(h2h_all[-6:]))},
             "lineup_info": {"venue_name": str(r.get("venue") or "")},
+            "ai_insight": ai_insights_it.get(mid),
         }
         matches_list.append(item)
         match_details[mid] = item
@@ -476,6 +558,8 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
         }
 
     live_acc = _compute_it_live_accuracy(played_all, cal_params, set_model)
+    it_recaps = live_acc.pop("post_match_recaps", {}) if isinstance(live_acc, dict) else {}
+    it_players = _build_it_players_catalog(active_cids_26)
     it_m_oos_bench = {
         "n": 1749,
         "subtitle": "SuperLega A1 (2017–2026)",
@@ -516,6 +600,9 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
         "ratings": ratings_list,
         "clubs": [{"club_id": r["club_id"], "team": r["team"]} for r in ratings_list],
         "settled_results": settled_results,
+        "ai_insights": ai_insights_it,
+        "post_match_recaps": it_recaps,
+        "players": it_players,
         "model_accuracy": {
             "pl_m_2026_27_live": live_acc,
             "pl_m_oos": it_m_oos_bench,

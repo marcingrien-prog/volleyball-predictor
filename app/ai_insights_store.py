@@ -24,6 +24,7 @@ from app.schemas import AiMatchInsightRecord
 
 DATA_LIVE_DIR = resolve_app_root() / "data_live"
 DEFAULT_AI_INSIGHTS_PATH = DATA_LIVE_DIR / "ai_match_insights_pl_m_2026_27.jsonl"
+DEFAULT_IT_AI_INSIGHTS_PATH = DATA_LIVE_DIR / "ai_match_insights_it_m_2026_27.jsonl"
 DEFAULT_AI_CALIBRATION_STATE_PATH = DATA_LIVE_DIR / "ai_calibration_state.json"
 
 DEFAULT_CALIBRATION_STATE: Dict[str, Any] = {
@@ -371,16 +372,24 @@ def evaluate_paired_ai_ab(
     state["last_ab_n_nonzero"] = n_nz
     state["last_ab_delta_ll"] = d_ll
 
-    # Separate bucket guardrails (prevents soft news noise from disabling confirmed injury/lineup shocks)
-    for bucket_name, b_sum, lam_key, mode_key in (
-        ("hard", sum_hard, "active_lambda_hard", "mode_hard"),
-        ("soft", sum_soft, "active_lambda_soft", "mode_soft"),
+    # Compute continuous Empirical-Bayes MAP calibration telemetry BEFORE state update
+    map_tel = estimate_map_ai_lambdas(paired_hard, paired_soft)
+
+    # Separate bucket guardrails + Stage-11 closed-loop Empirical-Bayes MAP update (when n >= 5)
+    for bucket_name, b_sum, lam_key, mode_key, map_key in (
+        ("hard", sum_hard, "active_lambda_hard", "mode_hard", "map_lambda_hard"),
+        ("soft", sum_soft, "active_lambda_soft", "mode_soft", "map_lambda_soft"),
     ):
         bn = b_sum["n"]
         bd_ll = b_sum["delta_log_loss"]
         b_ci = b_sum["ci90_low"]
         b_cat = b_sum["catastrophic_misses"]
-        if state.get(mode_key) != "shadow":
+        if state.get(mode_key) == "shadow":
+            # Auto-recovery from shadow when rolling shadow A/B proves genuine LL improvement
+            if bn >= 8 and bd_ll is not None and bd_ll < -0.005 and b_cat == 0:
+                state[mode_key] = "active"
+                state[lam_key] = round(min(1.0, max(0.25, float(map_tel[map_key]))), 3)
+        else:
             if bn >= 12 and (
                 (bd_ll is not None and bd_ll > 0.012)
                 or (b_ci is not None and b_ci > 0.0)
@@ -391,8 +400,26 @@ def evaluate_paired_ai_ab(
             elif bn >= 8 and (bd_ll is not None and bd_ll > 0.006):
                 state[mode_key] = "yellow_alert"
                 state[lam_key] = max(0.25, round(float(state.get(lam_key, 1.0)) * 0.5, 2))
+            elif bn >= 5:
+                # Active closed-loop MAP update (clamped [0.15, 1.0])
+                state[lam_key] = round(min(1.0, max(0.15, float(map_tel[map_key]))), 3)
 
-    if state.get("mode") != "shadow":
+    if state.get("mode") == "shadow":
+        if n_nz >= 8 and d_ll is not None and d_ll < -0.005 and cat_misses == 0:
+            state["mode"] = "active"
+            state["kill_switch_triggered"] = False
+            state["active_lambda"] = round(
+                min(1.0, max(0.35, 0.5 * (float(map_tel["map_lambda_hard"]) + float(map_tel["map_lambda_soft"])))),
+                3,
+            )
+            state["active_lambda_hard"] = round(min(1.0, max(0.25, float(map_tel["map_lambda_hard"]))), 3)
+            state["active_lambda_soft"] = round(min(1.0, max(0.20, float(map_tel["map_lambda_soft"]))), 3)
+            state["mode_hard"] = "active"
+            state["mode_soft"] = "active"
+            state["kill_switch_reason"] = (
+                f"AUTO-RECOVERY z Shadow (n={n_nz}, ΔLL={d_ll:+.4f}): przywrócono kalibrację MAP."
+            )
+    else:
         if n_nz >= 15 and (
             (d_ll is not None and d_ll > 0.010)
             or (ci_lo is not None and ci_lo > 0.0)
@@ -427,7 +454,7 @@ def evaluate_paired_ai_ab(
         "paired_nonzero": sum_nz,
         "paired_hard": sum_hard,
         "paired_soft": sum_soft,
-        "map_telemetry": estimate_map_ai_lambdas(paired_hard, paired_soft),
+        "map_telemetry": map_tel,
         "calibration_state": state,
     }
     return ab_report, state, per_match_tag

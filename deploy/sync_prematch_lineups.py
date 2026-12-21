@@ -144,14 +144,19 @@ def diff_protocol_against_live_pms(
     n_prot = len(protocol_roster)
     if n_prot == 0:
         return {"protocol_status": "pending", "protocol_size": 0, "missing_key_players": []}
-    if n_prot > 14:
+    if n_prot > 18:
         return {"protocol_status": "full_squad_pre_cut", "protocol_size": n_prot, "missing_key_players": []}
     if n_prot < 11:
         return {"protocol_status": "incomplete_table", "protocol_size": n_prot, "missing_key_players": []}
 
+    is_extended_pre_cut = n_prot > 14
     club_players = [r for r in live_pms_by_key.values() if r.get("club_id") == club_id]
     if len(club_players) < 8:
-        return {"protocol_status": "protocol_14_no_pms_baseline", "protocol_size": n_prot, "missing_key_players": []}
+        return {
+            "protocol_status": "full_squad_pre_cut" if is_extended_pre_cut else "protocol_14_no_pms_baseline",
+            "protocol_size": n_prot,
+            "missing_key_players": [],
+        }
 
     prot_norms = [p["norm_name"] for p in protocol_roster]
     pos_vals = [norm_ascii(str(p.get("position_pl") or "")) for p in protocol_roster]
@@ -164,11 +169,19 @@ def diff_protocol_against_live_pms(
         sc = cp.get("score_rank")
         mvp = cp.get("mvp_rank")
         pos_n = norm_ascii(str(cp.get("position_pl") or ""))
-        is_key = (
-            (isinstance(sc, int) and sc <= 55)
-            or (isinstance(mvp, int) and mvp <= 45)
-            or ("rozgrywajacy" in pos_n and isinstance(mvp, int) and mvp <= 75)
-        )
+        if is_extended_pre_cut:
+            # Stage-11 U3 fix: even in a 15-18 travel list, a Top-30 star omitted from the list cannot play!
+            is_key = (
+                (isinstance(sc, int) and sc <= 30)
+                or (isinstance(mvp, int) and mvp <= 25)
+                or ("rozgrywajacy" in pos_n and isinstance(mvp, int) and mvp <= 45)
+            )
+        else:
+            is_key = (
+                (isinstance(sc, int) and sc <= 55)
+                or (isinstance(mvp, int) and mvp <= 45)
+                or ("rozgrywajacy" in pos_n and isinstance(mvp, int) and mvp <= 75)
+            )
         if not is_key:
             continue
         p_norm = norm_ascii(str(cp.get("player_name") or cp.get("player_norm") or ""))
@@ -181,8 +194,18 @@ def diff_protocol_against_live_pms(
                     "score_rank": sc,
                     "mvp_rank": mvp,
                     "missed_recent_matches": int(cp.get("missed_recent_matches") or 0),
+                    "confirmation_hint": "doubtful" if is_extended_pre_cut else "confirmed",
                 }
             )
+
+    if is_extended_pre_cut:
+        missing_keys.sort(key=lambda x: min(x.get("score_rank") or 999, x.get("mvp_rank") or 999))
+        return {
+            "protocol_status": "full_squad_pre_cut",
+            "protocol_size": n_prot,
+            "missing_key_players": [],
+            "extended_missing_stars": missing_keys[:3],
+        }
 
     # Sort most impactful missing stars first
     missing_keys.sort(key=lambda x: min(x.get("score_rank") or 999, x.get("mvp_rank") or 999))

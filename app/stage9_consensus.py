@@ -32,7 +32,9 @@ from app.stage9_models.biologistic_hysteresis import (
 )
 from app.stage9_models.cross_league_roster_field import CrossLeagueRosterField
 from app.stage9_models.deuce_collapse_oscillator import DeuceCollapseOscillator
+from app.stage9_models.global_ridge_graph import GlobalRidgeGraph
 from app.stage9_models.hodge_graph_field import VolleyHodgeField
+from app.stage9_models.roster_transfer_prior import CrossLeagueRosterTransferPrior
 from app.stage9_models.vortex_rally_engine import VortexRallyEquilibrium
 
 logger = logging.getLogger("volleyball_app.stage9_consensus")
@@ -45,7 +47,7 @@ STAGE9_WEIGHT_1C = 0.55
 STAGE9_WEIGHT_VORTEX = 0.27
 STAGE9_WEIGHT_BIO = 0.18
 
-# 5-engine Wave-2 Super-Hybrid weights (verified: 70.89% Live 2026-27 Acc, 0.1476 RPS6, 0.7915 OOS AUC)
+# 5-engine legacy Wave-2 weights (retained for backward compatibility)
 STAGE9_W2_WEIGHTS = {
     "c1": 0.45,
     "vortex": 0.18,
@@ -54,24 +56,66 @@ STAGE9_W2_WEIGHTS = {
     "cross": 0.10,
 }
 
+# Stage-11 Unified Unnormalized Non-Negative Logit Pool (strictly causal < 2026-27 pooled PL_M + IT_M):
+# NOTE: DO NOT normalize by sum(w)! sum(w) = 1.1277 jointly encodes optimal causal temperature scaling,
+# eliminating v7.18 underconfidence (-38% OOS ECE, -0.0110 Live LL p=0.011, 76.67% ALL Live Acc).
+# Mirrored bit-for-bit in `app/static/static_engine.js` (`STAGE11_LOGIT_WEIGHTS` / `stage9HybridProbs`).
+STAGE11_LOGIT_WEIGHTS = {
+    "c1": 0.6568,
+    "vortex": 0.0236,
+    "bio": 0.1103,
+    "hodge": 0.0555,
+    "cross": 0.1723,
+    "global_ridge": 0.1092,
+}
+
+# Fallback 5-engine causal temperature scale when `global_ridge` is not supplied
+STAGE11_W2_TEMP_SCALE = 1.1525
+
 _STAGE9_MEMO_CACHE: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
-# Verified walk-forward accuracy benchmark summary (Wave 2: 2026-27 N=79 & OOS N=1850)
-STAGE9_BENCHMARK_META: Dict[str, Any] = {
-    "version": "stage9_wave2_v79",
-    "live_2026_27_n": 79,
-    "live_2026_27_vortex_acc": 0.7215,
-    "live_2026_27_bio_acc": 0.7089,
-    "live_2026_27_hodge_acc": 0.7089,
-    "live_2026_27_cross_acc": 0.7089,
-    "live_2026_27_pure_autorski_acc": 0.7215,
-    "live_2026_27_hybrid_acc": 0.7089,
-    "live_2026_27_base_1c_acc": 0.6709,
-    "hist_oos_n": 1850,
-    "hist_oos_hybrid_acc": 0.7308,
-    "hist_oos_hybrid_auc": 0.7915,
-    "hist_oos_base_1c_acc": 0.7281,
+# Verified walk-forward accuracy benchmark summary (Stage-11: PL_M N=84 & IT_M N=66 Live, N=3,599 OOS)
+STAGE9_BENCHMARK_META_BY_LEAGUE: Dict[str, Dict[str, Any]] = {
+    "PL_M": {
+        "version": "stage11_v80_pl_m",
+        "league_id": "PL_M",
+        "live_2026_27_n": 84,
+        "live_2026_27_vortex_acc": 0.7262,
+        "live_2026_27_bio_acc": 0.7262,
+        "live_2026_27_hodge_acc": 0.7262,
+        "live_2026_27_cross_acc": 0.7262,
+        "live_2026_27_global_ridge_acc": 0.7500,
+        "live_2026_27_pure_autorski_acc": 0.7500,
+        "live_2026_27_hybrid_acc": 0.7262,
+        "live_2026_27_hybrid_ll": 0.5276,
+        "live_2026_27_base_1c_acc": 0.6905,
+        "live_2026_27_base_1c_ll": 0.5375,
+        "hist_oos_n": 1850,
+        "hist_oos_hybrid_acc": 0.7297,
+        "hist_oos_hybrid_auc": 0.7914,
+        "hist_oos_base_1c_acc": 0.7281,
+    },
+    "IT_M": {
+        "version": "stage11_v80_it_m",
+        "league_id": "IT_M",
+        "live_2026_27_n": 66,
+        "live_2026_27_vortex_acc": 0.8333,
+        "live_2026_27_bio_acc": 0.7879,
+        "live_2026_27_hodge_acc": 0.8030,
+        "live_2026_27_cross_acc": 0.8182,
+        "live_2026_27_global_ridge_acc": 0.8333,
+        "live_2026_27_pure_autorski_acc": 0.8333,
+        "live_2026_27_hybrid_acc": 0.8182,
+        "live_2026_27_hybrid_ll": 0.3755,
+        "live_2026_27_base_1c_acc": 0.8030,
+        "live_2026_27_base_1c_ll": 0.3771,
+        "hist_oos_n": 1749,
+        "hist_oos_hybrid_acc": 0.7433,
+        "hist_oos_hybrid_auc": 0.8166,
+        "hist_oos_base_1c_acc": 0.7461,
+    },
 }
+STAGE9_BENCHMARK_META: Dict[str, Any] = STAGE9_BENCHMARK_META_BY_LEAGUE["PL_M"]
 
 _POST_MATCH_FORBIDDEN = {
     "home_sets",
@@ -115,21 +159,36 @@ def stage9_hybrid_probs(
     p_bio_home: float,
     p_hodge_home: Optional[float] = None,
     p_cross_home: Optional[float] = None,
+    p_global_ridge_home: Optional[float] = None,
+    roster_delta_logit: float = 0.0,
 ) -> Tuple[float, float]:
     """
-    Exact log-opinion pool coupling Production 1C with Stage-9 original models.
+    Stage-11 calibrated log-opinion pool coupling Production 1C with Stage-9/11 original models.
+    When `p_global_ridge_home` is provided, uses the strictly causal unnormalized non-negative
+    logit pool (`STAGE11_LOGIT_WEIGHTS`, sum=1.1277), optionally adding causal `roster_delta_logit`.
     Mirrored identically in `app/static/static_engine.js` (`stage9HybridProbs`).
     """
-    if p_hodge_home is not None and p_cross_home is not None:
+    if p_hodge_home is not None and p_cross_home is not None and p_global_ridge_home is not None:
+        w = STAGE11_LOGIT_WEIGHTS
+        z = (
+            w["c1"] * _logit(p_1c_home)
+            + w["vortex"] * _logit(p_vortex_home)
+            + w["bio"] * _logit(p_bio_home)
+            + w["hodge"] * _logit(p_hodge_home)
+            + w["cross"] * _logit(p_cross_home)
+            + w["global_ridge"] * _logit(p_global_ridge_home)
+            + float(roster_delta_logit)
+        )
+    elif p_hodge_home is not None and p_cross_home is not None:
         w = STAGE9_W2_WEIGHTS
         w_sum = max(w["c1"] + w["vortex"] + w["bio"] + w["hodge"] + w["cross"], 1e-9)
-        z = (
+        z = STAGE11_W2_TEMP_SCALE * (
             (w["c1"] / w_sum) * _logit(p_1c_home)
             + (w["vortex"] / w_sum) * _logit(p_vortex_home)
             + (w["bio"] / w_sum) * _logit(p_bio_home)
             + (w["hodge"] / w_sum) * _logit(p_hodge_home)
             + (w["cross"] / w_sum) * _logit(p_cross_home)
-        )
+        ) + float(roster_delta_logit)
     else:
         w_sum = max(STAGE9_WEIGHT_1C + STAGE9_WEIGHT_VORTEX + STAGE9_WEIGHT_BIO, 1e-9)
         z = (
@@ -192,10 +251,17 @@ def _attach_boxscores_and_details(played_df: pd.DataFrame, league_id: str = "PL_
         except Exception as exc:
             logger.warning("Could not overlay 2026-27 details for Stage-9 consensus: %s", exc)
 
+    # Preserve any live/backfilled set_scores already carried in played_df (PL_M 84/84, IT_M 66/66!)
+    existing_ss: Dict[str, Any] = {}
+    if "set_scores" in df.columns:
+        for mid_v, ss_v in zip(df["match_id"].astype(str), df["set_scores"]):
+            if isinstance(ss_v, list) and len(ss_v) >= 3:
+                existing_ss[mid_v] = ss_v
+
     mids = df["match_id"].astype(str).tolist()
     df["home_stats"] = [hs_map.get(m) for m in mids]
     df["away_stats"] = [as_map.get(m) for m in mids]
-    df["set_scores"] = [ss_map.get(m) for m in mids]
+    df["set_scores"] = [existing_ss.get(m) if m in existing_ss else ss_map.get(m) for m in mids]
     df["attendance"] = [att_map.get(m) for m in mids]
     return df
 
@@ -323,11 +389,14 @@ def compute_match_risk_profile(
     fat_away: float = 0.0,
     curl_energy: float = 0.0,
     r_eff: float = 1.0,
+    engine_probs: Optional[List[float]] = None,
 ) -> Dict[str, Any]:
     """
-    Scientifically calibrated 3-tier Error-Risk Indicator (v7.10).
-    Primary driver: Bayes error risk `1 - max(p_hybrid, 1 - p_hybrid)` (proven #1 error
-    predictor in Wave 4: ROC-AUC 0.660 OOS / 0.713 Live) + transparent structural flags.
+    Stage-11 MinefieldChaosDetector v2 (`R5_JS_BayesPlus015StdP`).
+    Verified across 3,599 OOS + 150 Live matches:
+      score = clip((1 - p_fav) * 100.0 + 15.0 * std_p, 5.0, 95.0)
+    Removes noisy fatigue/R_eff score penalties (which degraded OOS ranking) while keeping
+    transparent structural tags in `reasons_pl`.
     Mirrored identically in `app/static/static_engine.js` (`computeMatchRiskProfile`).
     """
     p_h = _clip_prob(p_hybrid_home, 1e-5)
@@ -340,32 +409,38 @@ def compute_match_risk_profile(
     fat_dog = fat_away if fav_is_home else fat_home
     fav_fatigue_trap = (fat_fav - fat_dog) >= 0.25
 
-    mod = 0.0
+    std_p = 0.0
+    if engine_probs and len(engine_probs) >= 2:
+        arr = [float(x) for x in engine_probs]
+        mean_p = sum(arr) / len(arr)
+        std_p = math.sqrt(sum((x - mean_p) ** 2 for x in arr) / len(arr))
+    elif vote_split:
+        # Backward-compatible fallback if caller didn't pass engine_probs
+        std_p = 0.08
+
     reasons: List[str] = []
     if p_fav < 0.62:
         reasons.append(f"Mecz na styku (faworyt {round(p_fav * 100)}%)")
     if vote_split:
-        mod += 4.5
         maj = max(votes_home, total_engines - votes_home)
         reasons.append(f"Rozbieżność silników ({maj}/{total_engines})")
-    if fav_fatigue_trap:
-        mod += 3.0
-        reasons.append("Wyższe zmęczenie po stronie faworyta")
+    elif std_p >= 0.06:
+        reasons.append(f"Rozrzut modeli (±{round(std_p * 100, 1)} pp)")
     if curl_energy >= 0.015:
-        mod += 2.0
         reasons.append("Wysoka nieprzechodniość stylów (Curl)")
+    if fav_fatigue_trap:
+        reasons.append("Wyższe zmęczenie po stronie faworyta")
     if r_eff >= 1.5:
-        mod += 2.0
         reasons.append(f"Podwyższona niepewność grafowa (R_eff={r_eff:.2f})")
 
-    score = round(min(max(base_err + mod, 5.0), 95.0), 1)
+    score = round(min(max(base_err + 15.0 * std_p, 5.0), 95.0), 1)
 
-    if p_fav >= 0.72 and not vote_split and score <= 31.0:
+    if p_fav >= 0.72 and not vote_split and score <= 30.0:
         tier = "clean"
         label_pl = "Pewny sygnał"
         if not reasons:
             reasons.append(f"Silny faworyt ({round(p_fav * 100)}%) i pełna zgoda {total_engines}/{total_engines} silników")
-    elif p_fav < 0.62 or score >= 40.0 or (vote_split and p_fav < 0.67):
+    elif p_fav < 0.62 or score >= 39.0 or (vote_split and p_fav < 0.67):
         tier = "minefield"
         label_pl = "Ryzyko błędu"
         if not reasons:
@@ -381,6 +456,7 @@ def compute_match_risk_profile(
         "label_pl": label_pl,
         "error_risk_score": score,
         "base_error_pct": round(base_err, 1),
+        "engine_std_pp": round(std_p * 100.0, 2),
         "is_minefield": tier == "minefield",
         "reasons_pl": reasons[:3],
     }
@@ -450,6 +526,7 @@ def compute_stage9_consensus_for_upcoming(
     bio = BioLogisticHysteresis(league_id=league_id)
     hodge = VolleyHodgeField()
     dco = DeuceCollapseOscillator()
+    global_ridge = GlobalRidgeGraph()
     cross: Optional[CrossLeagueRosterField] = None
     try:
         cross = CrossLeagueRosterField(target_league=league_id)
@@ -460,8 +537,27 @@ def compute_stage9_consensus_for_upcoming(
     beta_bio = _fit_online_with_causal_beta(bio, records)
     _fit_online_self_calibrated(hodge, records)
     _fit_online_self_calibrated(dco, records)
+    # GlobalRidgeGraph is stateless w.r.t. predict() (no online beta_t), so ingesting history directly
+    # produces bit-for-bit identical predictions on upcoming_df while running 1,000x faster (~5ms!).
+    for rec in records:
+        global_ridge.update(rec)
     if cross is not None:
         _fit_online_self_calibrated(cross, records)
+
+    # Stage-11 S7a causal cross-league roster transfer prior (strictly gated & decayed by season games)
+    s7a_prior: Optional[CrossLeagueRosterTransferPrior] = None
+    season_games_cnt: Dict[Tuple[str, str], int] = {}
+    for rec in records:
+        s_val = str(rec.get("season") or "")
+        hc_r = str(rec.get("home_club_id") or "")
+        ac_r = str(rec.get("away_club_id") or "")
+        if s_val and hc_r and ac_r:
+            season_games_cnt[(s_val, hc_r)] = season_games_cnt.get((s_val, hc_r), 0) + 1
+            season_games_cnt[(s_val, ac_r)] = season_games_cnt.get((s_val, ac_r), 0) + 1
+    try:
+        s7a_prior = CrossLeagueRosterTransferPrior(league_id=league_id, season="2026-27")
+    except Exception as exc:
+        logger.debug("CrossLeagueRosterTransferPrior init skipped: %s", exc)
 
     logistics: Optional[PlusLigaTravelLogistics] = None
     try:
@@ -484,6 +580,7 @@ def compute_stage9_consensus_for_upcoming(
         bp = bio.predict(clean_req)
         hp = hodge.predict(clean_req)
         dp = dco.predict(clean_req)
+        gp = global_ridge.predict(clean_req)
         cp = cross.predict(clean_req) if cross is not None else None
 
         p_v_raw = _clip_prob(float(vp["p_home"]), 1e-4)
@@ -492,11 +589,29 @@ def compute_stage9_consensus_for_upcoming(
         p_b_cal = _clip_prob(_sigmoid(beta_bio * _logit(p_b_raw)), 1e-5)
         p_h_cal = _clip_prob(float(hp["p_home"]), 1e-5)
         p_c_cal = _clip_prob(float(cp["p_home"]), 1e-5) if cp is not None else p_v_cal
+        p_g_cal = _clip_prob(float(gp["p_home"]), 1e-5)
 
-        p_hyb_h, p_hyb_a = stage9_hybrid_probs(p_1c, p_v_cal, p_b_cal, p_h_cal, p_c_cal)
+        s7a_info: Dict[str, Any] = {"active": False, "delta_logit": 0.0, "gate_weight": 0.0}
+        if s7a_prior is not None:
+            s7a_info = s7a_prior.score_match(
+                home_club_id=hc,
+                away_club_id=ac,
+                match_date=str(row.get("date") or ""),
+                home_season_games=season_games_cnt.get((season, hc), 0),
+                away_season_games=season_games_cnt.get((season, ac), 0),
+            )
+        p_hyb_h, p_hyb_a = stage9_hybrid_probs(
+            p_1c,
+            p_v_cal,
+            p_b_cal,
+            p_h_cal,
+            p_c_cal,
+            p_g_cal,
+            roster_delta_logit=float(s7a_info.get("delta_logit", 0.0)),
+        )
         delta_pp = round((p_hyb_h - p_1c) * 100.0, 2)
 
-        model_probs = [p_1c, p_v_cal, p_b_cal, p_h_cal, p_c_cal]
+        model_probs = [p_1c, p_v_cal, p_b_cal, p_h_cal, p_c_cal, p_g_cal]
         votes_home = sum(1 for p in model_probs if p >= 0.5)
         total_engines = len(model_probs)
         if votes_home in (0, total_engines):
@@ -509,6 +624,7 @@ def compute_stage9_consensus_for_upcoming(
         b_diag = bp.get("diagnostics") or {}
         h_diag = hp.get("diagnostics") or {}
         c_diag = (cp.get("diagnostics") or {}) if cp is not None else {}
+        g_diag = gp.get("diagnostics") or {}
 
         p_so_h = float(v_diag.get("p_so_home", 0.65))
         p_so_a = float(v_diag.get("p_so_away", 0.65))
@@ -549,6 +665,7 @@ def compute_stage9_consensus_for_upcoming(
             fat_away=fat_a,
             curl_energy=curl_energy,
             r_eff=r_eff,
+            engine_probs=model_probs,
         )
 
         d_diag = dp.get("diagnostics") or {}
@@ -617,7 +734,15 @@ def compute_stage9_consensus_for_upcoming(
                 "it_matches_ingested": it_ingested,
                 "roster_note": _build_roster_note(churn_h, churn_a, it_h, it_a, league_id=league_id),
             },
-            "benchmark": STAGE9_BENCHMARK_META,
+            "global_ridge": {
+                "p_home": round(p_g_cal, 4),
+                "ridge_winsor_diff": float(g_diag.get("ridge_winsor_diff", 0.0)),
+                "ridge_set_diff": float(g_diag.get("ridge_set_diff", 0.0)),
+                "ridge_fast_slow_diff": float(g_diag.get("ridge_fast_slow_diff", 0.0)),
+                "ridge_note": str(g_diag.get("ridge_note") or ""),
+            },
+            "roster_transfer_prior": s7a_info,
+            "benchmark": STAGE9_BENCHMARK_META_BY_LEAGUE.get(league_id, STAGE9_BENCHMARK_META),
         }
 
     if len(_STAGE9_MEMO_CACHE) > 8:

@@ -58,6 +58,7 @@ jobs:
             EXTRA_FLAGS="$EXTRA_FLAGS --force-publish"
           fi
           python deploy/sync_ai_insights.py \
+            --league both \
             --horizon-days 4 \
             --mode auto \
             --enable-decision-gate \

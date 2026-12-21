@@ -195,7 +195,7 @@ class AiSourceItem(BaseModel):
     published_at_utc: Optional[str] = None
     source_tier: Literal["tier1", "tier2", "banned"] = "tier2"
     retrieved_via: str = "rss"
-    snippet: str = Field(default="", max_length=500)
+    snippet: str = Field(default="", max_length=2400)
 
 
 class AiLlmExtractionPayload(BaseModel):
@@ -227,6 +227,9 @@ class AiMatchInsightRecord(BaseModel):
     model_name: str = "deterministic_fallback"
     confidence: Literal["low", "medium", "high"] = "medium"
     ai_lambda_applied: float = 1.0
+    ai_lambda_hard: float = 1.0
+    ai_lambda_soft: float = 1.0
+    reasoning_passes: int = 1
     raw_delta_logit: float = 0.0
     effective_delta_logit: float = 0.0
     delta_hca_logit: float = 0.0

@@ -65,6 +65,69 @@ _INJURY_RE = re.compile(r"(kontuzj|uraz|chor[oy]b|absencj|nieobecn|nie zagra|zab
 # ── Storage ────────────────────────────────────────────────────────────────
 
 
+DEFAULT_IT_POST_MATCH_RECAPS_PATH = DEFAULT_POST_MATCH_RECAPS_PATH.parent / "post_match_recaps_it_m_2026_27.jsonl"
+
+
+def build_team_recap_memory(
+    recaps_by_match: Dict[str, Dict[str, Any]],
+    *,
+    home_club_id: str,
+    away_club_id: str,
+    home_team: str,
+    away_team: str,
+) -> str:
+    """
+    Stage-11 Recap Memory: summarize each team's recent post-match recap residuals & variance profile
+    (actual minus expected 1C wins, tiebreak/close-set variance ratio, last-5 verdicts) as concise
+    factual context for Gemini narrative & uncertainty warnings (NEVER double-counted in logit!).
+    """
+    if not recaps_by_match:
+        return ""
+    lines: List[str] = []
+    recs_sorted = sorted(
+        recaps_by_match.values(),
+        key=lambda r: (str(r.get("date") or ""), str(r.get("match_id") or "")),
+    )
+    for cid, tname in ((home_club_id, home_team), (away_club_id, away_team)):
+        team_recs = [
+            r for r in recs_sorted
+            if str(r.get("home_club_id") or "") == cid or str(r.get("away_club_id") or "") == cid
+        ]
+        if not team_recs:
+            continue
+        actual_w = 0.0
+        exp_w = 0.0
+        n_tb = 0
+        n_var_miss = 0
+        n_real_miss = 0
+        verdicts: List[str] = []
+        for r in team_recs:
+            is_h = str(r.get("home_club_id") or "") == cid
+            hs = int(r.get("home_sets", 0) or 0)
+            as_ = int(r.get("away_sets", 0) or 0)
+            if hs + as_ == 5:
+                n_tb += 1
+            won = (hs > as_) if is_h else (as_ > hs)
+            actual_w += 1.0 if won else 0.0
+            ph = float(r.get("p_home_prematch") or (r.get("forecast") or {}).get("p_home") or 0.5)
+            exp_w += ph if is_h else (1.0 - ph)
+            v_code = str(r.get("verdict") or "")
+            verdicts.append(v_code)
+            lesson = str((r.get("lesson") or {}).get("type") or r.get("lesson_type") or "")
+            if v_code in ("surprise", "upset"):
+                if lesson == "variance":
+                    n_var_miss += 1
+                elif lesson == "real_shift":
+                    n_real_miss += 1
+        resid = actual_w - exp_w
+        last5 = ", ".join(verdicts[-5:])
+        lines.append(
+            f"- {short_team(tname)} (n={len(team_recs)}): residual wygranych {resid:+.2f} W vs 1C "
+            f"| tie-breaki {n_tb}/{len(team_recs)} | wpadki: wariancja={n_var_miss}, zmiana_sily={n_real_miss} | ost.5: [{last5}]"
+        )
+    return "\n".join(lines)
+
+
 def read_post_match_recaps_latest(path: Path = DEFAULT_POST_MATCH_RECAPS_PATH) -> Dict[str, Dict[str, Any]]:
     """Latest stored (enriched) recap record per `match_id`."""
     if not path.exists():

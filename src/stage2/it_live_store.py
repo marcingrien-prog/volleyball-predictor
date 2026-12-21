@@ -50,7 +50,7 @@ IT_M_2026_27_DEFAULT_CLUBS: Dict[str, str] = {
     "it_m_pallavolo_padova": "Sonepar Padova",
     "it_m_top_volley_latina_cisterna_volley": "Cisterna Volley",
     "it_m_cuneo_volley": "MA Acqua S.Bernardo Cuneo",
-    "it_m_m_g_grottazzolina": "Yuasa Battery Grottazzolina",
+    "it_m_tinet_prata_di_pordenone": "Tinet Prata di Pordenone",
 }
 
 # Friendly Italian aliases -> canonical IT_M club_ids
@@ -79,6 +79,10 @@ IT_M_2026_27_ALIASES: Dict[str, str] = {
     "cisterna": "it_m_top_volley_latina_cisterna_volley",
     "latina": "it_m_top_volley_latina_cisterna_volley",
     "cuneo": "it_m_cuneo_volley",
+    "prata": "it_m_tinet_prata_di_pordenone",
+    "pordenone": "it_m_tinet_prata_di_pordenone",
+    "tinet": "it_m_tinet_prata_di_pordenone",
+    "prata di pordenone": "it_m_tinet_prata_di_pordenone",
     "grottazzolina": "it_m_m_g_grottazzolina",
     "yuasa": "it_m_m_g_grottazzolina",
     "taranto": "it_m_prisma_taranto_volley",
@@ -437,6 +441,7 @@ def load_it_m_with_live_overlay(
             "total_sets": float(hs + as_),
             "winner": parsed["winner"],
             "match_format": "bo5",
+            "set_scores": parsed["set_scores_parsed"] if parsed["set_scores_valid"] else None,
             "set_scores_valid": bool(parsed["set_scores_valid"]),
             "home_points_est": parsed["home_points_est"],
             "away_points_est": parsed["away_points_est"],
@@ -456,6 +461,8 @@ def load_it_m_with_live_overlay(
 
     if new_played_rows:
         add_df = pd.DataFrame(new_played_rows)
+        if "set_scores" not in played.columns:
+            played["set_scores"] = None
         for col in played.columns:
             if col not in add_df.columns:
                 add_df[col] = np.nan

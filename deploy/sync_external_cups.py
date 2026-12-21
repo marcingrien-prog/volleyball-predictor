@@ -35,7 +35,10 @@ from app.external_data_store import (
 )
 from app.persistence import LivePersistenceSync
 from deploy.sync_plusliga_live import _SimpleTableParser, fetch_html
+from src.stage2.it_live_store import IT_M_2026_27_DEFAULT_CLUBS
 from src.stage2.live_store import DEFAULT_LIVE_RESULTS_PATH, load_pl_m_with_live_overlay
+
+DEFAULT_IT_EXTERNAL_CUPS_PATH = DEFAULT_EXTERNAL_CUPS_PATH.parent / "external_cups_it_m_2026_27.jsonl"
 
 SIATKA_EU_URL = "https://siatka.org/wyniki/europejskie-puchary/"
 SIATKA_PP_URL = "https://siatka.org/wyniki/puchar-polski/"
@@ -312,9 +315,15 @@ def sync_external_cups(
     cups_path: Path = DEFAULT_EXTERNAL_CUPS_PATH,
     live_path: Path = DEFAULT_LIVE_RESULTS_PATH,
     dry_run: bool = False,
+    league_id: str = "PL_M",
 ) -> int:
-    _, _, overlay_info = load_pl_m_with_live_overlay(live_path)
-    club_map: Dict[str, str] = overlay_info["club_map"]
+    if league_id == "IT_M":
+        club_map = dict(IT_M_2026_27_DEFAULT_CLUBS)
+        if cups_path == DEFAULT_EXTERNAL_CUPS_PATH:
+            cups_path = DEFAULT_IT_EXTERNAL_CUPS_PATH
+    else:
+        _, _, overlay_info = load_pl_m_with_live_overlay(live_path)
+        club_map = overlay_info["club_map"]
     alias_map = {cid: build_club_aliases(cid, cname) for cid, cname in club_map.items()}
 
     existing = read_external_cups_latest(cups_path)
@@ -353,19 +362,20 @@ def sync_external_cups(
         except Exception as exc:
             print(f"[CUPS] Ostrzezenie CEV ({comp}): {exc}")
 
-    # 2. Secondary fallback: siatka.org (Puchar Polski + EU backup)
-    for url, comp in ((SIATKA_EU_URL, "CEV_EU"), (SIATKA_PP_URL, "PUCHAR_POLSKI")):
-        try:
-            html = fetch_html(url, timeout=18)
-            parsed = parse_siatka_cup_tables(
-                html,
-                competition=comp,
-                source_url=url,
-                club_alias_map=alias_map,
-            )
-            found.extend(parsed)
-        except Exception as exc:
-            print(f"[CUPS] Ostrzezenie ({comp}): {exc}")
+    # 2. Secondary fallback: siatka.org (Puchar Polski + EU backup, PL_M only)
+    if league_id == "PL_M":
+        for url, comp in ((SIATKA_EU_URL, "CEV_EU"), (SIATKA_PP_URL, "PUCHAR_POLSKI")):
+            try:
+                html = fetch_html(url, timeout=18)
+                parsed = parse_siatka_cup_tables(
+                    html,
+                    competition=comp,
+                    source_url=url,
+                    club_alias_map=alias_map,
+                )
+                found.extend(parsed)
+            except Exception as exc:
+                print(f"[CUPS] Ostrzezenie ({comp}): {exc}")
 
     # Deduplicate discovered records before diffing
     found_dedup = {r["cup_match_key"]: r for r in found}

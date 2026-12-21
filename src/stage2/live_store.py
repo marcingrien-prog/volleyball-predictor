@@ -388,6 +388,8 @@ def load_pl_m_with_live_overlay(
     played, sched, club_map = load_pl_m_base_frames()
 
     # 0. Apply immutable set_scores backfill overlay for 2026-27 played matches (never mutates parquet!)
+    if "set_scores" not in played.columns:
+        played["set_scores"] = None
     bf_path = backfill_path if backfill_path is not None else (live_path.parent / "live_set_scores_backfill_2026_27.jsonl")
     backfill_applied = 0
     if bf_path.exists():
@@ -401,8 +403,6 @@ def load_pl_m_with_live_overlay(
                 rec_bf = bf_by_id.get(mid)
                 if not rec_bf or not rec_bf.get("set_scores"):
                     continue
-                if bool(played.at[idx, "set_scores_valid"]):
-                    continue
                 try:
                     hs = int(played.at[idx, "home_sets"])
                     as_ = int(played.at[idx, "away_sets"])
@@ -410,13 +410,15 @@ def load_pl_m_with_live_overlay(
                 except Exception:
                     continue
                 if parsed_bf["set_scores_valid"]:
-                    played.at[idx, "set_scores_valid"] = True
-                    played.at[idx, "home_points_est"] = parsed_bf["home_points_est"]
-                    played.at[idx, "away_points_est"] = parsed_bf["away_points_est"]
-                    played.at[idx, "home_point_share"] = parsed_bf["home_point_share"]
-                    played.at[idx, "total_points_true"] = parsed_bf["total_points_true"]
-                    played.at[idx, "points_source"] = "set_scores"
-                    backfill_applied += 1
+                    played.at[idx, "set_scores"] = parsed_bf["set_scores_parsed"]
+                    if not bool(played.at[idx, "set_scores_valid"]):
+                        played.at[idx, "set_scores_valid"] = True
+                        played.at[idx, "home_points_est"] = parsed_bf["home_points_est"]
+                        played.at[idx, "away_points_est"] = parsed_bf["away_points_est"]
+                        played.at[idx, "home_point_share"] = parsed_bf["home_point_share"]
+                        played.at[idx, "total_points_true"] = parsed_bf["total_points_true"]
+                        played.at[idx, "points_source"] = "set_scores"
+                        backfill_applied += 1
 
     records = read_live_records(live_path)
     if not records:
@@ -559,6 +561,7 @@ def load_pl_m_with_live_overlay(
             "total_sets": float(hs + as_),
             "winner": parsed["winner"],
             "match_format": "bo5",
+            "set_scores": parsed["set_scores_parsed"] if parsed["set_scores_valid"] else None,
             "set_scores_valid": bool(parsed["set_scores_valid"]),
             "home_points_est": parsed["home_points_est"],
             "away_points_est": parsed["away_points_est"],
