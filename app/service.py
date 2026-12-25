@@ -381,6 +381,8 @@ class VolleyballAppService:
                 "last5": list(reversed(last5)),
             }
 
+        # Store chronological 2026-27 played slice for momentum sparkline trends
+        self._s26_played_df = s26.copy()
         # Official league table rank (points -> wins -> set_ratio with sa==0 -> inf)
         ordered_table = sorted(
             team_stats.values(),
@@ -877,8 +879,13 @@ class VolleyballAppService:
 
     def _ratings_lookup(self) -> Dict[str, Dict[str, Any]]:
         assert self._ratings_df is not None
+        from app.league_common import compute_club_momentum_trends
+
+        recs = self._ratings_df.to_dict(orient="records")
+        final_r = {str(r["club_id"]): float(r["rating"]) for r in recs}
+        trends = compute_club_momentum_trends(getattr(self, "_s26_played_df", None), final_r, max_points=10)
         out: Dict[str, Dict[str, Any]] = {}
-        for r in self._ratings_df.to_dict(orient="records"):
+        for r in recs:
             cid = str(r["club_id"])
             extra = self._team_stats.get(cid, {})
             out[cid] = {
@@ -898,6 +905,7 @@ class VolleyballAppService:
                 "away_record": extra.get("away_record", "0-0"),
                 "form": extra.get("form", []),
                 "last5": extra.get("last5", []),
+                "rating_trend": trends.get(cid, [_r(r["rating"], 1)]),
                 "box_stats": self._team_box_stats.get(cid),
             }
         return out

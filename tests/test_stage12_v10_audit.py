@@ -359,20 +359,38 @@ def test_pwa_v10_6file_integrity_and_csp_safety():
     sw = (PROJECT_ROOT / "app" / "static" / "sw.js").read_text(encoding="utf-8")
     appjs = (PROJECT_ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
     uijs = (PROJECT_ROOT / "app" / "static" / "ui_components.js").read_text(encoding="utf-8")
+    css = (PROJECT_ROOT / "app" / "static" / "styles.css").read_text(encoding="utf-8")
     man = (PROJECT_ROOT / "app" / "static" / "manifest.webmanifest").read_text(encoding="utf-8")
     mcw = PROJECT_ROOT / "app" / "static" / "mc_worker.js"
+    mcw_txt = mcw.read_text(encoding="utf-8")
 
     assert mcw.exists()
-    assert "?v=10.0" in idx
-    assert 'CACHE_NAME = "plusliga-oled-v10.0"' in sw
-    assert "/static/mc_worker.js?v=10.0" in sw
+    assert "?v=11.0" in idx
+    assert 'CACHE_NAME = "plusliga-oled-v11.0"' in sw
+    assert "/static/mc_worker.js?v=11.0" in sw
     assert "icon-512.png" not in sw  # Stripped 396KB icon from initial SW precache!
-    assert 'BUNDLE_VERSION = "10.0"' in appjs
-    assert 'ASSET_VERSION = "10.0"' in uijs
-    assert "?v=10.0" in man
+    assert 'BUNDLE_VERSION = "11.0"' in appjs
+    assert 'ASSET_VERSION = "11.0"' in uijs
+    assert "?v=11.0" in man
 
-    # CSP hygiene: zero inline onerror= handlers in ui_components.js
+    # v11.0 Visual Overhaul integrity checks
+    assert "theme-icon-carbon" in idx
+    assert 'data-theme="carbon"' in css
+    assert 'data-league="IT_M"' in css
+    assert "background-attachment: fixed" not in css
+    assert "renderEngineSpectrumSvg" in uijs and "renderEngineSpectrumSvg" in appjs
+    assert "renderFormSparklineSvg" in uijs and "renderFormSparklineSvg" in appjs
+    assert "renderMiniSparklineSvg" in uijs and "renderMiniSparklineSvg" in appjs
+    assert "renderTacticalAdvantageZones" in uijs and "renderTacticalAdvantageZones" in appjs
+    assert "renderPlayoffBracketSvg" in uijs and "renderPlayoffBracketSvg" in appjs
+    assert "matchday-carousel" in appjs and "mc-versus" in appjs and "recap-scoreboard" in appjs
+    assert "bracket" in mcw_txt and "qfPairs" in mcw_txt and "champion" in mcw_txt
+
+    # CSP hygiene: zero inline onerror= or onclick= handlers in ui_components.js & index.html
     assert "onerror=" not in uijs
+    assert "onclick=" not in uijs
+    assert "onerror=" not in idx
+    assert "onclick=" not in idx
     # No dead removed modal bindings in app.js
     assert "btn-closing-save" not in appjs
     assert "btn-logbet-confirm" not in appjs
@@ -393,4 +411,26 @@ def test_pwa_v10_6file_integrity_and_csp_safety():
         "it_m_cuneo_volley.png",
         "it_m_tinet_prata_di_pordenone.png",
     ):
-        assert f"/static/logos/{club_logo}?v=10.0" in sw
+        assert f"/static/logos/{club_logo}?v=11.0" in sw
+
+
+def test_v11_club_rating_trend_telemetry_pl_and_it():
+    with TestClient(fastapi_app) as client:
+        r_pl = client.get("/api/bootstrap?league=PL_M")
+        assert r_pl.status_code == 200
+        pl_boot = r_pl.json()
+    pl_ratings = pl_boot.get("ratings") or []
+    assert len(pl_ratings) >= 12
+    # Every club with played matches exposes a rating_trend ending at its live rating
+    for r in pl_ratings:
+        tr = r.get("rating_trend")
+        assert isinstance(tr, list) and len(tr) >= 2
+        assert abs(float(tr[-1]) - float(r["rating"])) <= 0.6
+
+    it_boot = build_it_m_bootstrap()
+    it_ratings = it_boot.get("ratings") or []
+    assert len(it_ratings) >= 10
+    for r in it_ratings:
+        tr = r.get("rating_trend")
+        assert isinstance(tr, list) and len(tr) >= 2
+        assert abs(float(tr[-1]) - float(r["rating"])) <= 0.6

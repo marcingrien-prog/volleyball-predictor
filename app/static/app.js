@@ -6,7 +6,7 @@
 import {
   StaticVolleyballEngine,
   ouLineDensity,
-} from "./static_engine.js?v=10.0";
+} from "./static_engine.js?v=11.0";
 import {
   getClubMeta,
   shortClubName,
@@ -23,10 +23,17 @@ import {
   renderGhostCrest,
   renderAccuracyRingSvg,
   resolveMatchPalette,
-} from "./ui_components.js?v=10.0";
-import { runCorrelatedMonteCarlo } from "./mc_worker.js?v=10.0";
+  formatCountdownPL,
+  renderSkeletonCards,
+  renderEngineSpectrumSvg,
+  renderFormSparklineSvg,
+  renderMiniSparklineSvg,
+  renderTacticalAdvantageZones,
+  renderPlayoffBracketSvg,
+} from "./ui_components.js?v=11.0";
+import { runCorrelatedMonteCarlo } from "./mc_worker.js?v=11.0";
 
-const BUNDLE_VERSION = "10.0";
+const BUNDLE_VERSION = "11.0";
 let staticEngine = null;
 const staticEnginesByLeague = { PL_M: null, IT_M: null };
 
@@ -191,20 +198,28 @@ function showToast(msg, isError = false) {
 }
 
 function applyTheme(theme) {
-  const t = theme === "light" ? "light" : "dark";
+  const t = theme === "light" ? "light" : theme === "carbon" ? "carbon" : "dark";
   state.theme = t;
   document.documentElement.dataset.theme = t;
   try {
     localStorage.setItem("pl_theme", t);
   } catch {}
   const metaTheme = document.querySelector('meta[name="theme-color"]');
-  if (metaTheme) metaTheme.setAttribute("content", t === "light" ? "#0F172A" : "#050811");
-  const sun = document.getElementById("theme-icon-sun");
-  const moon = document.getElementById("theme-icon-moon");
-  if (sun && moon) {
-    sun.classList.toggle("hidden", t === "light");
-    moon.classList.toggle("hidden", t !== "light");
+  if (metaTheme) {
+    metaTheme.setAttribute("content", t === "light" ? "#0F172A" : t === "carbon" ? "#0B0D11" : "#050811");
   }
+  const moon = document.getElementById("theme-icon-moon");
+  const carbon = document.getElementById("theme-icon-carbon");
+  const sun = document.getElementById("theme-icon-sun");
+  if (moon && carbon && sun) {
+    moon.classList.toggle("hidden", t !== "dark");
+    carbon.classList.toggle("hidden", t !== "carbon");
+    sun.classList.toggle("hidden", t !== "light");
+  }
+}
+
+function applyLeagueIdentity(lg) {
+  document.documentElement.dataset.league = lg === "IT_M" ? "IT_M" : "PL_M";
 }
 
 async function ensureStaticEngine(forceReload = false, league = state.activeLeague) {
@@ -327,8 +342,13 @@ let _bootstrapSeq = 0;
 async function loadBootstrap(silent = false, forceReload = false) {
   const seq = ++_bootstrapSeq;
   const reqLeague = state.activeLeague;
+  applyLeagueIdentity(reqLeague);
   const refreshBtn = document.getElementById("btn-refresh");
   refreshBtn.classList.add("spin");
+  if (!state.bootstrap) {
+    const listEl = document.getElementById("matches-list");
+    if (listEl) listEl.innerHTML = renderSkeletonCards(4);
+  }
   try {
     if (forceReload) state.recaps = null;
     const data = await apiFetch(`/api/bootstrap?league=${encodeURIComponent(reqLeague)}`, { forceReload });
@@ -392,7 +412,7 @@ async function openMatchDetail(matchId, pushHist = true) {
   updateViewVisibility();
 
   const container = document.getElementById("detail-content");
-  container.innerHTML = `<div class="empty-state">Ładowanie pełnych statystyk i prognoz 1C...</div>`;
+  container.innerHTML = renderSkeletonCards(3);
 
   const reqId = matchId;
   try {
@@ -718,70 +738,108 @@ function renderMatchesView() {
     }
   }
 
-  // Optional Broadcast Featured "HIT KOLEJKI" card at top of unfiltered list
-  let featuredHtml = "";
-  let featuredId = null;
+  const ratingsByClub = new Map((state.bootstrap.ratings || []).map((r) => [r.club_id, r]));
+  const renderMiniForm = (clubId) => {
+    const form = ratingsByClub.get(clubId)?.form || [];
+    if (!form.length) return "";
+    return `<span class="mc-mini-form" aria-label="Forma ostatnich ${form.length} meczów">${form
+      .slice(-5)
+      .map((f) => `<span class="mc-fdot ${f === "W" ? "W" : "L"}"></span>`)
+      .join("")}</span>`;
+  };
+
+  // Horizontal Swipeable Spotlight Carousel ("NAJWAŻNIEJSZE STARCIA") in true club colors
+  let carouselHtml = "";
   if (state.matchFilter === "all" && !state.matchSearch.trim() && filtered.length >= 2) {
-    const featured = filtered.slice(0, 14).find((m) => m.is_hit) || null;
-    if (featured) {
-      featuredId = featured.match_id;
-      const { badge, useAi, pH, pA, pRawH } = getCardProbs(featured);
-      const { homeColor: fCH, awayColor: fCA, hMeta, aMeta } = resolveMatchPalette(
-        featured.home_club_id,
-        featured.home_team,
-        featured.away_club_id,
-        featured.away_team
-      );
-      const favIsHome = pH >= pA;
-      const favPct = Math.round(Math.max(pH, pA) * 100);
-      const favCode = favIsHome ? hMeta.code : aMeta.code;
-      const aiDeltaTag =
-        useAi && badge
-          ? `<span class="mc-ai-badge ${Math.abs(badge.delta_p_home_pp || 0) >= 5 ? "major" : ""}">✦ AI ${badge.delta_p_home_pp >= 0 ? "+" : ""}${num(badge.delta_p_home_pp, 1)} pp</span>`
-          : "";
-      featuredHtml = `
-        <article class="hit-featured-card hit-poster-card" data-match-id="${esc(featured.match_id)}"
-                 style="--club-h:${esc(fCH)}; --club-a:${esc(fCA)}; --m-home:${esc(fCH)}; --m-away:${esc(fCA)};">
-          ${renderGhostCrest(featured.home_club_id, featured.home_team, "home", "poster")}
-          ${renderGhostCrest(featured.away_club_id, featured.away_team, "away", "poster")}
-          ${renderVolleyballWatermarkSvg()}
-          <div class="hit-feat-top">
-            <span class="hit-feat-pill">${renderSportIcon("flame", 12)} HIT KOLEJKI</span>
-            <span class="hit-feat-date">${esc(formatDatePL(featured.date, featured.time))}</span>
+    const pool = filtered.slice(0, 14);
+    const hits = pool.filter((m) => m.is_hit);
+    const tight = [...pool]
+      .filter((m) => !m.is_hit)
+      .sort((a, b) => Number(b.p_5sets || 0) - Number(a.p_5sets || 0));
+    const spotlight = [...hits, ...tight].slice(0, 4);
+    if (spotlight.length >= 1) {
+      const cardsHtml = spotlight
+        .map((sp) => {
+          const { badge, useAi, pH, pA, pRawH } = getCardProbs(sp);
+          const { homeColor: fCH, awayColor: fCA, hMeta, aMeta } = resolveMatchPalette(
+            sp.home_club_id,
+            sp.home_team,
+            sp.away_club_id,
+            sp.away_team
+          );
+          const favIsHome = pH >= pA;
+          const favPct = Math.round(Math.max(pH, pA) * 100);
+          const favCode = favIsHome ? hMeta.code : aMeta.code;
+          const cd = formatCountdownPL(sp.date, sp.time);
+          const pillLabel = sp.is_hit
+            ? `${renderSportIcon("flame", 12)} HIT KOLEJKI`
+            : `${renderSportIcon("volleyball", 12)} ZACIĘTE STARCIE`;
+          const aiDeltaTag =
+            useAi && badge
+              ? `<span class="mc-ai-badge ${Math.abs(badge.delta_p_home_pp || 0) >= 5 ? "major" : ""}">✦ AI ${badge.delta_p_home_pp >= 0 ? "+" : ""}${num(badge.delta_p_home_pp, 1)} pp</span>`
+              : "";
+          return `
+            <article class="hit-featured-card hit-poster-card carousel-card" data-match-id="${esc(sp.match_id)}"
+                     style="--club-h:${esc(fCH)}; --club-a:${esc(fCA)}; --m-home:${esc(fCH)}; --m-away:${esc(fCA)};">
+              ${renderGhostCrest(sp.home_club_id, sp.home_team, "home", "poster")}
+              ${renderGhostCrest(sp.away_club_id, sp.away_team, "away", "poster")}
+              ${renderVolleyballWatermarkSvg()}
+              <div class="hit-feat-top">
+                <span class="hit-feat-pill ${sp.is_hit ? "" : "tight"}">${pillLabel}</span>
+                <span class="countdown-pill ${cd.urgent ? "urgent" : ""}">${cd.urgent ? `<span class="cd-dot"></span>` : ""}${esc(cd.text)}</span>
+              </div>
+              <div class="hit-feat-body">
+                <div class="hit-feat-team">
+                  ${renderClubBadge(sp.home_club_id, sp.home_team, "lg")}
+                  <span class="hit-feat-name">${esc(shortClubName(sp.home_club_id, sp.home_team))}</span>
+                  ${renderMiniForm(sp.home_club_id)}
+                </div>
+                <div class="hit-feat-center">
+                  <div class="hit-feat-pct-duel">
+                    <span class="c-club-h">${Math.round(pH * 100)}%</span>
+                    <span class="hit-pct-sep">:</span>
+                    <span class="c-club-a">${Math.round(pA * 100)}%</span>
+                  </div>
+                  <span class="hit-feat-fav-pill ${favIsHome ? "home" : "away"}">${esc(favCode)} ${favPct}% · ${esc(sp.top_exact_score || "3:1")}</span>
+                  ${aiDeltaTag}
+                </div>
+                <div class="hit-feat-team">
+                  ${renderClubBadge(sp.away_club_id, sp.away_team, "lg")}
+                  <span class="hit-feat-name">${esc(shortClubName(sp.away_club_id, sp.away_team))}</span>
+                  ${renderMiniForm(sp.away_club_id)}
+                </div>
+              </div>
+              <div class="split-bar v7">
+                <div class="split-seg-home" style="width:${(pH * 100).toFixed(1)}%"></div>
+                <div class="split-seg-away" style="width:${(pA * 100).toFixed(1)}%"></div>
+                ${useAi ? `<div class="split-raw-tick" style="left:${(pRawH * 100).toFixed(1)}%"></div>` : ""}
+              </div>
+            </article>
+          `;
+        })
+        .join("");
+
+      carouselHtml = `
+        <div class="carousel-section">
+          <div class="carousel-head">
+            <span class="carousel-kicker">${renderSportIcon("flame", 12)} NAJWAŻNIEJSZE STARCIA</span>
+            ${spotlight.length > 1 ? `<span class="carousel-hint">Przesuń ⇄ (${spotlight.length})</span>` : ""}
           </div>
-          <div class="hit-feat-body">
-            <div class="hit-feat-team">
-              ${renderClubBadge(featured.home_club_id, featured.home_team, "lg")}
-              <span class="hit-feat-name">${esc(shortClubName(featured.home_club_id, featured.home_team))}</span>
-            </div>
-            <div class="hit-feat-center">
-              <div class="hit-feat-time">${esc(featured.time || formatShortDay(featured.date))}</div>
-              <span class="hit-feat-fav-pill ${favIsHome ? "home" : "away"}">${esc(favCode)} ${favPct}%</span>
-              ${aiDeltaTag}
-            </div>
-            <div class="hit-feat-team">
-              ${renderClubBadge(featured.away_club_id, featured.away_team, "lg")}
-              <span class="hit-feat-name">${esc(shortClubName(featured.away_club_id, featured.away_team))}</span>
-            </div>
+          <div class="matchday-carousel" role="region" aria-label="Najważniejsze starcia kolejki">
+            ${cardsHtml}
           </div>
-          <div class="split-bar v7">
-            <div class="split-seg-home" style="width:${(pH * 100).toFixed(1)}%"></div>
-            <div class="split-seg-away" style="width:${(pA * 100).toFixed(1)}%"></div>
-            ${useAi ? `<div class="split-raw-tick" style="left:${(pRawH * 100).toFixed(1)}%"></div>` : ""}
-          </div>
-        </article>
+        </div>
       `;
     }
   }
 
-  // Group remaining matches cleanly by day header
+  // Group all filtered matches chronologically by day header (Versus Broadcast Cards)
   let htmlParts = [];
+  if (carouselHtml) htmlParts.push(carouselHtml);
   if (cheatSheetHtml) htmlParts.push(cheatSheetHtml);
-  if (featuredHtml) htmlParts.push(featuredHtml);
   let lastDate = null;
 
   for (const m of filtered) {
-    if (m.match_id === featuredId) continue;
     if (m.date !== lastDate) {
       lastDate = m.date;
       htmlParts.push(`<div class="day-header"><span>${esc(formatDayBannerPL(m.date))}</span></div>`);
@@ -791,6 +849,7 @@ function renderMatchesView() {
     const homeFav = pH >= pA;
     const hShort = shortClubName(m.home_club_id, m.home_team);
     const aShort = shortClubName(m.away_club_id, m.away_team);
+    const cd = formatCountdownPL(m.date, m.time);
 
     // Priority signal chips (max 2 on main list -> zero visual clutter!)
     const chips = [];
@@ -837,37 +896,46 @@ function renderMatchesView() {
     const favClubName = homeFav ? m.home_team : m.away_team;
 
     htmlParts.push(`
-      <article class="match-card-v7 club-accented ${m.is_hit ? "is-hit" : ""}" data-match-id="${esc(m.match_id)}"
+      <article class="match-card-v7 mc-versus club-accented ${m.is_hit ? "is-hit" : ""}" data-match-id="${esc(m.match_id)}"
                style="--club-h:${esc(cH)}; --club-a:${esc(cA)}; --m-home:${esc(cH)}; --m-away:${esc(cA)};">
         ${renderGhostCrest(favClubId, favClubName, homeFav ? "home" : "away", "card")}
         <div class="mc7-head">
-          <span class="mc7-time">${esc(m.time || formatShortDay(m.date))}</span>
+          <span class="countdown-pill compact ${cd.urgent ? "urgent" : ""}">${cd.urgent ? `<span class="cd-dot"></span>` : ""}${esc(cd.text)}</span>
           <span class="mc7-chips">${chips.join("")}</span>
         </div>
-        <div class="mc7-rows">
-          <div class="mc7-row">
-            <div class="mc7-team">
-              ${renderClubBadge(m.home_club_id, m.home_team, "sm")}
-              <span class="mc7-name ${homeFav ? "is-fav" : ""}">${esc(hShort)}</span>
+        <div class="mc-v-grid">
+          <div class="mc-v-side home">
+            ${renderClubBadge(m.home_club_id, m.home_team, "md")}
+            <span class="mc-v-name ${homeFav ? "is-fav" : ""}">${esc(hShort)}</span>
+            <div class="mc-v-sub">
+              ${m.home_rank ? `<span class="mc-v-rank">#${m.home_rank}</span>` : ""}
+              ${renderMiniForm(m.home_club_id)}
             </div>
-            <span class="mc7-pct home ${homeFav ? "is-fav" : ""}">${Math.round(pH * 100)}%</span>
           </div>
-          <div class="mc7-row">
-            <div class="mc7-team">
-              ${renderClubBadge(m.away_club_id, m.away_team, "sm")}
-              <span class="mc7-name ${!homeFav ? "is-fav" : ""}">${esc(aShort)}</span>
+
+          <div class="mc-v-center">
+            <div class="mc-v-pct-row">
+              <span class="mc-v-pct home ${homeFav ? "is-fav" : ""}">${Math.round(pH * 100)}%</span>
+              <span class="mc-v-colon">:</span>
+              <span class="mc-v-pct away ${!homeFav ? "is-fav" : ""}">${Math.round(pA * 100)}%</span>
             </div>
-            <span class="mc7-pct away ${!homeFav ? "is-fav" : ""}">${Math.round(pA * 100)}%</span>
+            <span class="mc-v-score-pill">Typ <strong>${esc(topScore)}</strong>${topScorePct != null ? ` · ${topScorePct}%` : ""}</span>
+            ${tbPct != null && tbPct >= 22 ? `<span class="mc-v-tb-pill">🔥 TB ${tbPct}%</span>` : ""}
+          </div>
+
+          <div class="mc-v-side away">
+            ${renderClubBadge(m.away_club_id, m.away_team, "md")}
+            <span class="mc-v-name ${!homeFav ? "is-fav" : ""}">${esc(aShort)}</span>
+            <div class="mc-v-sub">
+              ${m.away_rank ? `<span class="mc-v-rank">#${m.away_rank}</span>` : ""}
+              ${renderMiniForm(m.away_club_id)}
+            </div>
           </div>
         </div>
         <div class="split-bar v7">
           <div class="split-seg-home" style="width:${(pH * 100).toFixed(1)}%"></div>
           <div class="split-seg-away" style="width:${(pA * 100).toFixed(1)}%"></div>
           ${useAi ? `<div class="split-raw-tick" style="left:${(pRawH * 100).toFixed(1)}%"></div>` : ""}
-        </div>
-        <div class="mc7-clean-foot">
-          <span>Typ: <strong>${esc(topScore)}</strong>${topScorePct != null ? ` (${topScorePct}%)` : ""}</span>
-          ${tbPct != null ? `<span>Tie-break: <strong>${tbPct}%</strong></span>` : ""}
         </div>
       </article>
     `);
@@ -887,7 +955,7 @@ function renderMatchesView() {
 
 // ── Stage 9 Original Volleyball Consensus Card (Vortex + BioLogistic) ───────
 
-function renderStage9ConsensusCard(m, hShort, aShort) {
+function renderStage9ConsensusCard(m, hShort, aShort, cH = "#22D3EE", cA = "#A78BFA") {
   const s9 = m.stage9_consensus;
   if (!s9 || !s9.vortex || !s9.biologistic) return "";
 
@@ -1034,6 +1102,8 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
         ${meterSegsHtml}
       </div>
 
+      ${renderEngineSpectrumSvg(engines, pH, hShort, aShort, cH, cA)}
+
       <div class="s9-vote-grid ${engines.length >= 6 ? "cols-6" : ""}">
         ${engineTilesHtml}
       </div>
@@ -1147,7 +1217,7 @@ function recapSets(n) {
 async function renderRecapsList() {
   const countEl = document.getElementById("match-count-badge");
   const listEl = document.getElementById("matches-list");
-  listEl.innerHTML = `<div class="empty-state">Ładowanie podsumowań meczów...</div>`;
+  listEl.innerHTML = renderSkeletonCards(3);
   const recaps = await ensureRecaps();
   if (state.matchesMode !== "played") return;
   const q = state.matchSearch.trim().toLowerCase();
@@ -1178,19 +1248,42 @@ async function renderRecapsList() {
     const a = r.actual;
     const p = r.pre;
     const hWin = a.winner_side === "home";
+    const { homeColor: rCH, awayColor: rCA } = resolveMatchPalette(
+      r.home_club_id,
+      r.home_team,
+      r.away_club_id,
+      r.away_team
+    );
+    const setTilesHtml = (a.sets || []).length
+      ? `<div class="recap-sets-strip">${a.sets
+          .map((s) => `<span class="recap-set-tile ${s.close ? "is-deuce" : ""}">${esc(s.score)}</span>`)
+          .join("")}</div>`
+      : "";
     parts.push(`
-      <article class="recap-card v-${esc(r.verdict.key)}" data-recap-id="${esc(r.match_id)}">
+      <article class="recap-card recap-scoreboard v-${esc(r.verdict.key)}" data-recap-id="${esc(r.match_id)}"
+               style="--club-h:${esc(rCH)}; --club-a:${esc(rCA)};">
         <div class="recap-card-head">
           <span class="recap-verdict v-${esc(r.verdict.key)}">${esc(r.verdict.icon)} ${esc(r.verdict.label_pl)}</span>
-          ${r.narrative?.mode === "gemini" ? `<span class="recap-ai-tag">✦ AI</span>` : ""}
+          <span class="recap-head-right">
+            ${r.exact_hit ? `<span class="hit-pill exact">🎯 Dokładny</span>` : ""}
+            ${r.narrative?.mode === "gemini" ? `<span class="recap-ai-tag">✦ AI</span>` : ""}
+          </span>
         </div>
-        <div class="recap-card-teams">
-          <span class="${hWin ? "is-winner" : ""}">${esc(shortClubName(r.home_club_id, r.home_team))}</span>
-          <span class="hist-score">${esc(a.score)}</span>
-          <span class="${!hWin ? "is-winner" : ""}">${esc(shortClubName(r.away_club_id, r.away_team))}</span>
+        <div class="recap-sb-grid">
+          <div class="recap-sb-team home ${hWin ? "is-winner" : ""}">
+            ${renderClubBadge(r.home_club_id, r.home_team, "sm")}
+            <span>${esc(shortClubName(r.home_club_id, r.home_team))}</span>
+          </div>
+          <div class="recap-sb-score">${esc(a.score)}</div>
+          <div class="recap-sb-team away ${!hWin ? "is-winner" : ""}">
+            <span>${esc(shortClubName(r.away_club_id, r.away_team))}</span>
+            ${renderClubBadge(r.away_club_id, r.away_team, "sm")}
+          </div>
         </div>
+        ${setTilesHtml}
         <div class="recap-card-sub muted-xs">
-          Przed meczem: ${esc(shortTeam(p.fav_team))} ${p.fav_prob_pct}% · typ ${esc(p.top_exact)}
+          <span>Przed meczem: <strong>${esc(shortTeam(p.fav_team))}</strong> ${p.fav_prob_pct}% · typ ${esc(p.top_exact)}</span>
+          <span class="recap-open-cta">Analiza ›</span>
         </div>
       </article>`);
   }
@@ -1949,16 +2042,25 @@ function renderDetailView() {
       </details>
     </div>
 
-    <!-- PANEL 2: STATYSTYKI & SILNIKI (6-silnikowy konsensus, Radar DataVolley, Forma 5M, H2H) -->
+    <!-- PANEL 2: STATYSTYKI & SILNIKI (6-silnikowy konsensus + Spektrum, Trend Formy, Radar & Strefy, Forma 5M, H2H) -->
     <div id="dpanel-stats" class="detail-stack ${state.detailSubtab !== "stats" ? "hidden" : ""}">
-      ${renderStage9ConsensusCard(m, hShort, aShort)}
+      ${renderStage9ConsensusCard(m, hShort, aShort, mHomeC, mAwayC)}
+
+      <section class="card sparkline-card">
+        <div class="card-header">
+          <h2 class="card-title">Trend Formy (Siła Glicko-2)</h2>
+          <span class="card-meta">Ostatnie kolejki</span>
+        </div>
+        ${renderFormSparklineSvg(hp.rating_trend, ap.rating_trend, hShort, aShort, mHomeC, mAwayC)}
+      </section>
 
       <section class="card radar-card">
         <div class="card-header">
-          <h2 class="card-title">Radar Taktyczny</h2>
+          <h2 class="card-title">Radar Taktyczny &amp; Strefy Przewag</h2>
           <span class="card-meta">DataVolley · 5 elementów</span>
         </div>
         ${renderTacticalRadarSvg(m, hShort, aShort)}
+        ${renderTacticalAdvantageZones(m, hShort, aShort, mHomeC, mAwayC)}
       </section>
 
       <section class="card">
@@ -2235,6 +2337,8 @@ function renderPlayoffPanel() {
           <span>Model FiveThirtyEight · <strong>${nSims.toLocaleString("pl-PL")} symulacji</strong> (siła RD + Play-Off) · ${nFix} meczów RS</span>
         </div>
 
+        ${res.bracket ? renderPlayoffBracketSvg(res.bracket, reqLeague) : ""}
+
         <section class="card po-table-card">
           <div class="po-row po-head">
             <span>#</span>
@@ -2289,14 +2393,18 @@ function renderPlayoffPanel() {
 
 function renderRankingTable() {
   const ratings = state.bootstrap.ratings || [];
+  const totalClubs = ratings.length;
   const el = document.getElementById("ranking-table-panel");
   el.innerHTML = `
     <div class="ranking-list">
       ${ratings
-        .map(
-          (r) => `
-        <div class="rank-row rank-row-v7" data-filter-team="${esc(shortClubName(r.club_id, r.team))}">
-          <span class="rank-pos ${r.rank <= 4 ? "top" : ""}">${r.rank}</span>
+        .map((r) => {
+          const zoneCls =
+            r.rank <= 4 ? "zone-top4" : r.rank <= 8 ? "zone-po" : r.rank === totalClubs ? "zone-rel" : "";
+          const sparkHtml = renderMiniSparklineSvg(r.rating_trend);
+          return `
+        <div class="rank-row rank-row-v7 ${zoneCls}" data-filter-team="${esc(shortClubName(r.club_id, r.team))}">
+          <span class="rank-pos ${r.rank <= 4 ? "top" : r.rank === totalClubs ? "rel" : ""}">${r.rank}</span>
           ${renderClubBadge(r.club_id, r.team, "sm")}
           <div class="rank-team-main">
             <div class="rank-team-name">${esc(shortClubName(r.club_id, r.team))}</div>
@@ -2307,13 +2415,16 @@ function renderRankingTable() {
               ${renderFormDots(r.form)}
             </div>
           </div>
-          <div class="rank-right">
-            <div class="rank-elo">${Math.round(r.rating)}</div>
-            <div class="rank-rd">siła</div>
+          <div class="rank-right-spark">
+            ${sparkHtml}
+            <div class="rank-right">
+              <div class="rank-elo">${Math.round(r.rating)}</div>
+              <div class="rank-rd">siła</div>
+            </div>
           </div>
         </div>
-      `
-        )
+      `;
+        })
         .join("")}
     </div>
   `;
@@ -2336,11 +2447,11 @@ function renderAddResultPanel() {
     el.innerHTML = `
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">Tryb Chmurowy Static PWA v10.0 (0 zł, 24/7)</h2>
+          <h2 class="card-title">Tryb Chmurowy Static PWA v11.0 (0 zł, 24/7)</h2>
           <span class="bet-status won">ONLINE / OFFLINE</span>
         </div>
         <div class="summary-strip">
-          <div>Wszystkie analizy <strong>6-silnikowego konsensusu v10.0</strong>, <strong>Radar DataVolley</strong>, <strong>Skuteczność Modelu</strong>, <strong>10 000 symulacji Play-Off</strong>, <strong>Suwak O/U</strong> oraz Twój prywatny <strong>Typer</strong> działają bezpośrednio na telefonie — bez opłat i bez włączonego PC.</div>
+          <div>Wszystkie analizy <strong>6-silnikowego konsensusu v11.0</strong>, <strong>Drabinka Play-Off (10 000 symulacji)</strong>, <strong>Spektrum Silników &amp; Trend Formy</strong>, <strong>Radar DataVolley</strong>, <strong>Suwak O/U</strong> oraz Twój prywatny <strong>Typer</strong> działają bezpośrednio na telefonie — bez opłat i bez włączonego PC.</div>
           <div style="margin-top:8px;">Wyniki ${esc(lgSyncName)} oraz analizy AI synchronizują się automatycznie w chmurze (0 zł, 24/7).</div>
         </div>
       </div>
@@ -3219,11 +3330,18 @@ function initEvents() {
 
   document.getElementById("btn-refresh").addEventListener("click", () => loadBootstrap(false, true));
   document.getElementById("btn-theme-toggle")?.addEventListener("click", () => {
-    const next = state.theme === "light" ? "dark" : "light";
+    const order = ["dark", "carbon", "light"];
+    const next = order[(order.indexOf(state.theme) + 1) % order.length];
     applyTheme(next);
-    showToast(next === "light" ? "Motyw dzienny: Court Paper" : "Motyw nocny: Arena Broadcast");
+    const labels = {
+      dark: "Motyw nocny: Arena Broadcast",
+      carbon: "Motyw pro: Carbon Pro (minimalistyczny)",
+      light: "Motyw dzienny: Court Paper",
+    };
+    showToast(labels[next]);
   });
   applyTheme(state.theme);
+  applyLeagueIdentity(state.activeLeague);
   document.getElementById("btn-pin").addEventListener("click", () => {
     document.getElementById("pin-input").value = state.pin;
     openModal("modal-pin");
@@ -3244,6 +3362,7 @@ function initEvents() {
       const nextLg = btn.dataset.league === "IT_M" ? "IT_M" : "PL_M";
       if (state.activeLeague === nextLg) return;
       state.activeLeague = nextLg;
+      applyLeagueIdentity(nextLg);
       _safeStorageSet("vb_active_league", nextLg);
       state.detailMatchId = null;
       state.detailData = null;

@@ -7,7 +7,7 @@
    - True 3-Modal Gaussian Density Curve (SVG + 60 FPS ClipPath O/U slider)
    ========================================================================== */
 
-export const ASSET_VERSION = "10.0";
+export const ASSET_VERSION = "11.0";
 
 export const CLUB_BRANDING = {
   pl_m_luk_lublin: {
@@ -166,7 +166,7 @@ export const CLUB_BRANDING = {
   it_m_verona_volley: {
     short: "Rana Verona",
     code: "VER",
-    primary: "#0284C7",
+    primary: "#0EA5E9",
     accent: "#FACC15",
     arena: "Pala AGSM AIM · Werona",
     keywords: ["verona", "rana"],
@@ -175,7 +175,7 @@ export const CLUB_BRANDING = {
     short: "Modena Volley",
     code: "MOD",
     primary: "#FACC15",
-    accent: "#2563EB",
+    accent: "#3B82F6",
     arena: "PalaPanini · Modena",
     keywords: ["modena", "valsa"],
   },
@@ -190,7 +190,7 @@ export const CLUB_BRANDING = {
   it_m_pallavolo_padova: {
     short: "Padova",
     code: "PAD",
-    primary: "#1E40AF",
+    primary: "#3B82F6",
     accent: "#F8FAFC",
     arena: "Kioene Arena · Padwa",
     keywords: ["padova", "sonepar", "kioene"],
@@ -198,7 +198,7 @@ export const CLUB_BRANDING = {
   it_m_top_volley_latina_cisterna_volley: {
     short: "Cisterna",
     code: "CIS",
-    primary: "#0EA5E9",
+    primary: "#06B6D4",
     accent: "#F8FAFC",
     arena: "Palasport · Cisterna",
     keywords: ["cisterna", "latina"],
@@ -206,7 +206,7 @@ export const CLUB_BRANDING = {
   it_m_cuneo_volley: {
     short: "Cuneo Volley",
     code: "CUN",
-    primary: "#0284C7",
+    primary: "#38BDF8",
     accent: "#E2E8F0",
     arena: "PalaSport · Cuneo",
     keywords: ["cuneo", "sant'anna", "ma acqua"],
@@ -222,7 +222,7 @@ export const CLUB_BRANDING = {
   it_m_m_g_grottazzolina: {
     short: "Grottazzolina",
     code: "GRO",
-    primary: "#1D4ED8",
+    primary: "#60A5FA",
     accent: "#F8FAFC",
     arena: "PalaSavelli · Porto San Giorgio",
     keywords: ["grottazzolina", "yuasa"],
@@ -316,19 +316,104 @@ function _hexToRgb(hex) {
   ];
 }
 
+function _rgbDist(hexA, hexB) {
+  const [r1, g1, b1] = _hexToRgb(hexA);
+  const [r2, g2, b2] = _hexToRgb(hexB);
+  return Math.sqrt((r1 - r2) ** 2 + (g1 - g2) ** 2 + (b1 - b2) ** 2);
+}
+
+function _hexLuminance(hex) {
+  const [r, g, b] = _hexToRgb(hex);
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+}
+
 /**
- * Semantic-Safe Sport Duotone Palette (Electric Cyan vs Neon Violet).
- * Red & Green are reserved strictly for status/risk ("dobrze / źle") so nothing ever collides!
+ * True Club Broadcast Palette with automatic perceptual clash avoidance!
+ * Uses authentic club jersey colors (e.g. LUK Gold vs Resovia Crimson, Perugia Gold vs Trentino Sky)
+ * and falls back to away club accent / vibrant contrast when two clubs share similar hues.
  */
 export function resolveMatchPalette(homeClubId, homeTeam, awayClubId, awayTeam) {
   const hMeta = getClubMeta(homeClubId, homeTeam);
   const aMeta = getClubMeta(awayClubId, awayTeam);
+  const homeColor = hMeta.primary || "#22D3EE";
+  let awayColor = aMeta.primary || "#A78BFA";
+
+  if (_rgbDist(homeColor, awayColor) < 95) {
+    const acc = aMeta.accent || "";
+    const accLum = _hexLuminance(acc);
+    if (acc && accLum > 0.25 && accLum < 0.88 && _rgbDist(homeColor, acc) >= 95) {
+      awayColor = acc;
+    } else {
+      const candidates = ["#A78BFA", "#22D3EE", "#F59E0B", "#FB7185", "#10B981"];
+      awayColor =
+        candidates.find((c) => _rgbDist(homeColor, c) >= 120) || "#A78BFA";
+    }
+  }
   return {
-    homeColor: "#22D3EE", // Electric Cyan (Home)
-    awayColor: "#A78BFA", // Neon Violet (Away)
+    homeColor,
+    awayColor,
     hMeta,
     aMeta,
   };
+}
+
+/**
+ * Human-friendly live Polish countdown for upcoming match cards & carousel.
+ */
+export function formatCountdownPL(dateStr, timeStr = "", now = new Date()) {
+  const ds = String(dateStr || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) return { text: timeStr || "", urgent: false };
+  const [y, mo, dy] = ds.split("-").map(Number);
+  const tm = String(timeStr || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+  const hh = tm ? Number(tm[1]) : 18;
+  const mi = tm ? Number(tm[2]) : 0;
+  const kickoff = new Date(y, mo - 1, dy, hh, mi, 0);
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const matchDayStart = new Date(y, mo - 1, dy);
+  const dayDiff = Math.round((matchDayStart.getTime() - todayStart.getTime()) / 86400000);
+  const diffMin = Math.round((kickoff.getTime() - now.getTime()) / 60000);
+
+  if (dayDiff === 0) {
+    if (diffMin <= 0 && diffMin >= -165) {
+      return { text: "NA ŻYWO · trwa mecz", urgent: true };
+    }
+    if (diffMin > 0 && diffMin <= 60) {
+      return { text: `DZISIAJ · za ${diffMin} min`, urgent: true };
+    }
+    if (diffMin > 60 && diffMin <= 720) {
+      const h = Math.floor(diffMin / 60);
+      const m = diffMin % 60;
+      return { text: `DZISIAJ · za ${h}h ${String(m).padStart(2, "0")}m`, urgent: true };
+    }
+    return { text: `DZISIAJ · ${tm ? `${String(hh).padStart(2, "0")}:${String(mi).padStart(2, "0")}` : "dziś"}`, urgent: true };
+  }
+  if (dayDiff === 1) {
+    return { text: `Jutro${tm ? ` · ${String(hh).padStart(2, "0")}:${String(mi).padStart(2, "0")}` : ""}`, urgent: false };
+  }
+  if (dayDiff >= 2 && dayDiff <= 6) {
+    return { text: `Za ${dayDiff} dni${tm ? ` · ${String(hh).padStart(2, "0")}:${String(mi).padStart(2, "0")}` : ""}`, urgent: false };
+  }
+  return {
+    text: `${String(dy).padStart(2, "0")}.${String(mo).padStart(2, "0")}${tm ? ` · ${String(hh).padStart(2, "0")}:${String(mi).padStart(2, "0")}` : ""}`,
+    urgent: false,
+  };
+}
+
+export function renderSkeletonCards(count = 4) {
+  return Array.from({ length: count })
+    .map(
+      () => `
+      <div class="skeleton-card" aria-hidden="true">
+        <div class="skel-row top"><span class="skel-bar w30"></span><span class="skel-bar w20"></span></div>
+        <div class="skel-versus">
+          <div class="skel-side"><span class="skel-circle"></span><span class="skel-bar w60"></span></div>
+          <div class="skel-mid"><span class="skel-bar w40"></span><span class="skel-bar w25"></span></div>
+          <div class="skel-side"><span class="skel-circle"></span><span class="skel-bar w60"></span></div>
+        </div>
+        <div class="skel-bar full"></div>
+      </div>`
+    )
+    .join("");
 }
 
 export function getClubMeta(clubId, teamName = "") {
@@ -664,10 +749,9 @@ export function updateOuDensityCutLine(cutLine) {
 }
 
 /**
- * 5-Axis Tactical Volleyball Radar SVG (Zero-CDN, DataVolley Net Efficiencies).
- * Axes: Zagrywka (Net Serve), Atak (Att Perf%), Blok (Blk/set), Psychika (DCO), Przyjęcie (Net Rec).
+ * Shared DataVolley + DCO 5-Axis tactical calculation (used by both Radar SVG & Advantage Zones).
  */
-export function renderTacticalRadarSvg(m, hShort, aShort) {
+function _computeTacticalAxes(m) {
   const hp = m.home_profile || {};
   const ap = m.away_profile || {};
   const hb = hp.box_stats || {};
@@ -680,7 +764,7 @@ export function renderTacticalRadarSvg(m, hShort, aShort) {
   const hasBoxH = hb.aces_per_set != null && hb.att_perf_pct != null && hb.blk_per_set != null;
   const hasBoxA = ab.aces_per_set != null && ab.att_perf_pct != null && ab.blk_per_set != null;
   if (!hasBoxH && !hasBoxA && sp.home_kappa_close == null) {
-    return `<div class="muted-xs" style="padding:12px 4px; text-align:center;">Brak zweryfikowanych danych boxscore (DataVolley) dla obu zespołów — radar taktyczny wymaga aktualnych statystyk meczowych.</div>`;
+    return null;
   }
 
   const clampScore = (val, lo, hi) => {
@@ -688,29 +772,25 @@ export function renderTacticalRadarSvg(m, hShort, aShort) {
     return Math.round(Math.max(18, Math.min(96, 18 + t * 78)));
   };
 
-  // True DataVolley Net Serve = Aces/set - 0.045 * ServeErr% (penalizes reckless errors)
   const netServe = (b) =>
     b.aces_per_set != null
       ? Number(b.aces_per_set) - 0.045 * Number(b.serve_err_pct ?? 18.5)
       : null;
   const nsH = netServe(hb);
   const nsA = netServe(ab);
-  const serveLo = isIt ? -0.20 : -0.10;
+  const serveLo = isIt ? -0.2 : -0.1;
   const serveHi = isIt ? 1.45 : 1.25;
   const serveH = nsH != null ? clampScore(nsH, serveLo, serveHi) : 50;
   const serveA = nsA != null ? clampScore(nsA, serveLo, serveHi) : 50;
 
-  // Attack efficiency (per-league calibrated range)
   const attLo = isIt ? 43.5 : 44.0;
   const attHi = isIt ? 57.5 : 56.5;
   const attH = hb.att_perf_pct != null ? clampScore(hb.att_perf_pct, attLo, attHi) : 50;
   const attA = ab.att_perf_pct != null ? clampScore(ab.att_perf_pct, attLo, attHi) : 50;
 
-  // Block points / set
   const blkH = hb.blk_per_set != null ? clampScore(hb.blk_per_set, 1.55, 2.95) : 50;
   const blkA = ab.blk_per_set != null ? clampScore(ab.blk_per_set, 1.55, 2.95) : 50;
 
-  // Set Psychology (Deuce-Collapse Oscillator)
   const psychRawH =
     (Number(sp.home_kappa_close || 0) + Number(sp.home_rho_res || 0) + Number(sp.home_tau_tb || 0)) / 3;
   const psychRawA =
@@ -718,7 +798,6 @@ export function renderTacticalRadarSvg(m, hShort, aShort) {
   const psychH = sp.home_kappa_close != null ? clampScore(psychRawH, -0.35, 0.35) : 50;
   const psychA = sp.away_kappa_close != null ? clampScore(psychRawA, -0.35, 0.35) : 50;
 
-  // True DataVolley Net Reception = 0.65 * Pos% + 0.35 * (2 * Perf%)
   const netRec = (b) =>
     b.rec_pos_pct != null
       ? 0.65 * Number(b.rec_pos_pct) + 0.35 * (2.0 * Number(b.rec_perf_pct ?? Number(b.rec_pos_pct) * 0.42))
@@ -726,25 +805,31 @@ export function renderTacticalRadarSvg(m, hShort, aShort) {
   const nrH = netRec(hb);
   const nrA = netRec(ab);
   const recH =
-    nrH != null
-      ? clampScore(nrH, 34, 56)
-      : vx.p_so_home != null
-      ? clampScore(vx.p_so_home, 0.58, 0.72)
-      : 50;
+    nrH != null ? clampScore(nrH, 34, 56) : vx.p_so_home != null ? clampScore(vx.p_so_home, 0.58, 0.72) : 50;
   const recA =
-    nrA != null
-      ? clampScore(nrA, 34, 56)
-      : vx.p_so_away != null
-      ? clampScore(vx.p_so_away, 0.58, 0.72)
-      : 50;
+    nrA != null ? clampScore(nrA, 34, 56) : vx.p_so_away != null ? clampScore(vx.p_so_away, 0.58, 0.72) : 50;
 
-  const axes = [
-    { key: "Zagrywka", h: serveH, a: serveA },
-    { key: "Atak", h: attH, a: attA },
-    { key: "Blok", h: blkH, a: blkA },
-    { key: "Psychika", h: psychH, a: psychA },
-    { key: "Przyjęcie", h: recH, a: recA },
+  const fmt1 = (v, suf = "") => (v != null ? `${Number(v).toFixed(1)}${suf}` : "—");
+  const fmt2 = (v, suf = "") => (v != null ? `${Number(v).toFixed(2)}${suf}` : "—");
+
+  return [
+    { key: "Zagrywka", icon: "⚡", h: serveH, a: serveA, hRaw: fmt2(hb.aces_per_set, " as/s"), aRaw: fmt2(ab.aces_per_set, " as/s") },
+    { key: "Atak", icon: "💥", h: attH, a: attA, hRaw: fmt1(hb.att_perf_pct, "%"), aRaw: fmt1(ab.att_perf_pct, "%") },
+    { key: "Blok", icon: "🧱", h: blkH, a: blkA, hRaw: fmt2(hb.blk_per_set, "/s"), aRaw: fmt2(ab.blk_per_set, "/s") },
+    { key: "Psychika", icon: "🧠", h: psychH, a: psychA, hRaw: `${psychRawH >= 0 ? "+" : ""}${psychRawH.toFixed(2)}`, aRaw: `${psychRawA >= 0 ? "+" : ""}${psychRawA.toFixed(2)}` },
+    { key: "Przyjęcie", icon: "🛡️", h: recH, a: recA, hRaw: fmt1(hb.rec_pos_pct, "%"), aRaw: fmt1(ab.rec_pos_pct, "%") },
   ];
+}
+
+/**
+ * 5-Axis Tactical Volleyball Radar SVG (Zero-CDN, DataVolley Net Efficiencies).
+ * Axes: Zagrywka (Net Serve), Atak (Att Perf%), Blok (Blk/set), Psychika (DCO), Przyjęcie (Net Rec).
+ */
+export function renderTacticalRadarSvg(m, hShort, aShort) {
+  const axes = _computeTacticalAxes(m);
+  if (!axes) {
+    return `<div class="muted-xs" style="padding:12px 4px; text-align:center;">Brak zweryfikowanych danych boxscore (DataVolley) dla obu zespołów — radar taktyczny wymaga aktualnych statystyk meczowych.</div>`;
+  }
 
   const cx = 140;
   const cy = 114;
@@ -855,5 +940,392 @@ export function renderAccuracyRingSvg(pctVal, variant = "home", title = "", sub 
       <div class="acc-ring-title">${escAttr(title)}</div>
       <div class="acc-ring-sub">${escAttr(sub)}</div>
     </div>
+  `;
+}
+
+/**
+ * v11.0: 6-Engine Dispersion Spectrum SVG (Tug-of-War: Home Left 100% <-> 50% <-> Away Right 100%).
+ * Instantly visualizes engine agreement, dispersion spread, and Hybrid diamond target.
+ */
+export function renderEngineSpectrumSvg(engines, pHybrid, hShort, aShort, cH = "#22D3EE", cA = "#A78BFA") {
+  if (!engines || !engines.length) return "";
+  const W = 320;
+  const H = 82;
+  const padX = 16;
+  const trackW = W - padX * 2;
+  const trackY = 42;
+  // Left = 100% Home (p=1), Center = 50/50 (p=0.5), Right = 100% Away (p=0)
+  const pToX = (p) => padX + (1 - Math.min(Math.max(Number(p ?? 0.5), 0.02), 0.98)) * trackW;
+
+  const probs = engines.map((e) => Number(e.p ?? 0.5));
+  const minP = Math.min(...probs);
+  const maxP = Math.max(...probs);
+  const spreadPp = Math.round((maxP - minP) * 100);
+  const bandX1 = pToX(maxP);
+  const bandX2 = pToX(minP);
+  const bandW = Math.max(4, bandX2 - bandX1);
+
+  const shortTag = (name) => {
+    const n = String(name || "");
+    if (n === "1C") return "1C";
+    if (n === "Ridge") return "GR";
+    if (n === "Vortex") return "VX";
+    if (n === "Hodge") return "HG";
+    if (n.includes("IT")) return "IT";
+    if (n === "Bio") return "BO";
+    return n.slice(0, 2).toUpperCase();
+  };
+
+  // Sort by x position to stagger overlapping labels cleanly above / below the track
+  const items = engines
+    .map((e) => ({
+      code: shortTag(e.name),
+      name: e.name,
+      p: Number(e.p ?? 0.5),
+      x: pToX(e.p),
+    }))
+    .sort((a, b) => a.x - b.x);
+
+  const placed = [];
+  let lastTopX = -999;
+  let lastBotX = -999;
+  for (const it of items) {
+    let tier = "top";
+    if (it.x - lastTopX < 24) {
+      if (it.x - lastBotX >= 22) tier = "bot";
+      else tier = it.x - lastTopX >= it.x - lastBotX ? "top" : "bot";
+    }
+    if (tier === "top") lastTopX = it.x;
+    else lastBotX = it.x;
+    placed.push({ ...it, tier });
+  }
+
+  const hybX = pToX(pHybrid);
+  const hybCol = pHybrid >= 0.5 ? cH : cA;
+
+  const pinsSvg = placed
+    .map((it) => {
+      const col = it.p >= 0.5 ? cH : cA;
+      const lblY = it.tier === "top" ? trackY - 14 : trackY + 23;
+      const stemY = it.tier === "top" ? trackY - 9 : trackY + 9;
+      return `
+        <g class="spec-pin">
+          <line x1="${it.x.toFixed(1)}" y1="${trackY}" x2="${it.x.toFixed(1)}" y2="${stemY}" stroke="${escAttr(col)}" stroke-width="1.3" opacity="0.78"/>
+          <circle cx="${it.x.toFixed(1)}" cy="${trackY}" r="3.6" fill="${escAttr(col)}" stroke="var(--bg-oled, #050811)" stroke-width="1.3"/>
+          <text x="${it.x.toFixed(1)}" y="${lblY}" text-anchor="middle" fill="${escAttr(col)}" font-size="8.5" font-weight="800" font-family="system-ui,sans-serif">${escAttr(it.code)}</text>
+        </g>`;
+    })
+    .join("");
+
+  const spreadLabel =
+    spreadPp <= 8 ? "Bardzo ciasny konsensus" : spreadPp <= 18 ? "Umiarkowany rozrzut" : "Szeroki rozrzut modeli";
+
+  return `
+    <div class="engine-spectrum-wrap">
+      <div class="spec-head-row">
+        <span class="spec-club-lbl" style="--tc:${escAttr(cH)}">◄ ${escAttr(hShort)}</span>
+        <span class="spec-spread-pill">Rozrzut: <strong>${spreadPp} pp</strong> · ${spreadLabel}</span>
+        <span class="spec-club-lbl" style="--tc:${escAttr(cA)}">${escAttr(aShort)} ►</span>
+      </div>
+      <svg class="engine-spectrum-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Spektrum rozrzutu ${engines.length} modeli: rozrzut ${spreadPp} pp">
+        <defs>
+          <linearGradient id="spec-track-g" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="${escAttr(cH)}" stop-opacity="0.34"/>
+            <stop offset="50%" stop-color="#94A3B8" stop-opacity="0.12"/>
+            <stop offset="100%" stop-color="${escAttr(cA)}" stop-opacity="0.34"/>
+          </linearGradient>
+        </defs>
+        <!-- Full tug-of-war track -->
+        <rect x="${padX}" y="${trackY - 4}" width="${trackW}" height="8" rx="4" fill="url(#spec-track-g)"/>
+        <!-- 50% centerline -->
+        <line x1="${W / 2}" y1="${trackY - 12}" x2="${W / 2}" y2="${trackY + 12}" stroke="rgba(148,163,184,0.45)" stroke-width="1" stroke-dasharray="2 2"/>
+        <!-- Dispersion span band -->
+        <rect x="${bandX1.toFixed(1)}" y="${trackY - 5.5}" width="${bandW.toFixed(1)}" height="11" rx="5.5" fill="rgba(255,255,255,0.14)" stroke="rgba(255,255,255,0.34)" stroke-width="1"/>
+        ${pinsSvg}
+        <!-- Hybrid final target diamond -->
+        <polygon points="${hybX.toFixed(1)},${trackY - 7.5} ${(hybX + 6.5).toFixed(1)},${trackY} ${hybX.toFixed(1)},${trackY + 7.5} ${(hybX - 6.5).toFixed(1)},${trackY}"
+                 fill="${escAttr(hybCol)}" stroke="#FFFFFF" stroke-width="1.6"/>
+        <!-- Axis ticks -->
+        <text x="${padX}" y="${H - 3}" text-anchor="start" fill="var(--muted-dim)" font-size="8.5" font-family="system-ui,sans-serif">100%</text>
+        <text x="${W / 2}" y="${H - 3}" text-anchor="middle" fill="var(--muted-dim)" font-size="8.5" font-family="system-ui,sans-serif">50/50</text>
+        <text x="${W - padX}" y="${H - 3}" text-anchor="end" fill="var(--muted-dim)" font-size="8.5" font-family="system-ui,sans-serif">100%</text>
+      </svg>
+    </div>
+  `;
+}
+
+/**
+ * v11.0: Dual-Club Form Momentum Sparkline SVG (last 8-10 match-by-match ratings).
+ */
+export function renderFormSparklineSvg(homeTrend, awayTrend, hShort, aShort, cH = "#22D3EE", cA = "#A78BFA") {
+  const hArr = (Array.isArray(homeTrend) ? homeTrend : []).map(Number).filter(Number.isFinite);
+  const aArr = (Array.isArray(awayTrend) ? awayTrend : []).map(Number).filter(Number.isFinite);
+  if (hArr.length < 2 && aArr.length < 2) {
+    return `<div class="muted-xs" style="padding:10px 4px; text-align:center;">Zbyt mało rozegranych meczów w sezonie, aby wykreślić trend siły.</div>`;
+  }
+
+  const allVals = [...hArr, ...aArr];
+  let minV = Math.min(...allVals);
+  let maxV = Math.max(...allVals);
+  const span = Math.max(maxV - minV, 35);
+  minV -= span * 0.14;
+  maxV += span * 0.14;
+
+  const W = 320;
+  const H = 108;
+  const padL = 32;
+  const padR = 14;
+  const padT = 12;
+  const padB = 20;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const maxLen = Math.max(hArr.length, aArr.length, 2);
+
+  const mapY = (v) => padT + (1 - (v - minV) / Math.max(maxV - minV, 1)) * plotH;
+  const buildSeries = (arr) => {
+    if (arr.length < 2) return null;
+    const offset = maxLen - arr.length;
+    const pts = arr.map((v, i) => {
+      const x = padL + ((i + offset) / Math.max(maxLen - 1, 1)) * plotW;
+      const y = mapY(v);
+      return [x, y, v];
+    });
+    const line = `M ${pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" L ")}`;
+    const baseY = padT + plotH;
+    const area = `${line} L ${pts[pts.length - 1][0].toFixed(1)},${baseY} L ${pts[0][0].toFixed(1)},${baseY} Z`;
+    const delta = Math.round(arr[arr.length - 1] - arr[0]);
+    return { pts, line, area, last: pts[pts.length - 1], delta };
+  };
+
+  const sH = buildSeries(hArr);
+  const sA = buildSeries(aArr);
+  const midV = Math.round((minV + maxV) / 2);
+  const gridVals = [Math.round(maxV), midV, Math.round(minV)];
+
+  const fmtDelta = (d) => {
+    if (d == null) return "";
+    const cls = d >= 6 ? "up" : d <= -6 ? "down" : "flat";
+    const arrow = d >= 6 ? "▲" : d <= -6 ? "▼" : "•";
+    return `<span class="spark-delta ${cls}">${arrow} ${d >= 0 ? "+" : ""}${d}</span>`;
+  };
+
+  return `
+    <div class="sparkline-wrap">
+      <div class="spark-legend-row">
+        <span class="spark-leg-item">
+          <span class="spark-dot" style="background:${escAttr(cH)}"></span>
+          <strong>${escAttr(hShort)}</strong>
+          ${sH ? fmtDelta(sH.delta) : ""}
+        </span>
+        <span class="spark-leg-item">
+          <span class="spark-dot" style="background:${escAttr(cA)}"></span>
+          <strong>${escAttr(aShort)}</strong>
+          ${sA ? fmtDelta(sA.delta) : ""}
+        </span>
+      </div>
+      <svg class="sparkline-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Trend formy ostatnich ${maxLen} meczów: ${escAttr(hShort)} vs ${escAttr(aShort)}">
+        <defs>
+          <linearGradient id="spk-h-g" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${escAttr(cH)}" stop-opacity="0.28"/>
+            <stop offset="100%" stop-color="${escAttr(cH)}" stop-opacity="0.0"/>
+          </linearGradient>
+          <linearGradient id="spk-a-g" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${escAttr(cA)}" stop-opacity="0.24"/>
+            <stop offset="100%" stop-color="${escAttr(cA)}" stop-opacity="0.0"/>
+          </linearGradient>
+        </defs>
+        ${gridVals
+          .map((gv) => {
+            const gy = mapY(gv);
+            return `
+              <line x1="${padL}" y1="${gy.toFixed(1)}" x2="${W - padR}" y2="${gy.toFixed(1)}" stroke="rgba(148,163,184,0.14)" stroke-width="1" stroke-dasharray="3 3"/>
+              <text x="${padL - 5}" y="${(gy + 3).toFixed(1)}" text-anchor="end" fill="var(--muted-dim)" font-size="8.5" font-family="system-ui,sans-serif">${gv}</text>`;
+          })
+          .join("")}
+        ${sA ? `<path d="${sA.area}" fill="url(#spk-a-g)"/>` : ""}
+        ${sH ? `<path d="${sH.area}" fill="url(#spk-h-g)"/>` : ""}
+        ${sA ? `<path d="${sA.line}" fill="none" stroke="${escAttr(cA)}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 2.5"/>` : ""}
+        ${sH ? `<path d="${sH.line}" fill="none" stroke="${escAttr(cH)}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>` : ""}
+        ${sA ? `<circle cx="${sA.last[0].toFixed(1)}" cy="${sA.last[1].toFixed(1)}" r="3.8" fill="${escAttr(cA)}" stroke="var(--bg-oled, #050811)" stroke-width="1.5"/>` : ""}
+        ${sH ? `<circle cx="${sH.last[0].toFixed(1)}" cy="${sH.last[1].toFixed(1)}" r="4.2" fill="${escAttr(cH)}" stroke="var(--bg-oled, #050811)" stroke-width="1.6"/>` : ""}
+        <text x="${padL}" y="${H - 4}" text-anchor="start" fill="var(--muted-dim)" font-size="8.5" font-family="system-ui,sans-serif">−${maxLen - 1} meczów</text>
+        <text x="${W - padR}" y="${H - 4}" text-anchor="end" fill="var(--muted-dim)" font-size="8.5" font-family="system-ui,sans-serif">Teraz (Live)</text>
+      </svg>
+    </div>
+  `;
+}
+
+/**
+ * v11.0: Compact 54x20 inline sparkline for Ranking table rows.
+ */
+export function renderMiniSparklineSvg(trend) {
+  const arr = (Array.isArray(trend) ? trend : []).map(Number).filter(Number.isFinite);
+  if (arr.length < 2) return "";
+  const minV = Math.min(...arr);
+  const maxV = Math.max(...arr);
+  const span = Math.max(maxV - minV, 8);
+  const W = 54;
+  const H = 20;
+  const pad = 3;
+  const pts = arr.map((v, i) => {
+    const x = pad + (i / (arr.length - 1)) * (W - pad * 2);
+    const y = pad + (1 - (v - minV) / span) * (H - pad * 2);
+    return [x, y];
+  });
+  const delta = arr[arr.length - 1] - arr[0];
+  const stroke = delta >= 6 ? "#10B981" : delta <= -6 ? "#FB7185" : "#64748B";
+  const last = pts[pts.length - 1];
+  const d = `M ${pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" L ")}`;
+  return `
+    <svg class="mini-spark-svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true">
+      <path d="${d}" fill="none" stroke="${stroke}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="2.3" fill="${stroke}"/>
+    </svg>
+  `;
+}
+
+/**
+ * v11.0: Tactical Advantage Zones (5-zone head-to-head breakdown with automatic edge badges).
+ */
+export function renderTacticalAdvantageZones(m, hShort, aShort, cH = "#22D3EE", cA = "#A78BFA") {
+  const axes = _computeTacticalAxes(m);
+  if (!axes) return "";
+  const hMeta = getClubMeta(m.home_club_id, m.home_team);
+  const aMeta = getClubMeta(m.away_club_id, m.away_team);
+  let hWins = 0;
+  let aWins = 0;
+
+  const rowsHtml = axes
+    .map((ax) => {
+      const diff = ax.h - ax.a;
+      let edgeBadge = `<span class="adv-edge-pill even">REMIS</span>`;
+      if (diff >= 5) {
+        hWins++;
+        edgeBadge = `<span class="adv-edge-pill home" style="--ec:${escAttr(cH)}">▲ ${escAttr(hMeta.code)}</span>`;
+      } else if (diff <= -5) {
+        aWins++;
+        edgeBadge = `<span class="adv-edge-pill away" style="--ec:${escAttr(cA)}">▲ ${escAttr(aMeta.code)}</span>`;
+      }
+      return `
+        <div class="adv-zone-row">
+          <div class="adv-zone-top">
+            <span class="adv-val home">${escAttr(ax.hRaw)}</span>
+            <span class="adv-zone-lbl">${ax.icon} ${escAttr(ax.key)}</span>
+            <span class="adv-val away">${escAttr(ax.aRaw)}</span>
+          </div>
+          <div class="adv-zone-mid">
+            <div class="adv-bar-half left"><div class="adv-bar-fill" style="width:${ax.h}%; background:${escAttr(cH)}"></div></div>
+            ${edgeBadge}
+            <div class="adv-bar-half right"><div class="adv-bar-fill" style="width:${ax.a}%; background:${escAttr(cA)}"></div></div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  return `
+    <div class="adv-zones-wrap">
+      <div class="adv-zones-summary">
+        <span class="adv-sum-side" style="--tc:${escAttr(cH)}">${escAttr(hShort)}: <strong>${hWins}</strong> stref</span>
+        <span class="muted-xs">Bilans stref taktycznych</span>
+        <span class="adv-sum-side" style="--tc:${escAttr(cA)}">${escAttr(aShort)}: <strong>${aWins}</strong> stref</span>
+      </div>
+      <div class="adv-zones-list">${rowsHtml}</div>
+    </div>
+  `;
+}
+
+/**
+ * v11.0: Visual Play-Off Tournament Bracket SVG (QF 1v8/4v5/2v7/3v6 -> SF -> Final 🏆).
+ * Driven 100% by 10,000 correlated Monte Carlo simulations in mc_worker.js.
+ */
+export function renderPlayoffBracketSvg(bracket, activeLeague = "PL_M") {
+  if (!bracket || !bracket.qfPairs || bracket.qfPairs.length < 4) return "";
+  const { qfPairs, sfPairs, finalPair, champion } = bracket;
+  const champMeta = getClubMeta(champion.club_id, champion.team);
+  const leagueTitle = activeLeague === "IT_M" ? "Scudetto · SuperLega" : "Mistrzostwo · PlusLiga";
+
+  const drawBox = (x, y, w, h, teamA, teamB, metric, isFinal = false) => {
+    const mA = getClubMeta(teamA.club_id, teamA.team);
+    const mB = getClubMeta(teamB.club_id, teamB.team);
+    const pA = Math.round(teamA[metric] || 0);
+    const pB = Math.round(teamB[metric] || 0);
+    const aFav = pA >= pB;
+    const midY = y + h / 2;
+    return `
+      <g class="po-b-node ${isFinal ? "is-final" : ""}">
+        <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" class="po-b-rect"/>
+        <line x1="${x + 4}" y1="${midY}" x2="${x + w - 4}" y2="${midY}" class="po-b-div"/>
+        <rect x="${x}" y="${y + 2}" width="3.2" height="${h / 2 - 4}" rx="1.5" fill="${escAttr(mA.primary)}"/>
+        <rect x="${x}" y="${midY + 2}" width="3.2" height="${h / 2 - 4}" rx="1.5" fill="${escAttr(mB.primary)}"/>
+        <text x="${x + 7}" y="${y + 13.5}" class="po-b-code ${aFav ? "fav" : ""}">${teamA.seed ? `#${teamA.seed} ` : ""}${escAttr(mA.code)}</text>
+        <text x="${x + w - 6}" y="${y + 13.5}" text-anchor="end" class="po-b-pct ${aFav ? "fav" : ""}">${pA}%</text>
+        <text x="${x + 7}" y="${midY + 13.5}" class="po-b-code ${!aFav ? "fav" : ""}">${teamB.seed ? `#${teamB.seed} ` : ""}${escAttr(mB.code)}</text>
+        <text x="${x + w - 6}" y="${midY + 13.5}" text-anchor="end" class="po-b-pct ${!aFav ? "fav" : ""}">${pB}%</text>
+      </g>`;
+  };
+
+  const qfX = 6;
+  const qfW = 104;
+  const qfH = 38;
+  const qfYs = [22, 68, 122, 168];
+
+  const sfX = 132;
+  const sfW = 98;
+  const sfH = 38;
+  const sfYs = [45, 145];
+
+  const finX = 250;
+  const finW = 104;
+  const finH = 44;
+  const finY = 92;
+
+  const conn = (x1, y1, x2, y2) => {
+    const mx = ((x1 + x2) / 2).toFixed(1);
+    return `<path d="M ${x1} ${y1} H ${mx} V ${y2} H ${x2}" fill="none" class="po-b-line"/>`;
+  };
+
+  return `
+    <section class="card po-bracket-card">
+      <div class="po-bracket-head">
+        <div>
+          <div class="po-bracket-kicker">PROJEKCJA DRABINKI PLAY-OFF</div>
+          <h2 class="card-title">${escAttr(leagueTitle)}</h2>
+        </div>
+        <div class="po-champ-pill" style="--champ-c:${escAttr(champMeta.primary)}">
+          <span class="po-champ-trophy">🏆</span>
+          <div>
+            <div class="po-champ-name">${escAttr(champMeta.short)}</div>
+            <div class="po-champ-pct">${Math.round(champion.pTitle)}% Mistrz</div>
+          </div>
+        </div>
+      </div>
+
+      <svg class="po-bracket-svg" viewBox="0 0 360 218" role="img" aria-label="Drabinka Play-Off: ćwierćfinały, półfinały i finał">
+        <!-- Round column captions -->
+        <text x="${qfX + qfW / 2}" y="13" text-anchor="middle" class="po-b-col">ĆWIERĆFINAŁ (% SF)</text>
+        <text x="${sfX + sfW / 2}" y="13" text-anchor="middle" class="po-b-col">PÓŁFINAŁ (% FIN)</text>
+        <text x="${finX + finW / 2}" y="13" text-anchor="middle" class="po-b-col">FINAŁ 🏆 (% MISTRZ)</text>
+
+        <!-- Bracket connectors QF -> SF -->
+        ${conn(qfX + qfW, qfYs[0] + qfH / 2, sfX, sfYs[0] + sfH / 2)}
+        ${conn(qfX + qfW, qfYs[1] + qfH / 2, sfX, sfYs[0] + sfH / 2)}
+        ${conn(qfX + qfW, qfYs[2] + qfH / 2, sfX, sfYs[1] + sfH / 2)}
+        ${conn(qfX + qfW, qfYs[3] + qfH / 2, sfX, sfYs[1] + sfH / 2)}
+
+        <!-- Bracket connectors SF -> Final -->
+        ${conn(sfX + sfW, sfYs[0] + sfH / 2, finX, finY + finH / 2)}
+        ${conn(sfX + sfW, sfYs[1] + sfH / 2, finX, finY + finH / 2)}
+
+        <!-- QF Boxes -->
+        ${qfPairs.map(([a, b], idx) => drawBox(qfX, qfYs[idx], qfW, qfH, a, b, "pSf", false)).join("")}
+
+        <!-- SF Boxes -->
+        ${sfPairs.map(([a, b], idx) => drawBox(sfX, sfYs[idx], sfW, sfH, a, b, "pFinal", false)).join("")}
+
+        <!-- Final Box -->
+        ${drawBox(finX, finY, finW, finH, finalPair[0], finalPair[1], "pTitle", true)}
+      </svg>
+    </section>
   `;
 }

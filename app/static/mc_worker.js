@@ -153,10 +153,12 @@ export function runCorrelatedMonteCarlo(payload) {
   };
 
   const sumPts = new Float64Array(nC);
+  const sumRank = new Float64Array(nC);
   const cntTop8 = new Int32Array(nC);
   const cntTop4 = new Int32Array(nC);
   const cntFirst = new Int32Array(nC);
   const cntLast = new Int32Array(nC);
+  const cntSf = new Int32Array(nC);
   const cntFinal = new Int32Array(nC);
   const cntTitle = new Int32Array(nC);
   const order = Array.from({ length: nC }, (_, i) => i);
@@ -240,6 +242,7 @@ export function runCorrelatedMonteCarlo(payload) {
     for (let rank = 0; rank < nC; rank++) {
       const ci = order[rank];
       sumPts[ci] += pts[ci];
+      sumRank[ci] += rank + 1;
       if (rank === 0) cntFirst[ci]++;
       if (rank < 4) cntTop4[ci]++;
       if (rank < 8) cntTop8[ci]++;
@@ -252,6 +255,10 @@ export function runCorrelatedMonteCarlo(payload) {
       const qf2 = simSeriesWinner(order[3], order[4], theta, 3, rand);
       const qf3 = simSeriesWinner(order[1], order[6], theta, 3, rand);
       const qf4 = simSeriesWinner(order[2], order[5], theta, 3, rand);
+      cntSf[qf1]++;
+      cntSf[qf2]++;
+      cntSf[qf3]++;
+      cntSf[qf4]++;
       const sf1 = simSeriesWinner(qf1, qf2, theta, 3, rand);
       const sf2 = simSeriesWinner(qf3, qf4, theta, 3, rand);
       cntFinal[sf1]++;
@@ -267,16 +274,58 @@ export function runCorrelatedMonteCarlo(payload) {
       team: c.team,
       curPts: c.pts0,
       avgPts: Math.round(sumPts[i] / nSims),
+      avgRank: Number((sumRank[i] / nSims).toFixed(2)),
       pTop8: (cntTop8[i] / nSims) * 100,
       pTop4: (cntTop4[i] / nSims) * 100,
       pFirst: (cntFirst[i] / nSims) * 100,
+      pSf: (cntSf[i] / nSims) * 100,
       pFinal: (cntFinal[i] / nSims) * 100,
       pTitle: (cntTitle[i] / nSims) * 100,
       pLast: (cntLast[i] / nSims) * 100,
     }))
-    .sort((a, b) => b.avgPts - a.avgPts || b.pTitle - a.pTitle || b.pTop8 - a.pTop8);
+    .sort((a, b) => b.avgPts - a.avgPts || a.avgRank - b.avgRank || b.pTitle - a.pTitle || b.pTop8 - a.pTop8);
 
-  return { rows, nFixtures: fixtures.length, nSims };
+  // Build projected Play-Off bracket from top-8 average seeds
+  let bracket = null;
+  if (rows.length >= 8) {
+    const seeds = rows.slice(0, 8).map((r, idx) => ({
+      seed: idx + 1,
+      club_id: r.club_id,
+      team: r.team,
+      pTop8: r.pTop8,
+      pSf: r.pSf,
+      pFinal: r.pFinal,
+      pTitle: r.pTitle,
+    }));
+    const pickAdv = (a, b, metric) => ((a[metric] || 0) >= (b[metric] || 0) ? a : b);
+    const qfPairs = [
+      [seeds[0], seeds[7]], // 1 vs 8
+      [seeds[3], seeds[4]], // 4 vs 5
+      [seeds[1], seeds[6]], // 2 vs 7
+      [seeds[2], seeds[5]], // 3 vs 6
+    ];
+    const qfWinners = qfPairs.map(([a, b]) => pickAdv(a, b, "pSf"));
+    const sfPairs = [
+      [qfWinners[0], qfWinners[1]],
+      [qfWinners[2], qfWinners[3]],
+    ];
+    const sfWinners = sfPairs.map(([a, b]) => pickAdv(a, b, "pFinal"));
+    const champ = [...rows].sort((a, b) => b.pTitle - a.pTitle)[0] || sfWinners[0];
+    bracket = {
+      seeds,
+      qfPairs,
+      sfPairs,
+      finalPair: sfWinners,
+      champion: {
+        club_id: champ.club_id,
+        team: champ.team,
+        pTitle: champ.pTitle,
+        pFinal: champ.pFinal,
+      },
+    };
+  }
+
+  return { rows, nFixtures: fixtures.length, nSims, bracket };
 }
 
 if (typeof self !== "undefined" && typeof self.postMessage === "function" && typeof window === "undefined") {

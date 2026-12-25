@@ -690,6 +690,10 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
         if active_cids_26:
             rdf = rdf.loc[rdf["club_id"].astype(str).isin(active_cids_26)]
         rdf = rdf.sort_values("rating", ascending=False).reset_index(drop=True)
+        from app.league_common import compute_club_momentum_trends
+
+        final_r_it = {str(r["club_id"]): _safe_float(r["rating"], 1500.0) for _, r in rdf.iterrows()}
+        trends_it = compute_club_momentum_trends(played_26, final_r_it, max_points=10)
         for idx, r in rdf.iterrows():
             cid = str(r["club_id"])
             rk = idx + 1
@@ -698,10 +702,12 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
             rank_by_club[cid] = rk
             rating_by_club[cid] = rt
             prof = profiles.get(cid, {})
+            tr_series = trends_it.get(cid, [round(rt, 1)])
             if prof:
                 prof["rank"] = rk
                 prof["rating"] = round(rt, 1)
                 prof["rd"] = round(rd, 1)
+                prof["rating_trend"] = tr_series
             ratings_list.append({
                 "rank": rk,
                 "table_rank": int(prof.get("table_rank", rk)),
@@ -719,6 +725,7 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
                 "away_record": prof.get("away_record", "0-0"),
                 "form": prof.get("form", []),
                 "last5": prof.get("last5", []),
+                "rating_trend": tr_series,
                 "box_stats": team_box_stats.get(cid),
             })
 

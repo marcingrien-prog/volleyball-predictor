@@ -5010,14 +5010,19 @@ html, body {
   top: 10%;
   bottom: 10%;
   transform: skewY(-18deg);
-  background: linear-gradient(180deg, #22D3EE, #A78BFA);
-  box-shadow: 0 0 10px rgba(34, 211, 238, 0.45);
+  background: linear-gradient(180deg, var(--club-h, #22D3EE), var(--club-a, #A78BFA));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--club-h, #22D3EE) 45%, transparent);
 }
 .match-card-v7.club-accented::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(115deg, rgba(34, 211, 238, 0.05) 0%, transparent 38%, rgba(167, 139, 250, 0.04) 100%);
+  background: linear-gradient(
+    115deg,
+    color-mix(in srgb, var(--club-h, #22D3EE) 8%, transparent) 0%,
+    transparent 42%,
+    color-mix(in srgb, var(--club-a, #A78BFA) 8%, transparent) 100%
+  );
   pointer-events: none;
 }
 
@@ -5034,16 +5039,16 @@ html, body {
 }
 
 .hit-poster-card {
-  border-color: rgba(34, 211, 238, 0.34);
+  border-color: color-mix(in srgb, var(--club-h, #22D3EE) 42%, rgba(255, 255, 255, 0.14));
   background:
-    repeating-linear-gradient(-26deg, rgba(255, 255, 255, 0.028) 0 8px, transparent 8px 20px),
-    radial-gradient(circle at 12% 35%, rgba(34, 211, 238, 0.26), transparent 52%),
-    radial-gradient(circle at 88% 35%, rgba(167, 139, 250, 0.26), transparent 52%),
-    linear-gradient(155deg, rgba(20, 30, 56, 0.86), rgba(7, 11, 24, 0.86));
+    repeating-linear-gradient(-26deg, rgba(255, 255, 255, 0.025) 0 8px, transparent 8px 20px),
+    radial-gradient(circle at 12% 35%, color-mix(in srgb, var(--club-h, #22D3EE) 34%, transparent), transparent 54%),
+    radial-gradient(circle at 88% 35%, color-mix(in srgb, var(--club-a, #A78BFA) 34%, transparent), transparent 54%),
+    linear-gradient(155deg, rgba(20, 30, 56, 0.88), rgba(7, 11, 24, 0.88));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.16),
     0 14px 36px rgba(0, 0, 0, 0.48),
-    0 0 26px rgba(34, 211, 238, 0.12);
+    0 0 26px color-mix(in srgb, var(--club-h, #22D3EE) 16%, transparent);
 }
 .hit-poster-card::after,
 .ex-bar-tile.is-leader::after {
@@ -5079,12 +5084,17 @@ html, body {
 .sets-mini-card.s4 .sets-mini-bar { background: linear-gradient(180deg, #C4B5FD, #7C3AED); }
 .sets-mini-card.s5 .sets-mini-bar { background: linear-gradient(180deg, #FCD34D, #D97706); }
 
-/* Hero Dual Cyan/Violet Stadium Spotlights */
+/* Hero Dual True Club-Color Stadium Spotlights */
 .hero-arena-pazur {
+  --home: var(--club-h, #22D3EE);
+  --home-strong: color-mix(in srgb, var(--club-h, #22D3EE) 84%, #ffffff);
+  --away: var(--club-a, #A78BFA);
+  --away-strong: color-mix(in srgb, var(--club-a, #A78BFA) 84%, #ffffff);
   background:
-    radial-gradient(circle at 14% 28%, rgba(34, 211, 238, 0.28), transparent 54%),
-    radial-gradient(circle at 86% 28%, rgba(167, 139, 250, 0.28), transparent 54%),
-    linear-gradient(165deg, rgba(18, 28, 52, 0.82), rgba(6, 10, 22, 0.80));
+    radial-gradient(circle at 14% 28%, color-mix(in srgb, var(--club-h, #22D3EE) 34%, transparent), transparent 56%),
+    radial-gradient(circle at 86% 28%, color-mix(in srgb, var(--club-a, #A78BFA) 34%, transparent), transparent 56%),
+    linear-gradient(165deg, rgba(18, 28, 52, 0.86), rgba(6, 10, 22, 0.84));
+  border-color: color-mix(in srgb, var(--club-h, #22D3EE) 34%, rgba(148, 163, 184, 0.18));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -5201,24 +5211,24 @@ html, body {
   bottom: -6px;
   height: 10px;
   border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgba(34, 211, 238, 0.45), transparent 72%);
+  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--club-h, #22D3EE) 52%, transparent), transparent 72%);
   filter: blur(4px);
   pointer-events: none;
 }
 .hero-arena-pazur .hero7-side:last-child .club-medallion.sz-lg::after,
 .hit-poster-card .hit-feat-team:last-child .club-medallion.sz-lg::after {
-  background: radial-gradient(ellipse at center, rgba(167, 139, 250, 0.48), transparent 72%);
+  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--club-a, #A78BFA) 52%, transparent), transparent 72%);
 }
 .hero-arena-pazur .club-medallion.sz-lg img,
 .hit-poster-card .club-medallion.sz-lg img {
   filter:
-    drop-shadow(0 0 12px rgba(34, 211, 238, 0.36))
+    drop-shadow(0 0 12px color-mix(in srgb, var(--club-h, #22D3EE) 42%, transparent))
     drop-shadow(0 8px 14px rgba(0, 0, 0, 0.65));
 }
 .hero-arena-pazur .hero7-side:last-child .club-medallion.sz-lg img,
 .hit-poster-card .hit-feat-team:last-child .club-medallion.sz-lg img {
   filter:
-    drop-shadow(0 0 12px rgba(167, 139, 250, 0.40))
+    drop-shadow(0 0 12px color-mix(in srgb, var(--club-a, #A78BFA) 42%, transparent))
     drop-shadow(0 8px 14px rgba(0, 0, 0, 0.65));
 }
 
@@ -5864,4 +5874,977 @@ html[data-theme="light"] .lg-btn.active {
   background: #22D3EE;
   color: #050811;
   box-shadow: none;
+}
+
+/* ==========================================================================
+   v11.0 FULL VISUAL OVERHAUL
+   - Floating Pill Bottom Nav & GPU View Transitions
+   - Spotlight Matchday Carousel & Live Countdown Pills
+   - Versus Broadcast Match Cards (3-Column True Club Colors + Mini Form)
+   - Arena Scoreboard Recaps Cards
+   - 6-Engine Dispersion Spectrum SVG, Dual Form Sparkline, Mini Sparklines
+   - Tactical Advantage Zones & Play-Off Tournament Bracket SVG
+   - 3rd Theme: Carbon Pro (Minimalist FotMob/Sofascore)
+   - Distinct League Identity: PL_M (PlusLiga) vs IT_M (SuperLega Azzurro+Gold)
+   ========================================================================== */
+
+/* 1. Floating Pill Bottom Navigation */
+.bottom-nav {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(10px + var(--safe-bottom));
+  width: calc(100% - 24px);
+  max-width: 488px;
+  height: 62px;
+  padding: 5px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(9, 14, 26, 0.88);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  z-index: 45;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  align-items: center;
+  gap: 4px;
+}
+.bottom-nav .nav-item {
+  height: 50px;
+  border-radius: 999px;
+  padding: 4px 6px;
+  gap: 2px;
+  transition: background 0.18s ease, color 0.18s ease, transform 0.12s ease;
+}
+.bottom-nav .nav-item:active {
+  transform: scale(0.95);
+}
+.bottom-nav .nav-item.active {
+  background: color-mix(in srgb, var(--home) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--home) 36%, transparent);
+}
+.bottom-nav .nav-item.active .nav-pill {
+  background: transparent;
+}
+.main-content {
+  padding-bottom: calc(92px + var(--safe-bottom));
+}
+.toast {
+  bottom: calc(86px + var(--safe-bottom));
+}
+
+/* 2. GPU-Composited View Transitions & Skeleton Loaders */
+@keyframes viewSlideIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.view-section:not(.hidden) {
+  animation: viewSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes skelPulse {
+  0%, 100% { opacity: 0.42; }
+  50%      { opacity: 0.84; }
+}
+.skeleton-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: skelPulse 1.35s ease-in-out infinite;
+}
+.skel-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.skel-versus {
+  display: grid;
+  grid-template-columns: 1fr 0.7fr 1fr;
+  align-items: center;
+  gap: 10px;
+}
+.skel-side, .skel-mid {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+}
+.skel-circle {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.16);
+}
+.skel-bar {
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+}
+.skel-bar.w20 { width: 20%; }
+.skel-bar.w25 { width: 42%; }
+.skel-bar.w30 { width: 32%; }
+.skel-bar.w40 { width: 72%; height: 14px; }
+.skel-bar.w60 { width: 74%; }
+.skel-bar.full { width: 100%; height: 6px; }
+
+/* 3. Live Countdown Pill */
+@keyframes cdBlink {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50%      { opacity: 0.35; transform: scale(0.75); }
+}
+.countdown-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 750;
+  color: var(--muted);
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.countdown-pill.compact {
+  font-size: 10.5px;
+  padding: 2px 8px;
+}
+.countdown-pill.urgent {
+  color: #FCA5A5;
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(248, 113, 113, 0.42);
+}
+.cd-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #EF4444;
+  box-shadow: 0 0 6px #EF4444;
+  animation: cdBlink 1.3s ease-in-out infinite;
+}
+
+/* 4. Spotlight Matchday Carousel */
+.carousel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 2px;
+}
+.carousel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+.carousel-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 850;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.carousel-hint {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--home);
+}
+.matchday-carousel {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 2px 1px 6px;
+}
+.matchday-carousel::-webkit-scrollbar {
+  display: none;
+}
+.carousel-card {
+  flex: 0 0 88%;
+  scroll-snap-align: center;
+  min-width: 0;
+}
+.carousel-card:only-child {
+  flex: 0 0 100%;
+}
+.hit-feat-pill.tight {
+  background: rgba(167, 139, 250, 0.18);
+  color: #DDD6FE;
+  border-color: rgba(167, 139, 250, 0.38);
+}
+.hit-feat-pct-duel {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 18px;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+.c-club-h {
+  color: color-mix(in srgb, var(--club-h, #22D3EE) 82%, #ffffff);
+}
+.c-club-a {
+  color: color-mix(in srgb, var(--club-a, #A78BFA) 82%, #ffffff);
+}
+.hit-pct-sep {
+  font-size: 13px;
+  color: var(--muted-dim);
+}
+
+/* 5. Versus Broadcast Match Cards (3-Column True Club Colors + Mini Form) */
+.mc-versus {
+  padding: 11px 13px 11px;
+  background:
+    radial-gradient(circle at 8% 50%, color-mix(in srgb, var(--club-h, #22D3EE) 16%, transparent), transparent 44%),
+    radial-gradient(circle at 92% 50%, color-mix(in srgb, var(--club-a, #A78BFA) 16%, transparent), transparent 44%),
+    var(--card);
+}
+.mc-v-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 9px;
+}
+.mc-v-side {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 4px;
+  min-width: 0;
+}
+.mc-v-side .club-medallion.sz-md {
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+.mc-v-side .club-medallion.sz-md img {
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.52));
+}
+.mc-v-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--muted);
+  line-height: 1.18;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-v-name.is-fav {
+  color: var(--text);
+  font-weight: 800;
+}
+.mc-v-sub {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.mc-v-rank {
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--muted-dim);
+  font-variant-numeric: tabular-nums;
+}
+.mc-mini-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.mc-fdot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+}
+.mc-fdot.W {
+  background: #10B981;
+}
+.mc-fdot.L {
+  background: #FB7185;
+  opacity: 0.78;
+}
+.mc-v-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 82px;
+}
+.mc-v-pct-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.mc-v-pct {
+  font-size: 17px;
+  font-weight: 850;
+  font-style: italic;
+  letter-spacing: -0.025em;
+  opacity: 0.72;
+}
+.mc-v-pct.is-fav {
+  font-size: 20px;
+  opacity: 1;
+}
+.mc-v-pct.home {
+  color: color-mix(in srgb, var(--club-h, #22D3EE) 84%, #ffffff);
+}
+.mc-v-pct.away {
+  color: color-mix(in srgb, var(--club-a, #A78BFA) 84%, #ffffff);
+}
+.mc-v-colon {
+  font-size: 12px;
+  color: var(--muted-dim);
+  font-weight: 700;
+}
+.mc-v-score-pill {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--muted);
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.mc-v-score-pill strong {
+  color: var(--text);
+  font-weight: 850;
+}
+.mc-v-tb-pill {
+  font-size: 10px;
+  font-weight: 800;
+  color: #FCD34D;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.30);
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+/* 6. Arena Scoreboard Recaps Cards ("Rozegrane · analiza") */
+.recap-scoreboard {
+  border-left-width: 4px;
+  padding: 12px 13px 10px;
+  background:
+    radial-gradient(circle at 8% 45%, color-mix(in srgb, var(--club-h, #22D3EE) 11%, transparent), transparent 42%),
+    radial-gradient(circle at 92% 45%, color-mix(in srgb, var(--club-a, #A78BFA) 11%, transparent), transparent 42%),
+    var(--card);
+}
+.recap-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.recap-sb-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 8px;
+}
+.recap-sb-team {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.recap-sb-team.away {
+  justify-content: flex-end;
+  text-align: right;
+}
+.recap-sb-team.is-winner {
+  color: var(--text);
+  font-weight: 800;
+}
+.recap-sb-team span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recap-sb-team .club-medallion.sz-sm {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+  flex-shrink: 0;
+}
+.recap-sb-score {
+  font-size: 22px;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  background: rgba(15, 23, 42, 0.62);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  padding: 3px 12px;
+  border-radius: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.recap-sets-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+.recap-set-tile {
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.50);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  color: var(--muted);
+}
+.recap-set-tile.is-deuce {
+  color: #FCD34D;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.36);
+}
+.recap-scoreboard .recap-card-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+.recap-open-cta {
+  font-weight: 750;
+  color: var(--home);
+  flex-shrink: 0;
+}
+
+/* 7. 6-Engine Dispersion Spectrum SVG */
+.engine-spectrum-wrap {
+  margin: 10px 0 8px;
+  padding: 9px 10px 6px;
+  border-radius: 13px;
+  background: rgba(7, 11, 22, 0.48);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+.spec-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.spec-club-lbl {
+  font-size: 10px;
+  font-weight: 800;
+  color: color-mix(in srgb, var(--tc, #22D3EE) 84%, #ffffff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 92px;
+}
+.spec-spread-pill {
+  font-size: 10px;
+  color: var(--muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.spec-spread-pill strong {
+  color: var(--text);
+}
+.engine-spectrum-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* 8. Club Form Momentum Sparkline SVG & Ranking Mini Sparklines */
+.sparkline-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.spark-legend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.spark-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+}
+.spark-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.spark-delta {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+.spark-delta.up {
+  color: #34D399;
+  background: rgba(16, 185, 129, 0.16);
+}
+.spark-delta.down {
+  color: #FDA4AF;
+  background: rgba(251, 113, 133, 0.16);
+}
+.spark-delta.flat {
+  color: var(--muted);
+  background: rgba(148, 163, 184, 0.14);
+}
+.sparkline-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.rank-row-v7 {
+  grid-template-columns: 24px 34px minmax(0, 1fr) auto;
+  border-left: 3px solid transparent;
+}
+.rank-row-v7.zone-top4 { border-left-color: var(--home); }
+.rank-row-v7.zone-po { border-left-color: #10B981; }
+.rank-row-v7.zone-rel { border-left-color: #FB7185; }
+.rank-pos.rel { color: #FB7185; }
+.rank-right-spark {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.mini-spark-svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+/* 9. Tactical Advantage Zones */
+.adv-zones-wrap {
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+.adv-zones-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  margin-bottom: 9px;
+}
+.adv-sum-side {
+  font-weight: 700;
+  color: color-mix(in srgb, var(--tc, #22D3EE) 84%, #ffffff);
+}
+.adv-zones-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.adv-zone-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.adv-zone-top {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.adv-val {
+  font-weight: 750;
+  color: var(--text);
+}
+.adv-val.away {
+  text-align: right;
+}
+.adv-zone-lbl {
+  font-size: 11px;
+  font-weight: 750;
+  color: var(--muted);
+  text-align: center;
+}
+.adv-zone-mid {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 6px;
+}
+.adv-bar-half {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  overflow: hidden;
+  display: flex;
+}
+.adv-bar-half.left {
+  justify-content: flex-end;
+}
+.adv-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+.adv-edge-pill {
+  font-size: 9.5px;
+  font-weight: 850;
+  letter-spacing: 0.03em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  min-width: 52px;
+  text-align: center;
+  white-space: nowrap;
+}
+.adv-edge-pill.home,
+.adv-edge-pill.away {
+  color: color-mix(in srgb, var(--ec, #22D3EE) 84%, #ffffff);
+  background: color-mix(in srgb, var(--ec, #22D3EE) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ec, #22D3EE) 38%, transparent);
+}
+.adv-edge-pill.even {
+  color: var(--muted);
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+/* 10. Play-Off Tournament Bracket SVG */
+.po-bracket-card {
+  background:
+    radial-gradient(circle at 88% 18%, rgba(245, 158, 11, 0.16), transparent 48%),
+    radial-gradient(circle at 12% 82%, rgba(34, 211, 238, 0.12), transparent 50%),
+    var(--card);
+}
+.po-bracket-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.po-bracket-kicker {
+  font-size: 9.5px;
+  font-weight: 850;
+  letter-spacing: 0.09em;
+  color: var(--home);
+  margin-bottom: 2px;
+}
+.po-champ-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--champ-c, #F59E0B) 16%, rgba(15, 23, 42, 0.72));
+  border: 1px solid color-mix(in srgb, var(--champ-c, #F59E0B) 46%, transparent);
+  flex-shrink: 0;
+}
+.po-champ-trophy { font-size: 16px; line-height: 1; }
+.po-champ-name { font-size: 11.5px; font-weight: 800; color: var(--text); line-height: 1.15; }
+.po-champ-pct { font-size: 10px; font-weight: 750; color: #FCD34D; font-variant-numeric: tabular-nums; }
+.po-bracket-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.po-b-col {
+  fill: var(--muted-dim);
+  font-size: 7.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  font-family: system-ui, sans-serif;
+}
+.po-b-line {
+  stroke: rgba(148, 163, 184, 0.34);
+  stroke-width: 1.3;
+}
+.po-b-rect {
+  fill: rgba(12, 19, 36, 0.78);
+  stroke: rgba(148, 163, 184, 0.24);
+  stroke-width: 1;
+}
+.po-b-node.is-final .po-b-rect {
+  fill: rgba(20, 28, 50, 0.90);
+  stroke: rgba(245, 158, 11, 0.56);
+  stroke-width: 1.4;
+}
+.po-b-div {
+  stroke: rgba(148, 163, 184, 0.16);
+  stroke-width: 0.8;
+}
+.po-b-code {
+  fill: var(--muted);
+  font-size: 9.5px;
+  font-weight: 700;
+  font-family: system-ui, sans-serif;
+}
+.po-b-code.fav {
+  fill: var(--text);
+  font-weight: 850;
+}
+.po-b-pct {
+  fill: var(--muted-dim);
+  font-size: 9px;
+  font-weight: 700;
+  font-family: system-ui, sans-serif;
+}
+.po-b-pct.fav {
+  fill: var(--home);
+  font-weight: 850;
+}
+
+/* 11. 3rd Theme: Carbon Pro (Minimalist FotMob / Sofascore Dark) */
+html[data-theme="carbon"] {
+  color-scheme: dark;
+  --bg-oled: #0B0D11;
+  --bg-elev: #13161C;
+  --card: #13161C;
+  --card-2: #1A1E26;
+  --border: #262B36;
+  --border-soft: #1F242E;
+  --glass-highlight: rgba(255, 255, 255, 0.04);
+  --glass-blur: none;
+  --text: #F3F4F6;
+  --muted: #9CA3AF;
+  --muted-dim: #7C8494;
+  --home: #38BDF8;
+  --home-strong: #7DD3FC;
+  --home-bg: rgba(56, 189, 248, 0.12);
+  --home-border: rgba(56, 189, 248, 0.36);
+  --away: #A78BFA;
+  --away-strong: #C4B5FD;
+  --away-bg: rgba(167, 139, 250, 0.12);
+  --away-border: rgba(167, 139, 250, 0.36);
+  --gauge-track: #222731;
+}
+html[data-theme="carbon"],
+html[data-theme="carbon"] body {
+  background: #0B0D11 !important;
+  background-image: none !important;
+}
+html[data-theme="carbon"] .top-bar {
+  background: rgba(11, 13, 17, 0.96);
+  backdrop-filter: none;
+  border-bottom-color: #262B36;
+}
+html[data-theme="carbon"] .bottom-nav {
+  background: #13161C;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-color: #2B313E;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+}
+html[data-theme="carbon"] .card,
+html[data-theme="carbon"] .match-card-v7,
+html[data-theme="carbon"] .recap-scoreboard {
+  background: #13161C;
+  border-color: #262B36;
+  box-shadow: none;
+}
+html[data-theme="carbon"] .hit-poster-card,
+html[data-theme="carbon"] .hero-arena-pazur,
+html[data-theme="carbon"] .po-bracket-card,
+html[data-theme="carbon"] .acc-hero-card,
+html[data-theme="carbon"] .typer-hero-card {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--club-h, #38BDF8) 12%, #13161C) 0%, #13161C 45%, #13161C 55%, color-mix(in srgb, var(--club-a, #A78BFA) 12%, #13161C) 100%);
+  border-color: #2C3240;
+  box-shadow: none;
+}
+html[data-theme="carbon"] .ghost-crest,
+html[data-theme="carbon"] .hit-vb-watermark,
+html[data-theme="carbon"] .hero-arena-pazur .club-medallion.sz-lg::after,
+html[data-theme="carbon"] .hit-poster-card .club-medallion.sz-lg::after,
+html[data-theme="carbon"] .hit-poster-card::after,
+html[data-theme="carbon"] .ex-bar-tile.is-leader::after {
+  display: none !important;
+}
+html[data-theme="carbon"] .acc-ring-arc.home,
+html[data-theme="carbon"] .acc-ring-arc.away,
+html[data-theme="carbon"] #detail-content .radar-poly.home,
+html[data-theme="carbon"] #detail-content .radar-poly.away {
+  filter: none;
+}
+html[data-theme="carbon"] .mc-v-score-pill,
+html[data-theme="carbon"] .countdown-pill,
+html[data-theme="carbon"] .recap-sb-score,
+html[data-theme="carbon"] .recap-set-tile,
+html[data-theme="carbon"] .engine-spectrum-wrap {
+  background: #1A1E26;
+  border-color: #2B313E;
+}
+html[data-theme="carbon"] .po-b-rect {
+  fill: #1A1E26;
+  stroke: #2B313E;
+}
+
+/* 12. Distinct League Visual Identity: SuperLega (IT_M — Azzurro + Scudetto Gold) */
+html[data-league="IT_M"] .top-bar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, #0EA5E9 0%, #38BDF8 45%, #F59E0B 100%);
+  pointer-events: none;
+}
+html[data-league="PL_M"] .top-bar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, #22D3EE 0%, #38BDF8 55%, #F43F5E 100%);
+  opacity: 0.72;
+  pointer-events: none;
+}
+html[data-league="IT_M"] .title-dot {
+  color: #F59E0B;
+}
+html[data-league="IT_M"] .lg-btn[data-league="IT_M"].active {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.34), rgba(245, 158, 11, 0.34));
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.58);
+}
+html[data-league="IT_M"]:not([data-theme="light"]):not([data-theme="carbon"]),
+html[data-league="IT_M"]:not([data-theme="light"]):not([data-theme="carbon"]) body {
+  background:
+    radial-gradient(ellipse 88% 42% at 16% -4%, rgba(14, 165, 233, 0.22), transparent 58%),
+    radial-gradient(ellipse 75% 38% at 86% 8%, rgba(245, 158, 11, 0.16), transparent 56%),
+    radial-gradient(ellipse 70% 38% at 50% 96%, rgba(37, 99, 235, 0.11), transparent 60%),
+    linear-gradient(rgba(148, 163, 184, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.03) 1px, transparent 1px),
+    var(--bg-oled);
+  background-size: auto, auto, auto, 34px 34px, 34px 34px, auto;
+}
+
+/* 13. Light Mode (Court Paper) WCAG AA Overrides for all v11.0 Components */
+html[data-theme="light"] .bottom-nav {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+}
+html[data-theme="light"] .hero-arena-pazur {
+  --home: #0284C7;
+  --home-strong: #0369A1;
+  --away: #7C3AED;
+  --away-strong: #6D28D9;
+  background:
+    radial-gradient(circle at 14% 28%, color-mix(in srgb, var(--club-h, #0284C7) 14%, transparent), transparent 54%),
+    radial-gradient(circle at 86% 28%, color-mix(in srgb, var(--club-a, #7C3AED) 14%, transparent), transparent 54%),
+    #FFFFFF;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+html[data-theme="light"] .mc-versus {
+  background:
+    radial-gradient(circle at 8% 50%, color-mix(in srgb, var(--club-h, #0284C7) 10%, transparent), transparent 44%),
+    radial-gradient(circle at 92% 50%, color-mix(in srgb, var(--club-a, #7C3AED) 10%, transparent), transparent 44%),
+    #FFFFFF;
+}
+html[data-theme="light"] .mc-v-pct.home,
+html[data-theme="light"] .c-club-h {
+  color: color-mix(in srgb, var(--club-h, #0284C7) 38%, #0F172A);
+}
+html[data-theme="light"] .mc-v-pct.away,
+html[data-theme="light"] .c-club-a {
+  color: color-mix(in srgb, var(--club-a, #7C3AED) 38%, #0F172A);
+}
+html[data-theme="light"] .mc-v-score-pill,
+html[data-theme="light"] .countdown-pill,
+html[data-theme="light"] .recap-sb-score,
+html[data-theme="light"] .recap-set-tile,
+html[data-theme="light"] .engine-spectrum-wrap {
+  background: #F1F5F9;
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #334155;
+}
+html[data-theme="light"] .countdown-pill.urgent {
+  background: rgba(220, 38, 38, 0.10);
+  border-color: rgba(220, 38, 38, 0.30);
+  color: #B91C1C;
+}
+html[data-theme="light"] .recap-sb-score {
+  color: #0F172A;
+}
+html[data-theme="light"] .recap-set-tile.is-deuce {
+  background: rgba(217, 119, 6, 0.12);
+  border-color: rgba(217, 119, 6, 0.34);
+  color: #B45309;
+}
+html[data-theme="light"] .mc-v-tb-pill {
+  background: rgba(217, 119, 6, 0.12);
+  color: #B45309;
+}
+html[data-theme="light"] .spark-delta.up { color: #047857; background: rgba(16, 185, 129, 0.14); }
+html[data-theme="light"] .spark-delta.down { color: #BE123C; background: rgba(225, 29, 72, 0.12); }
+html[data-theme="light"] .adv-edge-pill.home,
+html[data-theme="light"] .adv-edge-pill.away {
+  color: color-mix(in srgb, var(--ec, #0284C7) 36%, #0F172A);
+  background: color-mix(in srgb, var(--ec, #0284C7) 14%, #FFFFFF);
+  border-color: color-mix(in srgb, var(--ec, #0284C7) 32%, transparent);
+}
+html[data-theme="light"] .po-bracket-card {
+  background: #FFFFFF;
+}
+html[data-theme="light"] .po-champ-pill {
+  background: rgba(245, 158, 11, 0.10);
+  border-color: rgba(217, 119, 6, 0.34);
+}
+html[data-theme="light"] .po-champ-pct { color: #B45309; }
+html[data-theme="light"] .po-b-rect {
+  fill: #F8FAFC;
+  stroke: rgba(15, 23, 42, 0.16);
+}
+html[data-theme="light"] .po-b-node.is-final .po-b-rect {
+  fill: #FFFBEB;
+  stroke: #D97706;
+}
+html[data-theme="light"] .po-b-pct.fav { color: #0284C7; fill: #0284C7; }
+html[data-theme="light"] .spec-club-lbl,
+html[data-theme="light"] .adv-sum-side {
+  color: color-mix(in srgb, var(--tc, #0284C7) 38%, #0F172A);
+}
+
+/* 14. Reduced-Motion Compliance for ALL v11.0 Animations */
+@media (prefers-reduced-motion: reduce) {
+  .view-section:not(.hidden),
+  .skeleton-card,
+  .cd-dot {
+    animation: none !important;
+  }
 }

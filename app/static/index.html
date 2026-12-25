@@ -7,10 +7,10 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>PlusLiga &amp; SuperLega · Analiza AI</title>
-  <link rel="manifest" href="/manifest.webmanifest?v=10.0" />
-  <link rel="icon" href="/static/icon-192.png?v=10.0" type="image/png" />
-  <link rel="apple-touch-icon" href="/static/icon-192.png?v=10.0" />
-  <link rel="stylesheet" href="/static/styles.css?v=10.0" />
+  <link rel="manifest" href="/manifest.webmanifest?v=11.0" />
+  <link rel="icon" href="/static/icon-192.png?v=11.0" type="image/png" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png?v=11.0" />
+  <link rel="stylesheet" href="/static/styles.css?v=11.0" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -31,9 +31,10 @@
           <button type="button" class="lg-btn" data-league="IT_M" aria-pressed="false" title="SuperLega (Włochy)">🇮🇹 IT</button>
         </div>
         <span id="top-meta-pill" class="season-badge hidden">2026-27</span>
-        <button id="btn-theme-toggle" class="icon-btn" title="Przełącz motyw (Arena / Court Paper)" aria-label="Przełącz motyw jasny/ciemny">
-          <svg id="theme-icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
-          <svg id="theme-icon-moon" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        <button id="btn-theme-toggle" class="icon-btn" title="Przełącz motyw (Arena / Carbon Pro / Court Paper)" aria-label="Przełącz motyw: Arena Broadcast, Carbon Pro lub Court Paper">
+          <svg id="theme-icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          <svg id="theme-icon-carbon" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"/><path d="M12 2v20"/><path d="M12 12 21 7"/></svg>
+          <svg id="theme-icon-sun" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
         </button>
         <button id="btn-pin" class="icon-btn hidden" title="Kod PIN" aria-label="Kod PIN">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
@@ -167,6 +168,6 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=10.0" type="module"></script>
+  <script src="/static/app.js?v=11.0" type="module"></script>
 </body>
 </html>
