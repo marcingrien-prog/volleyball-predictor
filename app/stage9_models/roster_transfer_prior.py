@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATA_CLEAN_DIR = PROJECT_ROOT / "data_clean"
 DATA_LIVE_DIR = PROJECT_ROOT / "data_live"
 
@@ -44,11 +44,25 @@ _SKILL_CACHE: Dict[Tuple[str, str], Dict[str, Tuple[float, float]]] = {}
 def _norm_player_name(name: Any) -> str:
     s = str(name or "").replace("ł", "l").replace("Ł", "L")
     s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii").lower()
+    # Keep apostrophes glued inside surnames (e.g. "M'Baye" -> "mbaye") before stripping punctuation
+    s = re.sub(r"['’`]", "", s)
     s = re.sub(r"[^a-z0-9\s]", " ", s)
     toks = [t for t in s.split() if len(t) >= 2]
     if not toks:
         return ""
     return " ".join(sorted(toks))
+
+
+def _first_last_key(name: Any) -> str:
+    """Fallback 2-token key (first + last word) to match middle-name variants cleanly."""
+    s = str(name or "").replace("ł", "l").replace("Ł", "L")
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii").lower()
+    s = re.sub(r"['’`]", "", s)
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    toks = [t for t in s.split() if len(t) >= 2]
+    if len(toks) < 2:
+        return ""
+    return " ".join(sorted((toks[0], toks[-1])))
 
 
 def _season_yr(season: str) -> int:
@@ -81,21 +95,28 @@ def build_frozen_preseason_player_skills(
             pms_path,
             columns=[
                 "country",
+                "division_tier",
                 "gender",
                 "season",
-                "player_name_norm",
+                "has_match_record",
+                "played_in_match",
+                "player_name_canonical",
                 "player_name_raw",
                 "sets_played",
                 "points_total",
                 "points_balance",
             ],
-            filters=[("gender", "==", "M")],
+            filters=[("gender", "==", "M"), ("division_tier", "==", 1)],
         )
     except Exception:
         _SKILL_CACHE[cache_key] = {}
         return {}
 
     pms = pms.loc[pms["country"].isin(["PL", "IT"])].copy()
+    if "has_match_record" in pms.columns:
+        pms = pms.loc[pms["has_match_record"].fillna(True).astype(bool)]
+    if "played_in_match" in pms.columns:
+        pms = pms.loc[pms["played_in_match"].fillna(True).astype(bool)]
     pms["s_yr"] = pms["season"].astype(str).str.slice(0, 4).apply(lambda x: int(x) if x.isdigit() else 0)
     pms = pms.loc[(pms["s_yr"] >= target_yr - 3) & (pms["s_yr"] < target_yr)].copy()
     if pms.empty:
@@ -118,16 +139,28 @@ def build_frozen_preseason_player_skills(
     pms["w_sets"] = pms["sets_played"] * pms["decay"]
     pms["w_imp"] = pms["adj_imp"] * pms["w_sets"]
 
-    name_col = pms["player_name_norm"].fillna(pms["player_name_raw"]).astype(str)
+    name_col = pms["player_name_canonical"].fillna(pms["player_name_raw"]).astype(str)
     pms["p_key"] = name_col.map(_norm_player_name)
     pms = pms.loc[pms["p_key"] != ""]
 
     grp = pms.groupby("p_key", sort=False).agg(w_imp=("w_imp", "sum"), w_sets=("w_sets", "sum"))
     out: Dict[str, Tuple[float, float]] = {}
+    fl_counts: Dict[str, List[str]] = {}
     for pk, row in grp.iterrows():
         ws = float(row["w_sets"])
         if ws >= 3.0:
-            out[str(pk)] = (float(row["w_imp"] / ws), ws)
+            pk_s = str(pk)
+            out[pk_s] = (float(row["w_imp"] / ws), ws)
+            toks = pk_s.split()
+            if len(toks) >= 3:
+                for i in range(len(toks)):
+                    for j in range(i + 1, len(toks)):
+                        pair = f"{toks[i]} {toks[j]}"
+                        fl_counts.setdefault(pair, []).append(pk_s)
+    # Add unique 2-token aliases for 3+ word names (e.g. "jakob solgaard thelle" -> "jakob thelle")
+    for pair, pks in fl_counts.items():
+        if len(pks) == 1 and pair not in out:
+            out[pair] = out[pks[0]]
 
     _SKILL_CACHE[cache_key] = out
     return out
@@ -209,6 +242,10 @@ class CrossLeagueRosterTransferPrior:
                 pk = _norm_player_name(pname)
                 if not pk:
                     continue
+                if pk not in self.skills:
+                    fl = _first_last_key(pname)
+                    if fl and fl in self.skills:
+                        pk = fl
                 player_weights[pk] = player_weights.get(pk, 0.0) + w_mult
 
         if not player_weights:

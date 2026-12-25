@@ -159,6 +159,7 @@ def _build_deterministic_inputs_for_match(
     lineups_by_id: Dict[str, Dict[str, Any]],
     now_utc: datetime,
     dry_run: bool = False,
+    league_id: str = "PL_M",
 ) -> Tuple[List[AiExtractedFactor], List[AiSourceItem], str]:
     """
     Build verified deterministic Python factors (pre-whistle 14-player protocol diff + CEV/PP fatigue)
@@ -169,9 +170,9 @@ def _build_deterministic_inputs_for_match(
     ctx_lines: List[str] = []
     now_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    # 1. Pre-whistle official protocol check (only when T-96..T-16 min or already cached)
-    lp_rec = lineups_by_id.get(match_id)
-    if 0.27 <= hours_left <= 1.60 and not dry_run:
+    # 1. Pre-whistle official protocol check (strictly PL_M only — never call plusliga.pl on IT_M IDs!)
+    lp_rec = lineups_by_id.get(match_id) if league_id == "PL_M" else None
+    if league_id == "PL_M" and 0.27 <= hours_left <= 1.60 and not dry_run:
         fresh_lp = check_match_prematch_lineup(
             match_id=match_id,
             home_club_id=home_cid,
@@ -203,24 +204,28 @@ def _build_deterministic_inputs_for_match(
                 ),
             )
         )
-        for side, tname, miss_list, crisis_flags in (
+        for side, tname, miss_list, ext_miss_list, crisis_flags in (
             (
                 "home",
                 home_team,
                 lp_rec.get("home_missing_key_players") or [],
+                lp_rec.get("home_extended_missing_stars") or [],
                 lp_rec.get("home_positional_crisis_flags") or [],
             ),
             (
                 "away",
                 away_team,
                 lp_rec.get("away_missing_key_players") or [],
+                lp_rec.get("away_extended_missing_stars") or [],
                 lp_rec.get("away_positional_crisis_flags") or [],
             ),
         ):
+            confirmed_names = set()
             for mp in miss_list:
                 pname = str(mp.get("player_name") or "").strip()
                 if not pname:
                     continue
+                confirmed_names.add(pname.lower())
                 missed_cnt = max(0, int(mp.get("missed_recent_matches") or 0))
                 det_factors.append(
                     AiExtractedFactor(
@@ -245,6 +250,34 @@ def _build_deterministic_inputs_for_match(
                 ctx_lines.append(
                     f"- Oficjalny protokół PlusLiga.pl: brak {pname} w składzie {tname} "
                     f"(wcześniej opuszczone mecze: {missed_cnt})."
+                )
+            for mp in ext_miss_list:
+                pname = str(mp.get("player_name") or "").strip()
+                if not pname or pname.lower() in confirmed_names:
+                    continue
+                missed_cnt = max(0, int(mp.get("missed_recent_matches") or 0))
+                det_factors.append(
+                    AiExtractedFactor(
+                        category="injury_absence",
+                        side=side,
+                        player_name=pname,
+                        severity="medium",
+                        confirmation_status="doubtful",
+                        confidence=0.80,
+                        published_at_utc=str(lp_rec.get("checked_at_utc") or now_iso),
+                        season_mentioned="2026-27",
+                        missed_recent_matches=missed_cnt,
+                        source_ids=[lp_sid],
+                        evidence_quote=(
+                            f"Brak {pname} w rozszerzonym protokole {tname} przed cięciem składu "
+                            f"(opuszczone mecze: {missed_cnt})"
+                        ),
+                        label_pl=f"Wstępny protokół: możliwy brak {pname} ({tname})",
+                        direction_hint="negative_for_side",
+                    )
+                )
+                ctx_lines.append(
+                    f"- Rozszerzony protokół PlusLiga.pl: brak gwiazdy {pname} w {tname} (status doubtful)."
                 )
             if crisis_flags:
                 ctx_lines.append(
@@ -344,6 +377,7 @@ def main() -> None:
             [
                 DEFAULT_LIVE_RESULTS_PATH,
                 DEFAULT_AI_INSIGHTS_PATH,
+                DEFAULT_IT_AI_INSIGHTS_PATH,
                 DEFAULT_AI_CALIBRATION_STATE_PATH,
                 *all_external_live_paths(),
             ]
@@ -376,17 +410,21 @@ def main() -> None:
     )
 
     now = datetime.now(timezone.utc)
-    due_ids = select_due_matches(
-        svc,
-        existing_insights=existing,
-        horizon_days=args.horizon_days,
-        only_match_id=(args.match_id.strip() or None),
-        force_refresh=args.force_refresh,
-        now_utc=now,
+    due_ids = (
+        select_due_matches(
+            svc,
+            existing_insights=existing,
+            horizon_days=args.horizon_days,
+            only_match_id=(args.match_id.strip() or None),
+            force_refresh=args.force_refresh,
+            now_utc=now,
+        )
+        if args.league in ("PL_M", "both")
+        else []
     )
     print(
-        f"[AI-SYNC] Kandydaci w oknie {args.horizon_days}d: {len(due_ids)} meczow "
-        f"(tryb={args.mode}, cal={cal_state.get('mode')}, lam_H={active_lam_hard}, lam_S={active_lam_soft}, "
+        f"[AI-SYNC] Kandydaci PL_M w oknie {args.horizon_days}d: {len(due_ids)} meczow "
+        f"(liga={args.league}, tryb={args.mode}, cal={cal_state.get('mode')}, lam_H={active_lam_hard}, lam_S={active_lam_soft}, "
         f"api_key={'SET' if (os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY')) else 'FREE_FALLBACK'})"
     )
     for mid in due_ids:
@@ -397,8 +435,8 @@ def main() -> None:
         print("[DRY-RUN] Zakonczono bez wywolan API i bez publikacji.")
         return
 
-    if not due_ids and not args.force_publish:
-        print("[NOOP] Brak meczow wymagajacych odswiezenia analizy AI.")
+    if not due_ids and args.league == "PL_M" and not args.force_publish:
+        print("[NOOP] Brak meczow PL_M wymagajacych odswiezenia analizy AI.")
         return
 
     live_pms = read_live_pms_latest(DEFAULT_LIVE_PMS_PATH)
@@ -442,7 +480,7 @@ def main() -> None:
         )
 
         recap_mem = build_team_recap_memory(
-            svc._post_match_recaps,
+            svc.get_post_match_recaps(),
             home_club_id=str(row["home_club_id"]),
             away_club_id=str(row["away_club_id"]),
             home_team=str(row["home_team"]),
@@ -535,6 +573,7 @@ def main() -> None:
                     lineups_by_id={},
                     now_utc=now,
                     dry_run=args.dry_run,
+                    league_id="IT_M",
                 )
                 it_recap_mem = build_team_recap_memory(
                     it_boot.get("post_match_recaps") or {},
@@ -578,12 +617,16 @@ def main() -> None:
         if DEFAULT_PREMATCH_LINEUPS_PATH.exists():
             persistence.push_file(DEFAULT_PREMATCH_LINEUPS_PATH, "Sync pre-whistle lineups")
         if DEFAULT_EXTERNAL_CUPS_PATH.exists():
-            persistence.push_file(DEFAULT_EXTERNAL_CUPS_PATH, "Sync CEV/PP cups")
+            persistence.push_file(DEFAULT_EXTERNAL_CUPS_PATH, "Sync CEV/PP cups (PL_M)")
+        from app.external_data_store import DEFAULT_IT_EXTERNAL_CUPS_PATH
+        if DEFAULT_IT_EXTERNAL_CUPS_PATH.exists():
+            persistence.push_file(DEFAULT_IT_EXTERNAL_CUPS_PATH, "Sync CEV cups (IT_M)")
         if DEFAULT_AI_CALIBRATION_STATE_PATH.exists():
             persistence.push_file(DEFAULT_AI_CALIBRATION_STATE_PATH, "Sync AI A/B calibration state")
         print(f"[SYNC-PUSH] Zaktualizowano prywatny Dataset: {args.dataset_repo}")
 
-    if args.space_repo and (updated > 0 or args.force_publish):
+    total_updated = updated + updated_it
+    if args.space_repo and (total_updated > 0 or args.force_publish):
         from huggingface_hub import HfApi  # type: ignore
 
         with tempfile.TemporaryDirectory(prefix="hf_plusliga_ai_") as tmp:
@@ -596,7 +639,7 @@ def main() -> None:
                 folder_path=str(stage_dir),
                 repo_id=args.space_repo,
                 repo_type="space",
-                commit_message=f"Auto-update AI Match Insights ({updated} matches analyzed, 0 PLN)",
+                commit_message=f"Auto-update AI Match Insights ({updated} PL_M + {updated_it} IT_M matches analyzed, 0 PLN)",
             )
         slug = args.space_repo.replace("/", "-").lower()
         print(f"[PUBLISHED] Aplikacja zaktualizowana: https://{slug}.static.hf.space")

@@ -165,12 +165,12 @@ function logit(p) {
 export const STAGE9_WEIGHTS = { c1: 0.55, vortex: 0.27, bio: 0.18 };
 export const STAGE9_W2_WEIGHTS = { c1: 0.45, vortex: 0.18, bio: 0.12, hodge: 0.15, cross: 0.10 };
 export const STAGE11_LOGIT_WEIGHTS = {
-  c1: 0.6568,
-  vortex: 0.0236,
-  bio: 0.1103,
-  hodge: 0.0555,
-  cross: 0.1723,
-  global_ridge: 0.1092,
+  c1: 0.4983,
+  vortex: 0.0895,
+  bio: 0.0896,
+  hodge: 0.0908,
+  cross: 0.0974,
+  global_ridge: 0.2174,
 };
 export const STAGE11_W2_TEMP_SCALE = 1.1525;
 
@@ -608,8 +608,8 @@ export class StaticVolleyballEngine {
     const qTokens = q.split(" ");
     const scored = [];
     for (const p of this.players) {
-      const name = p.player_name;
-      const tk = p.token_key;
+      const name = normQuery(p.player_name || p.display_name || "");
+      const tk = normQuery(p.token_key || "");
       const words = name.split(" ");
       if (name === q || (qTokens.length === 1 && words.includes(q))) scored.push([0, p]);
       else if (name.startsWith(q)) scored.push([1, p]);

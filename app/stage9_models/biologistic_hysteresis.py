@@ -56,8 +56,26 @@ from .base import (
 STAGE9_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_CEV_CUPS_PATH = PROJECT_ROOT / "data_live" / "external_cups_pl_m_2026_27.jsonl"
+DEFAULT_IT_CEV_CUPS_PATH = PROJECT_ROOT / "data_live" / "external_cups_it_m_2026_27.jsonl"
 DEFAULT_DOMESTIC_CUPS_PATH = STAGE9_DATA_DIR / "domestic_cups_pl_m_2026_27.jsonl"
 DEFAULT_DETAILS_26_PATH = STAGE9_DATA_DIR / "plusliga_2026_27_match_details.jsonl"
+
+_IT_FALSE_POSITIVE_CEV_TOKENS = (
+    "takovo-gornji-milanovac",
+    "swd-powervolleys-dueren",
+    "milanovac",
+    "powervolleys",
+)
+_IT_DOMESTIC_CEV_ALIASES: Dict[str, str] = {
+    "trentino itas": "it_m_itas_trentino",
+    "itas trentino": "it_m_itas_trentino",
+    "lube j.p. myne civitanov": "it_m_cucine_lube_civitanova",
+    "cucine lube civitanova": "it_m_cucine_lube_civitanova",
+    "sir susa vim perugia": "it_m_sir_safety_perugia",
+    "gas sales bluenergy piacenza": "it_m_gas_sales_bluenergy_piacenza",
+    "allianz milano": "it_m_powervolley_milano",
+    "rana verona": "it_m_verona_volley",
+}
 
 try:
     from app.stage9_logistics import PlusLigaTravelLogistics
@@ -118,9 +136,15 @@ class BioLogisticHysteresis(NovelVolleyballModel):
         base_dispersion: float = 0.24,
         load_external_cups: bool = True,
         league_id: str = "PL_M",
+        promoted_core_prior: float = -0.30,
+        adaptive_league_hca: bool = True,
     ) -> None:
         super().__init__()
         self.league_id = str(league_id)
+        self.promoted_core_prior = float(promoted_core_prior)
+        self.adaptive_league_hca = bool(adaptive_league_hca)
+        self._seasons_seen: int = 0
+        self._league_hca_shift: float = 0.0
         self.theta_0 = logit(base_sideout_prob)
         self.base_home_logit = float(base_home_logit)
         self.covid_venue_mult = float(covid_venue_mult)
@@ -152,6 +176,8 @@ class BioLogisticHysteresis(NovelVolleyballModel):
         if load_external_cups and self.league_id == "PL_M":
             self._load_cup_schedules()
             self._load_attendance_26()
+        elif load_external_cups and self.league_id == "IT_M":
+            self._load_it_cup_schedules()
 
     def _load_cup_schedules(self) -> None:
         # 1. CEV European Cups (strictly played events; filtered causally by date < match_date!)
@@ -222,6 +248,61 @@ class BioLogisticHysteresis(NovelVolleyballModel):
         for evs in self._cup_events_by_club.values():
             evs.sort(key=lambda e: e.event_date)
 
+    def _load_it_cup_schedules(self) -> None:
+        """Load clean IT_M CEV cups respecting is_international and filtering false-positive rows."""
+        if not DEFAULT_IT_CEV_CUPS_PATH.exists():
+            return
+        for ln in DEFAULT_IT_CEV_CUPS_PATH.read_text(encoding="utf-8").splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            try:
+                rec = json.loads(s)
+            except json.JSONDecodeError:
+                continue
+            if rec.get("status") != "played":
+                continue
+            url_low = str(rec.get("source_url") or "").lower()
+            if any(tok in url_low for tok in _IT_FALSE_POSITIVE_CEV_TOKENS):
+                continue
+            cid = str(rec.get("club_id") or "")
+            dt = parse_match_date(rec.get("date"))
+            if not cid or dt is None:
+                continue
+            tsets = int(safe_float(rec.get("total_sets"), 4.0) or 4)
+            is_away = safe_bool(rec.get("is_away"), False)
+            is_intl = safe_bool(rec.get("is_international"), True)
+            opp_str = str(rec.get("opponent") or "")
+            opp_low = opp_str.strip().lower()
+            trav_h = 0.0
+            tz_h = 0.0
+            if is_away and self.logistics is not None:
+                if (not is_intl) and (opp_low in _IT_DOMESTIC_CEV_ALIASES):
+                    tr = self.logistics.domestic_travel(cid, _IT_DOMESTIC_CEV_ALIASES[opp_low], season="2026-27")
+                    ow_h = safe_float(tr.get("est_travel_hours"), 3.5) or 3.5
+                    trav_h = 2.0 * ow_h
+                    tz_h = 0.0
+                else:
+                    tr = self.logistics.cev_away_travel(cid, opp_str)
+                    ow_h = safe_float(tr.get("one_way_hours"), 4.5) or 4.5
+                    trav_h = 2.0 * ow_h
+                    tz_h = abs(safe_float(tr.get("tz_shift_h"), 0.0) or 0.0)
+            elif is_away:
+                trav_h = 9.0 if is_intl else 6.0
+
+            self._cup_events_by_club.setdefault(cid, []).append(
+                _CupEvent(
+                    event_date=dt,
+                    club_id=cid,
+                    total_sets=tsets,
+                    travel_hours=trav_h,
+                    tz_shift_h=tz_h,
+                    is_international=is_intl,
+                )
+            )
+        for evs in self._cup_events_by_club.values():
+            evs.sort(key=lambda e: e.event_date)
+
     def _load_attendance_26(self) -> None:
         # Strictly ONLY read inside update(match) after the match is played!
         if not DEFAULT_DETAILS_26_PATH.exists():
@@ -239,10 +320,12 @@ class BioLogisticHysteresis(NovelVolleyballModel):
     def _get_club(self, club_id: str) -> _ClubBioState:
         cid = str(club_id)
         if cid not in self.clubs:
-            self.clubs[cid] = _ClubBioState()
+            init_core = self.promoted_core_prior if (self.promoted_core_prior != 0.0 and self._seasons_seen >= 1) else 0.0
+            self.clubs[cid] = _ClubBioState(core=init_core)
         return self.clubs[cid]
 
     def on_new_season(self, new_season: str, season_meta: Optional[Dict[str, Any]] = None) -> None:
+        self._seasons_seen += 1
         for st in self.clubs.values():
             st.core *= self.season_core_carryover
             st.fortress_resid *= self.season_fortress_carryover
@@ -325,7 +408,12 @@ class BioLogisticHysteresis(NovelVolleyballModel):
         raw_fortress = max(min(raw_fortress, 0.055), -0.015)
 
         if safe_bool(match.get("is_covid_empty_arena"), False):
-            return raw_fortress * self.covid_venue_mult
+            base_out = raw_fortress * self.covid_venue_mult
+            if self.adaptive_league_hca:
+                return max(min(base_out + self.covid_venue_mult * self._league_hca_shift, 0.075), -0.015)
+            return base_out
+        if self.adaptive_league_hca:
+            return max(min(raw_fortress + self._league_hca_shift, 0.075), -0.015)
         return raw_fortress
 
     def _away_travel_load(self, away_id: str, home_id: str, season: Optional[str], neutral: bool) -> float:
@@ -443,6 +531,8 @@ class BioLogisticHysteresis(NovelVolleyballModel):
                 min(h.fortress_resid + self.fortress_lr * energy_transfer, 0.025),
                 -0.025,
             )
+            if self.adaptive_league_hca:
+                self._league_hca_shift = max(min(self._league_hca_shift + 0.005 * bal_err, 0.030), -0.015)
 
         # 3. Update causal rolling crowd-fill ratio strictly AFTER match from realized attendance
         if not neutral and not safe_bool(match.get("is_covid_empty_arena"), False):

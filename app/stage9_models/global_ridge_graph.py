@@ -1,22 +1,16 @@
 """
-Stage 11 Original Volleyball Model: GlobalRidgeGraph (0.00 PLN, Zero sklearn).
+Stage 11/12 Original Volleyball Model: GlobalRidgeGraph v2 (0.00 PLN, Zero sklearn).
 
-Solves the exact daily time-decayed weighted ridge regression league graph:
-    (X^T W X + diag(lam, ..., lam, 0.5)) theta = X^T W y
-on strictly causal historical matches (d_j < d_t, sliding 1,400-day window) across 4 targets:
-  1. `theta_win`  (hl=150d, sd=0.55, lam=2.5): Winsorized per-set point margin clip(h-a, -7, +7)
-  2. `theta_set`  (hl=150d, sd=0.55, lam=2.5): Set-score margin ((hs-as)/ts) * 5.0
-  3. `theta_fast` (hl= 55d, sd=0.35, lam=3.5): Fast form on winsorized point margin
-  4. `theta_slow` (hl=260d, sd=0.65, lam=2.0): Slow structural anchor on winsorized point margin
+Upgraded (`GR_v2_slow_ps_prom1`, strictly causal `< 2026-27` fit, zero leakage):
+  1. Fixes `np.ndarray` parquet `set_scores` bug via `extract_set_scores_list(match)` (0% -> 100% real winsorization).
+  2. Huber IRLS (`delta=5.0`, 3 iters) eliminates garbage-time/blowout leverage distortion.
+  3. Adds continuous rally `home_point_share` log-odds graph (`theta_ps`) alongside `theta_win`, `theta_set`, `theta_fast`, `theta_slow`.
+  4. Rebalanced multi-timescale half-lives (`hl=200/65/320`, `sd=0.62/0.42/0.72`, `lam=2.5/3.5/2.0`) + gentle promoted-club prior (`-1.0`, linear washout over 15 Tier-1 games).
+  5. Exact neutral-court Home<->Away symmetric logistic head (`fit_intercept=False`, zero-mean) using jointly solved league HCA (`hca_win_term` + `venue_mult`).
 
-Captures three volleyball physics effects missed by sequential 2-team Glicko-2:
-  - Global multi-hop strength propagation (instantly corrects early-season/promoted club shocks)
-  - Graph-adjusted Pythagorean 3:2 luck regression (`theta_win` vs `theta_set`)
-  - Anti-overreaction mean reversion (`theta_fast - theta_slow` negative weight)
-
-Walk-forward verified (strictly causal < 2026-27 fit, zero leakage):
-  - Standalone Live 2026-27: 75.00% PL_M (N=84, LL 0.5092, p=0.002 vs 1C) / 83.33% IT_M (N=66) / 78.67% ALL
-  - Unified Stage-11 Logit Pool (ALL Live N=150): 76.67% Acc (+2.67pp vs 1C), LL 0.4607 (p=0.005 vs 1C, p=0.011 vs v7.18)
+Walk-forward verified (`GR_v2_slow_ps_prom1`, strictly causal `< 2026-27`):
+  - ALL OOS (N=3,599): 73.66% Acc (+0.50pp / +18m vs v1), LL 0.5356 (-0.0028 vs v1)
+  - ALL Live (N=150):  78.67% Acc (118/150, +4.67pp vs 1C; PL_M 73.81% LL 0.5189, IT_M 84.85% 56/66!)
 """
 
 from __future__ import annotations
@@ -29,23 +23,33 @@ import numpy as np
 from app.stage9_models.base import (
     EXACT_SCORE_KEYS,
     NovelVolleyballModel,
+    extract_point_share,
+    extract_set_scores_list,
     is_neutral_match,
+    logit,
     parse_match_date,
     safe_bool,
     safe_float,
     sigmoid,
 )
 
-# Frozen strictly causal (< 2026-27) pooled Men's Tier-1 standardization & logit parameters
-_S8_MU: Tuple[float, float, float] = (0.06196, 0.05894, -0.01879)
-_S8_SD: Tuple[float, float, float] = (1.90579, 1.82042, 0.81322)
-# [intercept, z_winsor, z_set, z_fast_minus_slow, is_home_hca_flag]
-_W_GR_STANDALONE: Tuple[float, float, float, float, float] = (
-    0.3000,
-    0.8796,
-    0.3814,
-    -0.1294,
-    0.0199,
+# Frozen strictly causal (< 2026-27) pooled Tier-1 symmetric logistic head (fit_intercept=False, zero-mean!)
+# Features: (f_win, f_set, f_ps, f_fs, hca_win_term, venue_mult)
+_V2_SD: Tuple[float, float, float, float, float, float] = (
+    1.9426,
+    1.9109,
+    0.9934,
+    0.8048,
+    0.4513,
+    0.9435,
+)
+_V2_W: Tuple[float, float, float, float, float, float] = (
+    0.5021,
+    0.3193,
+    0.5680,
+    -0.0459,
+    0.0526,
+    0.2246,
 )
 
 _LN2 = math.log(2.0)
@@ -58,12 +62,17 @@ def _season_start_year(season: Any, fallback_year: int) -> int:
     return fallback_year
 
 
-def _extract_winsor_and_set_targets(match: Dict[str, Any]) -> Optional[Tuple[float, float]]:
+def _extract_winsor_and_set_targets(
+    match: Dict[str, Any],
+    winsor_cap: float = 7.0,
+) -> Optional[Tuple[float, float, float]]:
     """
     Strictly post-match target extraction (ONLY called inside update()!).
-    Returns `(y_winsor, y_set)`:
-      - `y_winsor`: mean per-set point diff clipped to [-7, +7] (garbage-time proof)
-      - `y_set`: ((home_sets - away_sets) / total_sets) * 5.0
+    Returns `(y_winsor, y_set, y_ps)`:
+      - `y_winsor`: mean per-set point diff clipped to [-winsor_cap, +winsor_cap]
+                    (properly handles parquet np.ndarray, lists, dicts, and '25:21' strings!)
+      - `y_set`:    ((home_sets - away_sets) / total_sets) * 5.0
+      - `y_ps`:     continuous rally point-share log-odds scaled to ~pts/set units
     """
     hs = safe_float(match.get("home_sets"))
     as_ = safe_float(match.get("away_sets"))
@@ -74,159 +83,255 @@ def _extract_winsor_and_set_targets(match: Dict[str, Any]) -> Optional[Tuple[flo
         return None
     y_set = ((hs - as_) / ts) * 5.0
 
-    # Prefer exact per-set scores for winsorized per-set point margin
-    raw_ss = match.get("set_scores")
-    diffs: List[float] = []
-    if isinstance(raw_ss, list) and len(raw_ss) >= 3:
-        for item in raw_ss:
-            if isinstance(item, dict):
-                hp = safe_float(item.get("home_pts", item.get("home")))
-                ap = safe_float(item.get("away_pts", item.get("away")))
-                if hp is not None and ap is not None:
-                    diffs.append(max(-7.0, min(7.0, hp - ap)))
-            elif isinstance(item, (list, tuple)) and len(item) >= 2:
-                hp = safe_float(item[0])
-                ap = safe_float(item[1])
-                if hp is not None and ap is not None:
-                    diffs.append(max(-7.0, min(7.0, hp - ap)))
+    # 1. Per-set winsorized margin via ndarray-safe extract_set_scores_list
+    diffs: List[float] = [
+        max(-winsor_cap, min(winsor_cap, float(hp - ap)))
+        for hp, ap in extract_set_scores_list(match)
+    ]
     if len(diffs) >= 3:
         y_winsor = float(sum(diffs) / len(diffs))
-        return y_winsor, float(y_set)
+    else:
+        hp_tot = safe_float(match.get("home_points_est"))
+        ap_tot = safe_float(match.get("away_points_est"))
+        hps_f = safe_float(match.get("home_point_share"))
+        if hp_tot is not None and ap_tot is not None and (hp_tot + ap_tot) > 40.0:
+            y_winsor = max(-winsor_cap, min(winsor_cap, (hp_tot - ap_tot) / ts))
+        elif hps_f is not None and 0.05 < hps_f < 0.95:
+            y_winsor = max(-winsor_cap, min(winsor_cap, (2.0 * hps_f - 1.0) * 45.0))
+        else:
+            y_winsor = max(-winsor_cap, min(winsor_cap, float(y_set)))
 
-    # Fallback: match-level point totals divided by sets played
-    hp_tot = safe_float(match.get("home_points_est"))
-    ap_tot = safe_float(match.get("away_points_est"))
-    if hp_tot is not None and ap_tot is not None and (hp_tot + ap_tot) > 40.0:
-        y_winsor = max(-7.0, min(7.0, (hp_tot - ap_tot) / ts))
-        return float(y_winsor), float(y_set)
-
-    # Secondary fallback: point share -> approximate average margin per set (~45 pts/set)
-    hps = safe_float(match.get("home_point_share"))
+    # 2. Continuous rally point-share log-odds
+    hps = extract_point_share(match)
     if hps is not None and 0.05 < hps < 0.95:
-        y_winsor = max(-7.0, min(7.0, (2.0 * hps - 1.0) * 45.0))
-        return float(y_winsor), float(y_set)
+        y_ps = max(-0.60, min(0.60, logit(hps, eps=0.02))) * 10.0
+    else:
+        y_ps = max(-6.0, min(6.0, 0.72 * y_winsor))
 
-    return max(-7.0, min(7.0, float(y_set))), float(y_set)
+    return float(y_winsor), float(y_set), float(y_ps)
 
 
 class GlobalRidgeGraph(NovelVolleyballModel):
     """
-    Daily-cached global time-decayed WLS Ridge Graph model over winsorized per-set margins.
-    Strictly causal (day-batched: predict() reads only matches ingested before cur_date).
+    Daily-cached global time-decayed Huber-IRLS Ridge Graph model (`GR_v2_slow_ps_prom1`).
+    Strictly causal (day-batched: predict() reads only matches ingested before cur_date)
+    and exact Home<->Away neutral-court symmetric (`p_home == 0.50` for equal teams).
     """
 
     name = "GlobalRidgeGraph"
 
-    def __init__(self, window_days: int = 1400) -> None:
-        self.window_days = int(window_days)
-        # History tuples: (ord_date, season_yr, home_cid, away_cid, venue_mult, y_winsor, y_set)
-        self._history: List[Tuple[int, int, str, str, float, float, float]] = []
-        self._cache_key: Optional[Tuple[int, int, int]] = None
-        self._cached_thetas: Optional[
-            Tuple[Dict[str, float], Dict[str, float], Dict[str, float], Dict[str, float]]
-        ] = None
-
-    def _solve_ridge_system(
+    def __init__(
         self,
-        cur_ord: int,
-        cur_syr: int,
+        window_days: int = 1400,
+        hl_win: float = 200.0,
+        sd_win: float = 0.62,
+        lam_win: float = 2.5,
+        hl_fast: float = 65.0,
+        sd_fast: float = 0.42,
+        lam_fast: float = 3.5,
+        hl_slow: float = 320.0,
+        sd_slow: float = 0.72,
+        lam_slow: float = 2.0,
+        winsor_cap: float = 7.0,
+        huber_delta: Optional[float] = 5.0,
+        irls_iters: int = 3,
+        promoted_prior: float = -1.0,
+        include_point_share: bool = True,
+        tier2_weight: float = 0.65,
+    ) -> None:
+        super().__init__()
+        self.window_days = int(window_days)
+        self.hl_win = float(hl_win)
+        self.sd_win = float(sd_win)
+        self.lam_win = float(lam_win)
+        self.hl_fast = float(hl_fast)
+        self.sd_fast = float(sd_fast)
+        self.lam_fast = float(lam_fast)
+        self.hl_slow = float(hl_slow)
+        self.sd_slow = float(sd_slow)
+        self.lam_slow = float(lam_slow)
+        self.winsor_cap = float(winsor_cap)
+        self.huber_delta = float(huber_delta) if huber_delta is not None else None
+        self.irls_iters = int(irls_iters)
+        self.promoted_prior = float(promoted_prior)
+        self.include_point_share = bool(include_point_share)
+        self.tier2_weight = float(tier2_weight)
+
+        # History tuples: (ord_j, syr_j, hc, ac, vm, tier_j, y_win, y_set, y_ps)
+        self._history: List[Tuple[int, int, str, str, float, int, float, float, float]] = []
+        self._t1_clubs_by_syr: Dict[int, set] = {}
+        self._min_syr_seen: Optional[int] = None
+        self._t1_season_games: Dict[Tuple[int, str], int] = {}
+        self._cache_key: Optional[Tuple[int, int, int]] = None
+        self._cached_bundle: Optional[Dict[str, Any]] = None
+
+    def _is_promoted_or_newcomer(self, cid: str, cur_syr: int) -> bool:
+        if self._min_syr_seen is None or cur_syr <= self._min_syr_seen:
+            return False
+        prev_clubs = self._t1_clubs_by_syr.get(cur_syr - 1)
+        if not prev_clubs:
+            return False
+        return cid not in prev_clubs
+
+    def _club_prior_val(self, cid: str, cur_syr: int, scale: float = 1.0) -> float:
+        if self.promoted_prior == 0.0:
+            return 0.0
+        if not self._is_promoted_or_newcomer(cid, cur_syr):
+            return 0.0
+        m_played = self._t1_season_games.get((cur_syr, cid), 0)
+        if m_played >= 15:
+            return 0.0
+        return self.promoted_prior * scale * (1.0 - m_played / 15.0)
+
+    def _solve_system(
+        self,
+        n_c: int,
         clubs: List[str],
-        club_idx: Dict[str, int],
-        edges: List[Tuple[int, int, int, int, float, float, float]],
-        half_life: float,
-        season_decay: float,
+        hi_arr: np.ndarray,
+        ai_arr: np.ndarray,
+        vm_arr: np.ndarray,
+        w_base: np.ndarray,
+        y_arr: np.ndarray,
         lam: float,
-        use_set_target: bool = False,
-    ) -> Dict[str, float]:
-        n_c = len(clubs)
-        if n_c == 0 or not edges:
-            return {}
+        prior_vec: np.ndarray,
+        est_mask: np.ndarray,
+    ) -> Tuple[Dict[str, float], float]:
         dim = n_c + 1
+        w_cur = w_base.copy()
+        n_iters = (1 + self.irls_iters) if (self.huber_delta is not None and self.huber_delta > 0.0) else 1
+
+        theta = np.zeros(dim, dtype=np.float64)
         ata = np.zeros((dim, dim), dtype=np.float64)
-        aty = np.zeros(dim, dtype=np.float64)
-        for i in range(n_c):
-            ata[i, i] = lam
-        ata[n_c, n_c] = 0.5  # gentle ridge prior on global HCA term
 
-        for ord_j, syr_j, hi, ai, vm, y_win, y_set in edges:
-            dt = max(0, cur_ord - ord_j)
-            sgap = max(0, cur_syr - syr_j)
-            w = math.exp(-_LN2 * dt / half_life) * (season_decay ** sgap)
-            if w < 1e-6:
-                continue
-            y = y_set if use_set_target else y_win
+        for it in range(n_iters):
+            ata.fill(0.0)
+            aty = np.zeros(dim, dtype=np.float64)
+            ata[np.arange(n_c), np.arange(n_c)] = lam
+            ata[n_c, n_c] = 0.5
+            aty[:n_c] = lam * prior_vec
 
-            ata[hi, hi] += w
-            ata[ai, ai] += w
-            ata[hi, ai] -= w
-            ata[ai, hi] -= w
-            if vm != 0.0:
-                w_vm = w * vm
-                ata[hi, n_c] += w_vm
-                ata[n_c, hi] += w_vm
-                ata[ai, n_c] -= w_vm
-                ata[n_c, ai] -= w_vm
-                ata[n_c, n_c] += w_vm * vm
-                aty[n_c] += w_vm * y
-            aty[hi] += w * y
-            aty[ai] -= w * y
+            np.add.at(ata, (hi_arr, hi_arr), w_cur)
+            np.add.at(ata, (ai_arr, ai_arr), w_cur)
+            np.add.at(ata, (hi_arr, ai_arr), -w_cur)
+            np.add.at(ata, (ai_arr, hi_arr), -w_cur)
 
-        try:
-            theta = np.linalg.solve(ata, aty)
-        except np.linalg.LinAlgError:
-            theta = np.linalg.lstsq(ata, aty, rcond=None)[0]
+            w_vm = w_cur * vm_arr
+            np.add.at(ata, (hi_arr, n_c), w_vm)
+            np.add.at(ata, (n_c, hi_arr), w_vm)
+            np.add.at(ata, (ai_arr, n_c), -w_vm)
+            np.add.at(ata, (n_c, ai_arr), -w_vm)
+            ata[n_c, n_c] += float(np.sum(w_vm * vm_arr))
+
+            wy = w_cur * y_arr
+            np.add.at(aty, hi_arr, wy)
+            np.add.at(aty, ai_arr, -wy)
+            aty[n_c] += float(np.sum(w_vm * y_arr))
+
+            try:
+                theta = np.linalg.solve(ata, aty)
+            except np.linalg.LinAlgError:
+                theta = np.linalg.lstsq(ata, aty, rcond=None)[0]
+
+            if it < n_iters - 1 and self.huber_delta is not None:
+                pred = theta[hi_arr] - theta[ai_arr] + vm_arr * theta[n_c]
+                resid = np.abs(y_arr - pred)
+                delta = self.huber_delta
+                psi = np.where(resid <= delta, 1.0, delta / np.maximum(resid, 1e-9))
+                w_cur = w_base * psi
 
         vals = theta[:n_c]
-        mean_v = float(np.mean(vals)) if n_c > 0 else 0.0
-        return {clubs[i]: float(vals[i] - mean_v) for i in range(n_c)}
+        if np.any(est_mask):
+            center = float(np.mean(vals[est_mask]))
+        else:
+            center = float(np.mean(vals)) if n_c > 0 else 0.0
+        t_map = {clubs[i]: float(vals[i] - center) for i in range(n_c)}
+        return t_map, float(theta[n_c])
 
-    def _get_thetas(
-        self, cur_ord: int, cur_syr: int
-    ) -> Tuple[Dict[str, float], Dict[str, float], Dict[str, float], Dict[str, float]]:
+    def _get_bundle(self, cur_ord: int, cur_syr: int) -> Dict[str, Any]:
         key = (cur_ord, cur_syr, len(self._history))
-        if self._cache_key == key and self._cached_thetas is not None:
-            return self._cached_thetas
+        if self._cache_key == key and self._cached_bundle is not None:
+            return self._cached_bundle
 
         min_ord = cur_ord - self.window_days
-        active_raw = [e for e in self._history if min_ord <= e[0] < cur_ord]
-        if len(active_raw) < 6:
-            res: Tuple[Dict[str, float], Dict[str, float], Dict[str, float], Dict[str, float]] = (
-                {},
-                {},
-                {},
-                {},
-            )
+        active = [e for e in self._history if min_ord <= e[0] < cur_ord]
+        if len(active) < 6:
+            empty: Dict[str, Any] = {
+                "t_win": {},
+                "t_set": {},
+                "t_fast": {},
+                "t_slow": {},
+                "t_ps": {},
+                "hca_win": 0.0,
+            }
             self._cache_key = key
-            self._cached_thetas = res
-            return res
+            self._cached_bundle = empty
+            return empty
 
         club_set = set()
-        for e in active_raw:
+        for e in active:
             club_set.add(e[2])
             club_set.add(e[3])
         clubs = sorted(club_set)
+        n_c = len(clubs)
         club_idx = {c: i for i, c in enumerate(clubs)}
-        edges = [
-            (e[0], e[1], club_idx[e[2]], club_idx[e[3]], e[4], e[5], e[6])
-            for e in active_raw
-        ]
 
-        t_win = self._solve_ridge_system(
-            cur_ord, cur_syr, clubs, club_idx, edges, 150.0, 0.55, 2.5, use_set_target=False
+        ord_arr = np.array([e[0] for e in active], dtype=np.float64)
+        syr_arr = np.array([e[1] for e in active], dtype=np.float64)
+        hi_arr = np.array([club_idx[e[2]] for e in active], dtype=np.int64)
+        ai_arr = np.array([club_idx[e[3]] for e in active], dtype=np.int64)
+        vm_arr = np.array([e[4] for e in active], dtype=np.float64)
+        tier_arr = np.array([e[5] for e in active], dtype=np.int64)
+        y_win = np.array([e[6] for e in active], dtype=np.float64)
+        y_set = np.array([e[7] for e in active], dtype=np.float64)
+        y_ps = np.array([e[8] for e in active], dtype=np.float64)
+
+        dt = np.maximum(0.0, float(cur_ord) - ord_arr)
+        sgap = np.maximum(0.0, float(cur_syr) - syr_arr)
+        t_mult = np.where(tier_arr <= 1, 1.0, self.tier2_weight)
+
+        est_mask = np.array([not self._is_promoted_or_newcomer(c, cur_syr) for c in clubs], dtype=bool)
+        prior_win = np.array([self._club_prior_val(c, cur_syr, 1.0) for c in clubs], dtype=np.float64)
+        prior_set = np.array([self._club_prior_val(c, cur_syr, 5.0 / 7.0) for c in clubs], dtype=np.float64)
+        prior_ps = np.array([self._club_prior_val(c, cur_syr, 0.72) for c in clubs], dtype=np.float64)
+
+        def _weights(hl: float, sd: float) -> np.ndarray:
+            w = np.exp(-_LN2 * dt / hl) * (sd ** sgap) * t_mult
+            return np.where(w >= 1e-6, w, 0.0)
+
+        w_main = _weights(self.hl_win, self.sd_win)
+        w_fast = _weights(self.hl_fast, self.sd_fast)
+        w_slow = _weights(self.hl_slow, self.sd_slow)
+
+        t_win, hca_win = self._solve_system(
+            n_c, clubs, hi_arr, ai_arr, vm_arr, w_main, y_win, self.lam_win, prior_win, est_mask
         )
-        t_set = self._solve_ridge_system(
-            cur_ord, cur_syr, clubs, club_idx, edges, 150.0, 0.55, 2.5, use_set_target=True
+        t_set, _ = self._solve_system(
+            n_c, clubs, hi_arr, ai_arr, vm_arr, w_main, y_set, self.lam_win, prior_set, est_mask
         )
-        t_fast = self._solve_ridge_system(
-            cur_ord, cur_syr, clubs, club_idx, edges, 55.0, 0.35, 3.5, use_set_target=False
+        t_fast, _ = self._solve_system(
+            n_c, clubs, hi_arr, ai_arr, vm_arr, w_fast, y_win, self.lam_fast, prior_win, est_mask
         )
-        t_slow = self._solve_ridge_system(
-            cur_ord, cur_syr, clubs, club_idx, edges, 260.0, 0.65, 2.0, use_set_target=False
+        t_slow, _ = self._solve_system(
+            n_c, clubs, hi_arr, ai_arr, vm_arr, w_slow, y_win, self.lam_slow, prior_win, est_mask
         )
-        res = (t_win, t_set, t_fast, t_slow)
+        if self.include_point_share:
+            t_ps, _ = self._solve_system(
+                n_c, clubs, hi_arr, ai_arr, vm_arr, w_main, y_ps, self.lam_win, prior_ps, est_mask
+            )
+        else:
+            t_ps = {}
+
+        bundle = {
+            "t_win": t_win,
+            "t_set": t_set,
+            "t_fast": t_fast,
+            "t_slow": t_slow,
+            "t_ps": t_ps,
+            "hca_win": hca_win,
+        }
         self._cache_key = key
-        self._cached_thetas = res
-        return res
+        self._cached_bundle = bundle
+        return bundle
 
     @staticmethod
     def _build_ridge_note(f_win: float, f_set: float, f_fs: float) -> str:
@@ -259,23 +364,32 @@ class GlobalRidgeGraph(NovelVolleyballModel):
             cur_ord = d_obj.toordinal()
             cur_syr = _season_start_year(match.get("season"), d_obj.year)
 
-        t_win, t_set, t_fast, t_slow = self._get_thetas(cur_ord, cur_syr)
-        f_win = t_win.get(hc, 0.0) - t_win.get(ac, 0.0)
-        f_set = t_set.get(hc, 0.0) - t_set.get(ac, 0.0)
-        f_fs = (t_fast.get(hc, 0.0) - t_slow.get(hc, 0.0)) - (t_fast.get(ac, 0.0) - t_slow.get(ac, 0.0))
+        b = self._get_bundle(cur_ord, cur_syr)
+        p_hw = self._club_prior_val(hc, cur_syr, 1.0)
+        p_aw = self._club_prior_val(ac, cur_syr, 1.0)
+        p_hs = self._club_prior_val(hc, cur_syr, 5.0 / 7.0)
+        p_as = self._club_prior_val(ac, cur_syr, 5.0 / 7.0)
+        p_hp = self._club_prior_val(hc, cur_syr, 0.72)
+        p_ap = self._club_prior_val(ac, cur_syr, 0.72)
 
-        z_win = (f_win - _S8_MU[0]) / _S8_SD[0]
-        z_set = (f_set - _S8_MU[1]) / _S8_SD[1]
-        z_fs = (f_fs - _S8_MU[2]) / _S8_SD[2]
-        hca_flag = 0.0 if is_neutral_match(match) else 1.0
-
-        z = (
-            _W_GR_STANDALONE[0]
-            + _W_GR_STANDALONE[1] * z_win
-            + _W_GR_STANDALONE[2] * z_set
-            + _W_GR_STANDALONE[3] * z_fs
-            + _W_GR_STANDALONE[4] * hca_flag
+        f_win = b["t_win"].get(hc, p_hw) - b["t_win"].get(ac, p_aw)
+        f_set = b["t_set"].get(hc, p_hs) - b["t_set"].get(ac, p_as)
+        f_fs = (b["t_fast"].get(hc, p_hw) - b["t_slow"].get(hc, p_hw)) - (
+            b["t_fast"].get(ac, p_aw) - b["t_slow"].get(ac, p_aw)
         )
+        f_ps = b["t_ps"].get(hc, p_hp) - b["t_ps"].get(ac, p_ap) if self.include_point_share else 0.0
+
+        if is_neutral_match(match):
+            vm = 0.0
+        elif safe_bool(match.get("is_covid_empty_arena"), False):
+            vm = 0.25
+        else:
+            vm = 1.0
+        hca_win_term = vm * float(b["hca_win"])
+
+        # Exact neutral-court Home<->Away symmetric logistic head (zero intercept, zero mean)
+        feats = (f_win, f_set, f_ps, f_fs, hca_win_term, vm)
+        z = sum(_V2_W[i] * (feats[i] / _V2_SD[i]) for i in range(6))
         p_home = min(max(sigmoid(z), 1e-5), 1.0 - 1e-5)
 
         # Lightweight coherent Bo5 split matching p_home exactly (max_ml_err == 0.0)
@@ -300,7 +414,9 @@ class GlobalRidgeGraph(NovelVolleyballModel):
             "diagnostics": {
                 "ridge_winsor_diff": round(float(f_win), 3),
                 "ridge_set_diff": round(float(f_set), 3),
+                "ridge_ps_diff": round(float(f_ps), 3),
                 "ridge_fast_slow_diff": round(float(f_fs), 3),
+                "ridge_hca_win": round(float(b["hca_win"]), 3),
                 "ridge_note": self._build_ridge_note(f_win, f_set, f_fs),
                 "history_size": len(self._history),
             },
@@ -310,19 +426,27 @@ class GlobalRidgeGraph(NovelVolleyballModel):
         d_obj = parse_match_date(match.get("date"))
         if d_obj is None:
             return
-        targets = _extract_winsor_and_set_targets(match)
+        targets = _extract_winsor_and_set_targets(match, winsor_cap=self.winsor_cap)
         if targets is None:
             return
-        y_win, y_set = targets
+        y_win, y_set, y_ps = targets
         ord_j = d_obj.toordinal()
         syr_j = _season_start_year(match.get("season"), d_obj.year)
         hc = str(match["home_club_id"])
         ac = str(match["away_club_id"])
+        tier_j = int(safe_float(match.get("division_tier"), 1.0) or 1)
         if is_neutral_match(match):
             vm = 0.0
         elif safe_bool(match.get("is_covid_empty_arena"), False):
             vm = 0.25
         else:
             vm = 1.0
-        self._history.append((ord_j, syr_j, hc, ac, vm, y_win, y_set))
+
+        self._history.append((ord_j, syr_j, hc, ac, vm, tier_j, y_win, y_set, y_ps))
+        if tier_j <= 1:
+            if self._min_syr_seen is None or syr_j < self._min_syr_seen:
+                self._min_syr_seen = syr_j
+            self._t1_clubs_by_syr.setdefault(syr_j, set()).update((hc, ac))
+            self._t1_season_games[(syr_j, hc)] = self._t1_season_games.get((syr_j, hc), 0) + 1
+            self._t1_season_games[(syr_j, ac)] = self._t1_season_games.get((syr_j, ac), 0) + 1
         self._cache_key = None

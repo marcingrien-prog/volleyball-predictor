@@ -7,7 +7,7 @@
    - True 3-Modal Gaussian Density Curve (SVG + 60 FPS ClipPath O/U slider)
    ========================================================================== */
 
-export const ASSET_VERSION = "8.0";
+export const ASSET_VERSION = "9.0";
 
 export const CLUB_BRANDING = {
   pl_m_luk_lublin: {
@@ -375,7 +375,7 @@ export function renderGhostCrest(clubId, teamName = "", side = "home", variant =
   const hasLocalLogo = Boolean(meta.club_id && CLUB_BRANDING[meta.club_id]);
   if (!hasLocalLogo) return "";
   const logoSrc = `/static/logos/${meta.club_id}.png?v=${ASSET_VERSION}`;
-  return `<img class="ghost-crest ${escAttr(side)} ${escAttr(variant)}" src="${escAttr(logoSrc)}" alt="" aria-hidden="true" loading="lazy" decoding="async" />`;
+  return `<img class="ghost-crest ${escAttr(side)} ${escAttr(variant)}" src="${escAttr(logoSrc)}" alt="" aria-hidden="true" loading="lazy" decoding="async" onerror="this.style.display='none'" />`;
 }
 
 /**

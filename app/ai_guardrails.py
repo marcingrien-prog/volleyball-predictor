@@ -102,6 +102,7 @@ TIER1_DOMAINS = (
     "volleyball.it",
     "ivolleymagazine.it",
     "volleynews.it",
+    "oasport.it",
     "gazzetta.it",
     "corrieredellosport.it",
     "sirsafetyperugia.it",
@@ -805,10 +806,11 @@ def sanitize_narrative_against_1c(
     raw_1c: Dict[str, Any],
     ai_1c: Dict[str, Any],
     fallback_text: str,
+    extra_allowed_pcts: Optional[Sequence[float]] = None,
 ) -> Tuple[str, bool]:
     """
     Narrative Number Guard: reject/replace LLM prose if it states percentages contradicting
-    the 1C numbers (raw or adjusted) by > 0.8 pp, preventing hallucinated probabilities next to 1C cards.
+    the 1C / Stage-12 consensus / box-stats numbers by > 1.2 pp, preventing hallucinated probabilities.
     """
     cleaned = str(text or "").strip()
     if not cleaned:
@@ -838,6 +840,15 @@ def sanitize_narrative_against_1c(
     # Also allow delta percentage points (e.g. "6.3%" shift)
     if raw_1c.get("p_home") is not None and ai_1c.get("p_home") is not None:
         allowed_pcts.append(abs(float(ai_1c["p_home"]) - float(raw_1c["p_home"])) * 100.0)
+
+    # Stage-12 allowlist: Stage-11/12 consensus sub-engine %, risk score %, and live box_stats %
+    for x in (extra_allowed_pcts or ()):
+        try:
+            fx = float(x)
+            if math.isfinite(fx):
+                allowed_pcts.append(fx)
+        except Exception:
+            continue
 
     for m in _PCT_RE.finditer(cleaned):
         val = float(m.group(1).replace(",", "."))

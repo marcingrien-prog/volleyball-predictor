@@ -61,6 +61,7 @@ from .base import (
     _GH5_Z,
     NovelVolleyballModel,
     extract_point_share,
+    extract_set_scores_list,
     is_neutral_match,
     is_playoff_match,
     logit,
@@ -222,24 +223,24 @@ class VolleyHodgeField(NovelVolleyballModel):
 
     def __init__(
         self,
-        # Multi-timescale graph memory (half-lives in days & offseason decay)
-        half_life_fast: float = 45.0,
-        half_life_slow: float = 190.0,
-        offseason_decay_fast: float = 0.16,
-        offseason_decay_slow: float = 0.56,
-        slow_layer_weight: float = 0.38,
+        # Multi-timescale graph memory (half-lives in days & offseason decay — Hodge_v2c_full)
+        half_life_fast: float = 95.0,
+        half_life_slow: float = 240.0,
+        offseason_decay_fast: float = 0.45,
+        offseason_decay_slow: float = 0.65,
+        slow_layer_weight: float = 0.75,
         # Hodge Laplacian regularization & promoted-club prior
-        laplacian_ridge: float = 0.85,
+        laplacian_ridge: float = 1.15,
         promoted_prior: float = -0.070,
         # Edge flow construction (small-point log-odds + set-margin blend)
         set_margin_blend: float = 0.24,
         set_margin_scale: float = 0.30,
         win_nudge: float = 0.030,
-        flow_huber_cap: float = 0.65,
+        flow_huber_cap: float = 0.42,
         playoff_edge_boost: float = 1.15,
         # Local Hodge curl & non-transitivity parameters
         curl_direct_shrink: float = 2.20,
-        curl_direct_weight: float = 0.22,
+        curl_direct_weight: float = 0.0,
         curl_node_reg: float = 1.20,
         curl_tri_reg: float = 0.60,
         # Volleyball sideout Markov mapping & dynamic dispersion
@@ -261,11 +262,13 @@ class VolleyHodgeField(NovelVolleyballModel):
         short_rest_coeff: float = 0.018,
         five_set_hangover_coeff: float = 0.014,
         fatigue_tiebreak_coeff: float = 0.22,
-        # Strictly causal day-batched 1D thermodynamic temperature beta_t
+        # Strictly causal day-batched 1D thermodynamic temperature beta_t (uncapped v2)
         temp_prior_reg: float = 14.0,
         temp_hess_decay: float = 0.992,
         temp_min: float = 0.55,
-        temp_max: float = 1.55,
+        temp_max: float = 3.0,
+        temp_lr_damp: float = 0.55,
+        use_winsor_setscores: bool = True,
     ) -> None:
         super().__init__()
 
@@ -312,6 +315,8 @@ class VolleyHodgeField(NovelVolleyballModel):
         self.temp_hess_decay = float(temp_hess_decay)
         self.temp_min = float(temp_min)
         self.temp_max = float(temp_max)
+        self.temp_lr_damp = float(temp_lr_damp)
+        self.use_winsor_setscores = bool(use_winsor_setscores)
 
         # Graph state
         self._edges: Dict[Tuple[str, str], _EdgeAccumulator] = {}
@@ -438,7 +443,7 @@ class VolleyHodgeField(NovelVolleyballModel):
         if date_key is None:
             return
 
-        # 1. Flush temperature buffer
+        # 1. Flush temperature buffer (v2 fix: removes broken per-day prior_grad that pinned beta_temp~1.02)
         if self._pending_temp_obs and self._pending_temp_date is not None and date_key != self._pending_temp_date:
             g_day = 0.0
             h_day = 0.0
@@ -450,11 +455,9 @@ class VolleyHodgeField(NovelVolleyballModel):
 
             n_obs = len(self._pending_temp_obs)
             self._temp_hess_acc = (self.temp_hess_decay ** n_obs) * self._temp_hess_acc + h_day
-            prior_grad = -self.temp_prior_reg * (beta - 1.0)
             denom = self._temp_hess_acc + self.temp_prior_reg
-            step = (g_day + prior_grad) / max(denom, 1.0)
-            # Damped trust-region step for smooth online stability
-            step = max(min(step, 0.06), -0.06)
+            step = self.temp_lr_damp * g_day / max(denom, 1.0)
+            step = max(min(step, 0.14), -0.14)
             self.beta_temp = min(max(beta + step, self.temp_min), self.temp_max)
             self._pending_temp_obs.clear()
             self._pending_temp_date = None
@@ -462,10 +465,9 @@ class VolleyHodgeField(NovelVolleyballModel):
         # 2. Flush home-arena buffer
         if self._pending_arena_obs and self._pending_arena_date is not None and date_key != self._pending_arena_date:
             for hid, arena_err in self._pending_arena_obs:
-                # Softly clip single-match arena residual
                 err_c = max(min(arena_err, 0.35), -0.35)
                 self.home_global += self.home_global_lr * err_c
-                self.home_global = min(max(self.home_global, 0.005), 0.085)
+                self.home_global = min(max(self.home_global, 0.005), 0.105)
 
                 st = self._get_club(hid)
                 st.arena_obs += 1.0
@@ -751,9 +753,9 @@ class VolleyHodgeField(NovelVolleyballModel):
         if abs(p_home_cal - p_home_raw) < 1e-4:
             out = probs_raw.copy()
         else:
-            lo, hi = -2.2, 2.2
+            lo, hi = -3.5, 3.5
             best_probs = probs_raw
-            for _ in range(11):
+            for _ in range(13):
                 mid = 0.5 * (lo + hi)
                 p_mid, probs_mid = _integrate_bo5_from_node_logits(
                     l25_nodes,
@@ -970,6 +972,12 @@ class VolleyHodgeField(NovelVolleyballModel):
 
         # 2. Construct observed match dominance flow y_raw (in point-share log-odds units)
         s_home = extract_point_share(match)
+        if self.use_winsor_setscores:
+            ss = extract_set_scores_list(match)
+            if len(ss) >= 3:
+                w_diff = sum(max(-7.0, min(7.0, float(hp - ap))) for hp, ap in ss) / len(ss)
+                s_win = 0.5 + 0.0112 * w_diff
+                s_home = (0.60 * s_win + 0.40 * s_home) if s_home is not None else s_win
         if hs is not None and as_ is not None:
             m_home = max(min((hs - as_) / 3.0, 1.0), -1.0)
         else:

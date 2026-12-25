@@ -137,6 +137,8 @@ IT_M_CLUB_ALIASES: Dict[str, str] = {
     "cisterna": "it_m_top_volley_latina_cisterna_volley",
     "latina": "it_m_top_volley_latina_cisterna_volley",
     # Cuneo Volley
+    "acqua sant anna cuneo": "it_m_cuneo_volley",
+    "acqua santanna cuneo": "it_m_cuneo_volley",
     "ma acqua s bernardo cuneo": "it_m_cuneo_volley",
     "puliservice acqua s bernardo cuneo": "it_m_cuneo_volley",
     "acqua s bernardo cuneo": "it_m_cuneo_volley",
@@ -144,6 +146,13 @@ IT_M_CLUB_ALIASES: Dict[str, str] = {
     "cuneo volley": "it_m_cuneo_volley",
     "piemonte volley": "it_m_cuneo_volley",
     "cuneo": "it_m_cuneo_volley",
+    # Tinet Prata di Pordenone (2026-27 SuperLega promoted club)
+    "tinet prata di pordenone": "it_m_tinet_prata_di_pordenone",
+    "volley prata": "it_m_tinet_prata_di_pordenone",
+    "tinet prata": "it_m_tinet_prata_di_pordenone",
+    "prata di pordenone": "it_m_tinet_prata_di_pordenone",
+    "pordenone": "it_m_tinet_prata_di_pordenone",
+    "prata": "it_m_tinet_prata_di_pordenone",
     # M&G Grottazzolina (Yuasa Battery Grottazzolina)
     "yuasa battery grottazzolina": "it_m_m_g_grottazzolina",
     "m g grottazzolina": "it_m_m_g_grottazzolina",
@@ -1183,14 +1192,35 @@ def merge_match_records(
     """
     merged: Dict[str, Dict[str, Any]] = {k: dict(v) for k, v in existing.items()}
 
+    # P0 Dec-26 Ghost-Duplicate Guard: map synthetic `_G\d+$` scheduled fixtures by
+    # `(season, home_club_id, away_club_id)` so when real numeric `/match/{id}` IDs arrive,
+    # the synthetic placeholder is seamlessly replaced instead of leaving duplicate rows!
+    synth_by_pair: Dict[Tuple[str, str, str], List[str]] = {}
+    for k, v in merged.items():
+        if re.search(r"_G\d+$", str(k)):
+            pair = (str(v.get("season") or ""), str(v.get("home_club_id") or ""), str(v.get("away_club_id") or ""))
+            synth_by_pair.setdefault(pair, []).append(k)
+
     for rec in scraped:
         mid = rec["match_id"]
-        prev = merged.get(mid)
+        is_real_id = not bool(re.search(r"_G\d+$", str(mid)))
+        inherited_prev: Optional[Dict[str, Any]] = None
+        if is_real_id:
+            pair = (str(rec.get("season") or ""), str(rec.get("home_club_id") or ""), str(rec.get("away_club_id") or ""))
+            for sk in list(synth_by_pair.get(pair) or []):
+                if sk in merged:
+                    old_synth = merged.pop(sk)
+                    if inherited_prev is None:
+                        inherited_prev = old_synth
+            synth_by_pair.pop(pair, None)
+
+        prev = merged.get(mid) or inherited_prev
         if not prev:
             merged[mid] = dict(rec)
             continue
 
         updated = dict(prev)
+        updated["match_id"] = mid
         # Keep played/walkover status if previously recorded and new scrape lacks score
         prev_done = prev.get("status") in ("played", "walkover")
         new_done = rec.get("status") in ("played", "walkover")
@@ -1203,9 +1233,9 @@ def merge_match_records(
                 updated[field] = rec[field]
 
         if new_done or not prev_done:
-            updated["status"] = rec["status"]
-            updated["home_sets"] = rec["home_sets"]
-            updated["away_sets"] = rec["away_sets"]
+            updated["status"] = rec.get("status", updated.get("status", "scheduled"))
+            updated["home_sets"] = rec.get("home_sets")
+            updated["away_sets"] = rec.get("away_sets")
             if rec.get("winner"):
                 updated["winner"] = rec["winner"]
 

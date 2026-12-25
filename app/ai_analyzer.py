@@ -63,7 +63,6 @@ logger = logging.getLogger("volleyball_app.ai_analyzer")
 POLSAT_RSS_URL = "https://www.polsatsport.pl/rss/siatkowka.xml"
 PLUSLIGA_NEWS_URL = "https://www.plusliga.pl/message/section/news.html"
 SIATKA_PLUSLIGA_URL = "https://siatka.org/pokaz/plusliga/"
-SIATKA_RSS_URL = "https://siatka.org/feed/"
 GOOGLE_NEWS_RSS_TMPL = (
     "https://news.google.com/rss/search?q={query}&hl=pl&gl=PL&ceid=PL:pl"
 )
@@ -71,9 +70,9 @@ GOOGLE_NEWS_IT_RSS_TMPL = (
     "https://news.google.com/rss/search?q={query}&hl=it&gl=IT&ceid=IT:it"
 )
 IT_VOLLEY_RSS_FEEDS: Tuple[Tuple[str, str, str], ...] = (
-    ("https://www.volleyball.it/feed/", "volleyball.it", "rss_volleyball_it"),
     ("https://www.ivolleymagazine.it/feed/", "ivolleymagazine.it", "rss_ivolley"),
     ("https://www.volleynews.it/feed/", "volleynews.it", "rss_volleynews"),
+    ("https://www.oasport.it/category/pallavolo/feed/", "oasport.it", "rss_oasport"),
     ("https://www.legavolley.it/feed/", "legavolley.it", "rss_legavolley"),
 )
 
@@ -94,12 +93,12 @@ _WOMEN_LEAGUE_NOISE_RE = re.compile(
 )
 
 _GARBAGE_ARTICLE_RE = re.compile(
-    r"(?:gdzie\s+ogl[aą]da[cć]|gdzie\s+transmisja|transmisja\s+tv|transmisja\s+na\s+[zż]ywo|stream\s+online|skr[oó]t\s+meczu|relacja\s+live|wynik\s+na\s+[zż]ywo|kiedy\s+mecz\s+o\s+kt[oó]rej|o\s+kt[oó]rej\s+(?:dzisiaj\s+)?mecz|bilety\s*!|sprzeda[zż]\s+bilet[oó]w|ekstraklas|pi[łl]karz|pi[łl]k[aąi]\s+no[zż]n|koszyk[oó]wk|[łl]a[nń]cucki\s+sok[oó][łl]|pko\s+bp|betclic\s+1\s+liga|serie\s+a\s+calcio|calciomercato|bigliet)",
+    r"(?:gdzie\s+ogl[aą]da[cć]|gdzie\s+obejrze[cć]|gdzie\s+transmisja|transmisja\s+tv|transmisja\s+na\s+[zż]ywo|stream\s+online|skr[oó]t\s+meczu|relacja\s+live|relacja\s+na\s+[zż]ywo|wynik\s+na\s+[zż]ywo|top\s*10\s+akcji|in\s+diretta\s+su|kiedy\s+mecz\s+o\s+kt[oó]rej|o\s+kt[oó]rej\s+(?:dzisiaj\s+)?mecz|bilety\s*!|sprzeda[zż]\s+bilet[oó]w|ekstraklas|pi[łl]karz|pi[łl]k[aąi]\s+no[zż]n|koszyk[oó]wk|[łl]a[nń]cucki\s+sok[oó][łl]|pko\s+bp|betclic\s+1\s+liga|serie\s+a\s+calcio|calciomercato|bigliet)",
     re.I,
 )
 
 _IT_WOMEN_NOISE_RE = re.compile(
-    r"(?:serie\s+a1\s+femminile|pallavolo\s+femminile|volley\s+femminile|imoco|conegliano|scandicci|igor\s+novara|chieri|busto\s+arsizio|vallefoglia|pinerolo|cuneo\s+granda|firenze\s+femminile|vero\s+volley\s+milano\s+femminile|numia\s+vero)",
+    r"(?:serie\s+a[12]\s+femminile|\ba2\s+femminile\b|\ba2f\b|bartoccini|pallavolo\s+femminile|volley\s+femminile|imoco|conegliano|scandicci|igor\s+novara|chieri|busto\s+arsizio|vallefoglia|pinerolo|cuneo\s+granda|firenze\s+femminile|vero\s+volley\s+milano\s+femminile|numia\s+vero)",
     re.I,
 )
 
@@ -202,40 +201,11 @@ class PolishVolleyballNewsCollector:
         return out
 
     def _fetch_siatka_plusliga_news(self, now_utc: datetime) -> List[Dict[str, Any]]:
-        """Direct 0-PLN RSS + HTML news collector from siatka.org."""
+        """Direct 0-PLN HTML news collector from siatka.org/pokaz/plusliga/ (skips retired 404 /feed/)."""
         out: List[Dict[str, Any]] = []
         seen = set()
-        # 1. Try clean WordPress RSS feed first (immune to HTML layout changes)
-        try:
-            xml_txt = self._fetch_text(SIATKA_RSS_URL)
-            root = ET.fromstring(xml_txt)
-            for item in root.findall(".//item")[:45]:
-                title = _strip_html(item.findtext("title") or "")
-                link = (item.findtext("link") or "").strip()
-                desc = _strip_html(item.findtext("description") or "")[:500]
-                pub = _parse_rss_date(item.findtext("pubDate"))
-                if not title or not link or link in seen:
-                    continue
-                if _WOMEN_LEAGUE_NOISE_RE.search(f"{title} {link}") or _GARBAGE_ARTICLE_RE.search(title):
-                    continue
-                seen.add(link)
-                out.append(
-                    {
-                        "title": title[:170],
-                        "url": link,
-                        "domain": "siatka.org",
-                        "published_at_utc": pub or now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                        "snippet": desc or title[:260],
-                        "retrieved_via": "rss_siatka",
-                    }
-                )
-        except Exception as exc:
-            logger.debug("siatka.org RSS fetch skipped: %s", exc)
 
-        if len(out) >= 10:
-            return out
-
-        # 2. Fallback HTML scrape of siatka.org/pokaz/plusliga/
+        # Direct HTML scrape of siatka.org/pokaz/plusliga/
         try:
             html = self._fetch_text(SIATKA_PLUSLIGA_URL)
             links = re.findall(
@@ -525,7 +495,9 @@ class ItalianVolleyballNewsCollector:
                 for item in root.findall(".//item")[:40]:
                     title = _strip_html(item.findtext("title") or "")
                     link = (item.findtext("link") or "").strip()
-                    desc = _strip_html(item.findtext("description") or "")[:600]
+                    enc_txt = item.findtext("{http://purl.org/rss/1.0/modules/content/}encoded") or ""
+                    desc_raw = enc_txt if len(enc_txt) > len(item.findtext("description") or "") else (item.findtext("description") or "")
+                    desc = _strip_html(desc_raw)[:1400]
                     pub = _parse_rss_date(item.findtext("pubDate"))
                     if title and link:
                         out.append(
@@ -605,7 +577,7 @@ class ItalianVolleyballNewsCollector:
         return out
 
     def _enrich_it_article(self, url: str, domain: str, *, max_chars: int = 2200) -> Tuple[str, Optional[str]]:
-        if "news.google.com" in url or domain not in ("volleyball.it", "ivolleymagazine.it", "volleynews.it", "legavolley.it"):
+        if "news.google.com" in url or domain not in ("volleyball.it", "ivolleymagazine.it", "volleynews.it", "oasport.it", "legavolley.it"):
             return "", None
         try:
             html = self._fetch_text(url)
@@ -988,6 +960,7 @@ def _verify_factor_with_gemini_decision_1(
     evidence_text: str,
     target_team: str,
     today_iso: str,
+    league_id: str = "PL_M",
     timeout: float = 12.0,
 ) -> Tuple[bool, str]:
     """
@@ -996,8 +969,9 @@ def _verify_factor_with_gemini_decision_1(
     """
     if not api_key or not evidence_text.strip():
         return True, "skip"
+    lg_name = "Italian SuperLega" if league_id == "IT_M" else "PlusLiga"
     doc = (
-        f"TODAY: {today_iso} (PlusLiga 2026-27)\n"
+        f"TODAY: {today_iso} ({lg_name} 2026-27)\n"
         f"PROPOSED FACTOR: category={factor.category}, team={target_team}, "
         f"player={factor.player_name or 'N/A'}, status={factor.confirmation_status}, "
         f"quote={factor.evidence_quote}\n"
@@ -1014,7 +988,7 @@ def _verify_factor_with_gemini_decision_1(
         },
         "matches_target_team": {
             "type": "noul",
-            "instructions": f"Does the evidence directly apply to {target_team} (men's PlusLiga, not another club or women's team)?",
+            "instructions": f"Does the evidence directly apply to {target_team} (men's {lg_name}, not another club or women's team)?",
         },
         "is_new_non_form": {
             "type": "noul",
@@ -1216,11 +1190,26 @@ def _build_devils_advocate_prompts(
         "3. Zaostrz `reasoning_pl` i `watch_before_whistle_pl` tak, by jasno pokazać największe ryzyko dla faworyta i (jeśli występuje) rozjazd silników.\n"
         "Zwróć finalny, poprawiony JSON `AiLlmExtractionPayload` po polsku bez zmyślania liczb."
     )
-    src_compact = "\n".join(f"[{s.id}] ({s.domain}, {s.published_at_utc or 'brak'}) {s.title} | {s.snippet[:600]}" for s in sources[:6])
+    s9 = match_detail.get("stage9_consensus") or {}
+    s9_summary = ""
+    if s9:
+        rp = s9.get("risk_profile") or {}
+        engs = ", ".join(
+            f"{lbl}={float((s9.get(ek) or {})['p_home'])*100:.0f}%"
+            for ek, lbl in (("global_ridge", "Ridge"), ("vortex", "Vortex"), ("hodge", "Hodge"), ("biologistic", "Bio"), ("cross_league", "Cross"))
+            if (s9.get(ek) or {}).get("p_home") is not None
+        )
+        s9_summary = (
+            f"KONSENSUS v9.0: Gosp. {float(s9.get('p_hybrid_home', match_detail['p_home']))*100:.1f}% "
+            f"({s9.get('votes_home', 0)}/{s9.get('total_engines', 6)} za gosp., zgoda={s9.get('agreement')}) | "
+            f"Ryzyko={rp.get('label_pl', rp.get('tier', ''))} ({rp.get('error_risk_score', 0)}%) | Silniki: {engs}\n"
+        )
+    src_compact = "\n".join(f"[{s.id}] ({s.domain}, {s.published_at_utc or 'brak'}) {s.title} | {s.snippet[:1800]}" for s in sources[:6])
     prompt = (
         f"MECZ: {match_detail['home_team']} vs {match_detail['away_team']} ({match_detail['date']})\n"
-        f"1C: Gosp. {match_detail['p_home']*100:.1f}% vs Gość {match_detail['p_away']*100:.1f}%\n\n"
-        f"WSTĘPNA EKSTRAKCJA PASS 1:\n{json.dumps(pass1_payload.model_dump(), ensure_ascii=False)[:2200]}\n\n"
+        f"PROGNOZA v9.0 (1C): Gosp. {match_detail['p_home']*100:.1f}% vs Gość {match_detail['p_away']*100:.1f}%\n"
+        f"{s9_summary}\n"
+        f"WSTĘPNA EKSTRAKCJA PASS 1:\n{json.dumps(pass1_payload.model_dump(), ensure_ascii=False)[:2400]}\n\n"
         f"ŹRÓDŁA [S1..Sn]:\n{src_compact or '(brak)'}\n\n"
         "Zwróć zweryfikowany JSON `AiLlmExtractionPayload`."
     )
@@ -1288,9 +1277,15 @@ class MatchAiAnalyzer:
         match_date = str(row["date"])
         time_raw = row.get("time", "")
         match_time = "" if pd.isna(time_raw) or str(time_raw).lower() == "nan" else str(time_raw).strip()
-        base_p_home = float(row["p_home"])
+        # Anchor AI on unified v9.0 Champion probability when match_detail carries it
+        row_anchor = row.copy()
+        det_p_home = match_detail.get("p_home")
+        if det_p_home is not None and abs(float(det_p_home) - float(row["p_home"])) > 1e-4:
+            row_anchor["p_home"] = float(det_p_home)
+            row_anchor["p_away"] = 1.0 - float(det_p_home)
+        base_p_home = float(row_anchor["p_home"])
 
-        raw_1c = serialize_compact_1c_snapshot(row.to_dict(), base_p_home=base_p_home)
+        raw_1c = serialize_compact_1c_snapshot(row_anchor.to_dict(), base_p_home=base_p_home)
 
         # 1. Collect 100% FREE Polish volleyball sources
         sources = (
@@ -1325,12 +1320,15 @@ class MatchAiAnalyzer:
             research_notes = ""
             if want_search:
                 try:
+                    lg_disp = "włoskiej SuperLegi" if self.league_id == "IT_M" else "PlusLigi"
+                    lang_src = "włoskie lub polskie" if self.league_id == "IT_M" else "polskie"
+                    cup_lbl = "CEV / Coppa Italia" if self.league_id == "IT_M" else "CEV / Pucharu Polski"
                     r_sys = (
-                        f"Dzisiejsza data: {today_iso} (sezon PlusLigi 2026-27). Wyszukaj wyłącznie świeże "
-                        "(ostatnie 10 dni) polskie informacje przedmeczowe: kontuzje, choroby, powroty do składu, "
-                        "zmęczenie meczami CEV / Pucharu Polski, rotację lub zmianę hali. Ignoruj stare sezony 2024/2025."
+                        f"Dzisiejsza data: {today_iso} (sezon {lg_disp} 2026-27). Wyszukaj wyłącznie świeże "
+                        f"(ostatnie 10 dni) {lang_src} informacje przedmeczowe: kontuzje, choroby, powroty do składu, "
+                        f"zmęczenie meczami {cup_lbl}, rotację lub zmianę hali. Ignoruj stare sezony 2024/2025."
                     )
-                    r_prompt = f"Sprawdź najnowsze doniesienia przed meczem PlusLigi: {home_team} vs {away_team} ({match_date})."
+                    r_prompt = f"Sprawdź najnowsze doniesienia przed meczem {lg_disp}: {home_team} vs {away_team} ({match_date})."
                     r_text, web_cits = self.llm_caller(
                         api_key=self.api_key,
                         model=self.primary_model,
@@ -1402,15 +1400,16 @@ class MatchAiAnalyzer:
                     extra_warnings.append(f"LLM_FALLBACK({candidate_model}): {type(exc).__name__}")
                     continue
 
-            # Stage-11 Pass 2 (Adwokat Diabła): run adversarial challenge ONLY on high-leverage matches
+            # Stage-12 Pass 2 (Adwokat Diabła): run adversarial challenge on high-leverage matches with evidence
             s9_ctx = match_detail.get("stage9_consensus") or {}
             rp_ctx = s9_ctx.get("risk_profile") or {}
+            has_evidence_or_factors = bool(sources) or (llm_payload is not None and len(llm_payload.factors) >= 1)
             is_high_leverage = (
                 bool(rp_ctx.get("is_minefield"))
                 or str(s9_ctx.get("agreement") or "") == "divergence"
                 or (llm_payload is not None and len(llm_payload.factors) >= 1)
             )
-            if enable_two_pass_reasoning and llm_payload is not None and is_high_leverage:
+            if enable_two_pass_reasoning and llm_payload is not None and is_high_leverage and has_evidence_or_factors:
                 try:
                     da_sys, da_prompt = _build_devils_advocate_prompts(
                         match_detail=match_detail,
@@ -1421,7 +1420,7 @@ class MatchAiAnalyzer:
                     )
                     raw_da, _ = self.llm_caller(
                         api_key=self.api_key,
-                        model=self.fast_model,
+                        model=self.primary_model,
                         system_instruction=da_sys,
                         prompt=da_prompt,
                         response_schema=schema,
@@ -1459,6 +1458,7 @@ class MatchAiAnalyzer:
                     evidence_text=ev_txt,
                     target_team=target_t,
                     today_iso=today_iso,
+                    league_id=self.league_id,
                 )
                 if not ok_dec:
                     decision_rejected.append(
@@ -1500,7 +1500,7 @@ class MatchAiAnalyzer:
 
         if abs(eff_delta) >= 1e-6 or d_rd > 0.0:
             ai_snap_full = project_1c_from_delta(
-                row,
+                row_anchor,
                 set_model,
                 tp_model,
                 delta_logit=eff_delta,
@@ -1514,7 +1514,7 @@ class MatchAiAnalyzer:
         shadow_ai_1c: Optional[Dict[str, Any]] = None
         if abs(shadow_delta - eff_delta) >= 1e-5:
             sh_snap = project_1c_from_delta(
-                row, set_model, tp_model, delta_logit=shadow_delta, delta_hca_logit=d_hca, delta_rd=d_rd
+                row_anchor, set_model, tp_model, delta_logit=shadow_delta, delta_hca_logit=d_hca, delta_rd=d_rd
             )
             shadow_ai_1c = serialize_compact_1c_snapshot(sh_snap, base_p_home=base_p_home)
 
@@ -1534,19 +1534,42 @@ class MatchAiAnalyzer:
             h2h=match_detail.get("h2h"),
         )
 
+        # Stage-12 Narrative Number Guard allowlist: consensus sub-engines, risk score & live box_stats %
+        extra_allowed_pcts: List[float] = []
+        s9_allow = match_detail.get("stage9_consensus") or {}
+        if s9_allow:
+            for k_p in ("p_hybrid_home", "p_hybrid_away", "p_1c_home", "p_1c_v1_home"):
+                if s9_allow.get(k_p) is not None:
+                    extra_allowed_pcts.append(float(s9_allow[k_p]) * 100.0)
+                    extra_allowed_pcts.append((1.0 - float(s9_allow[k_p])) * 100.0)
+            for ek in ("global_ridge", "vortex", "hodge", "biologistic", "cross_league"):
+                sub_p = (s9_allow.get(ek) or {}).get("p_home")
+                if sub_p is not None:
+                    extra_allowed_pcts.append(float(sub_p) * 100.0)
+                    extra_allowed_pcts.append((1.0 - float(sub_p)) * 100.0)
+            rp_allow = s9_allow.get("risk_profile") or {}
+            for rk in ("error_risk_score", "base_error_pct", "engine_std_pp"):
+                if rp_allow.get(rk) is not None:
+                    extra_allowed_pcts.append(float(rp_allow[rk]))
+        for prof_k in ("home_profile", "away_profile"):
+            bs_allow = (match_detail.get(prof_k) or {}).get("box_stats") or {}
+            for bk in ("att_perf_pct", "rec_pos_pct", "rec_perf_pct", "serve_err_pct"):
+                if bs_allow.get(bk) is not None:
+                    extra_allowed_pcts.append(float(bs_allow[bk]))
+
         if llm_payload is not None:
             headline_pl, san_h = sanitize_narrative_against_1c(
-                llm_payload.headline_pl, raw_1c, ai_1c, det_narr["headline_pl"]
+                llm_payload.headline_pl, raw_1c, ai_1c, det_narr["headline_pl"], extra_allowed_pcts=extra_allowed_pcts
             )
             match_flow_pl, san_f = sanitize_narrative_against_1c(
-                llm_payload.match_flow_pl, raw_1c, ai_1c, det_narr["match_flow_pl"]
+                llm_payload.match_flow_pl, raw_1c, ai_1c, det_narr["match_flow_pl"], extra_allowed_pcts=extra_allowed_pcts
             )
             reasoning_pl, san_r = sanitize_narrative_against_1c(
-                llm_payload.reasoning_pl, raw_1c, ai_1c, det_narr["reasoning_pl"]
+                llm_payload.reasoning_pl, raw_1c, ai_1c, det_narr["reasoning_pl"], extra_allowed_pcts=extra_allowed_pcts
             )
             watch_raw = (llm_payload.watch_before_whistle_pl or det_narr["watch_before_whistle_pl"]).strip()[:235]
             watch_pl, san_w = sanitize_narrative_against_1c(
-                watch_raw, raw_1c, ai_1c, det_narr["watch_before_whistle_pl"]
+                watch_raw, raw_1c, ai_1c, det_narr["watch_before_whistle_pl"], extra_allowed_pcts=extra_allowed_pcts
             )
             if san_h or san_f or san_r or san_w:
                 extra_warnings.append("NARRATIVE_NUMBER_GUARD_SANITIZED")

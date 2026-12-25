@@ -97,7 +97,35 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/players")
-    def api_players(q: str = Query(default=""), limit: int = Query(default=12, ge=1, le=30)):
+    def api_players(
+        q: str = Query(default=""),
+        limit: int = Query(default=12, ge=1, le=30),
+        league: str = Query(default="PL_M"),
+    ):
+        if league.upper() == "IT_M":
+            from app.it_service import build_it_m_bootstrap
+            from src.stage2.coldstart_shock import _normalize_player_query
+
+            players = build_it_m_bootstrap().get("players") or []
+            qn = _normalize_player_query(q)
+            if not qn:
+                return {"players": players[:limit]}
+            q_tokens = qn.split()
+            scored = []
+            for p in players:
+                name = str(p.get("player_name") or "").lower()
+                tk = str(p.get("token_key") or "").lower()
+                words = name.split()
+                if name == qn or (len(q_tokens) == 1 and qn in words):
+                    scored.append((0, p))
+                elif name.startswith(qn):
+                    scored.append((1, p))
+                elif qn in name or qn in tk:
+                    scored.append((2, p))
+                elif all(tok in name or tok in tk for tok in q_tokens):
+                    scored.append((3, p))
+            scored.sort(key=lambda x: (x[0], -abs(float(x[1].get("shock_logit") or 0.0)), -int(x[1].get("matches") or 0)))
+            return {"players": [p for _, p in scored[:limit]]}
         return {"players": service.search_players(q, limit=limit)}
 
     @app.get("/api/audit")
@@ -105,11 +133,19 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         return service.get_audit_and_qa()
 
     @app.get("/api/recaps")
-    def api_recaps():
+    def api_recaps(league: str = Query(default="PL_M")):
+        if league.upper() == "IT_M":
+            from app.it_service import build_it_m_bootstrap
+
+            return {"recaps": build_it_m_bootstrap().get("post_match_recaps") or {}}
         return {"recaps": service.get_post_match_recaps()}
 
     @app.get("/api/accuracy")
-    def api_accuracy():
+    def api_accuracy(league: str = Query(default="PL_M")):
+        if league.upper() == "IT_M":
+            from app.it_service import build_it_m_bootstrap
+
+            return build_it_m_bootstrap().get("model_accuracy") or {}
         return service.get_model_accuracy()
 
     @app.get("/api/ai/status")
@@ -120,8 +156,54 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     def api_ai_refresh(
         match_id: str,
         req: AiRefreshRequest = AiRefreshRequest(),
+        league: str = Query(default=""),
         _: None = Depends(require_pin),
     ):
+        if league.upper() == "IT_M" or match_id.startswith("IT_M_"):
+            try:
+                from app.ai_analyzer import MatchAiAnalyzer
+                from app.ai_insights_store import DEFAULT_IT_AI_INSIGHTS_PATH, append_ai_insight
+                from app.it_service import build_it_m_bootstrap
+                from app.post_match_recaps import build_team_recap_memory
+                from src.stage2.it_live_update import run_it_m_live_update
+                from src.stage2.set_model import CoherentBo5SetModel
+                from src.stage2.total_points_model import ThreeModalTotalPointsModel
+
+                it_boot = build_it_m_bootstrap()
+                det = (it_boot.get("match_details") or {}).get(match_id)
+                if not det:
+                    raise KeyError(f"Nie znaleziono meczu SuperLegi {match_id!r}.")
+                it_res = run_it_m_live_update(write_outputs=False)
+                sub = it_res["upcoming"].loc[it_res["upcoming"]["match_id"] == match_id]
+                if len(sub) != 1:
+                    raise KeyError(f"Brak aktywnego meczu IT_M {match_id!r}.")
+                irow = sub.iloc[0]
+                it_art = it_boot.get("artifacts") or {}
+                it_set = CoherentBo5SetModel.from_dict(it_art["set_model"])
+                it_tp = ThreeModalTotalPointsModel.from_dict(it_art["total_points_model"])
+                it_mem = build_team_recap_memory(
+                    it_boot.get("post_match_recaps") or {},
+                    home_club_id=str(irow["home_club_id"]),
+                    away_club_id=str(irow["away_club_id"]),
+                    home_team=str(irow["home_team"]),
+                    away_team=str(irow["away_team"]),
+                )
+                rec = MatchAiAnalyzer(league_id="IT_M").analyze_match(
+                    row=irow,
+                    match_detail=det,
+                    set_model=it_set,
+                    tp_model=it_tp,
+                    mode=req.mode,
+                    recap_memory=it_mem,
+                    use_decision_gate=True,
+                )
+                append_ai_insight(rec, DEFAULT_IT_AI_INSIGHTS_PATH)
+                refreshed = build_it_m_bootstrap(force_refresh=True)
+                return (refreshed.get("match_details") or {}).get(match_id) or det
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
             return service.refresh_ai_insight(match_id, req=req)
         except KeyError as exc:

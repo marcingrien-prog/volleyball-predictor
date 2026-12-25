@@ -565,7 +565,13 @@ def parse_player_profile_html(html: str) -> Dict[str, Any]:
                     continue
                 lbl = row[0].strip()
                 lbl_n = _norm_ascii(lbl)
-                if not lbl or lbl_n.startswith("lacznie") or lbl_n.startswith("srednia"):
+                if (
+                    not lbl
+                    or lbl_n.startswith("lacznie")
+                    or lbl_n.startswith("srednia")
+                    or lbl_n.startswith("suma")
+                    or lbl_n.startswith("razem")
+                ):
                     continue
                 m_sets = re.search(r"\d+", row[1].strip())
                 sets_val = int(m_sets.group(0)) if m_sets else 0

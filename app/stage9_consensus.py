@@ -32,6 +32,7 @@ from app.stage9_models.biologistic_hysteresis import (
 )
 from app.stage9_models.cross_league_roster_field import CrossLeagueRosterField
 from app.stage9_models.deuce_collapse_oscillator import DeuceCollapseOscillator
+from app.stage9_models.glicko2_v2 import compute_glicko2_v2_for_upcoming
 from app.stage9_models.global_ridge_graph import GlobalRidgeGraph
 from app.stage9_models.hodge_graph_field import VolleyHodgeField
 from app.stage9_models.roster_transfer_prior import CrossLeagueRosterTransferPrior
@@ -56,17 +57,20 @@ STAGE9_W2_WEIGHTS = {
     "cross": 0.10,
 }
 
-# Stage-11 Unified Unnormalized Non-Negative Logit Pool (strictly causal < 2026-27 pooled PL_M + IT_M):
-# NOTE: DO NOT normalize by sum(w)! sum(w) = 1.1277 jointly encodes optimal causal temperature scaling,
-# eliminating v7.18 underconfidence (-38% OOS ECE, -0.0110 Live LL p=0.011, 76.67% ALL Live Acc).
+# Stage-12 v9.0 Unified Unnormalized Non-Negative Logit Pool (strictly causal < 2026-27 pooled PL_M + IT_M):
+# `v9_DivReg(GR_v2_slow_ps_prom1)` coupling DEV-selected Glicko2-v2 + all 5 upgraded v2 sub-engines.
+# NOTE: DO NOT normalize by sum(w)! sum(w) = 1.0830 jointly encodes optimal causal temperature scaling.
+# Verified strictly out-of-sample: ALL Live 77.33% (116/150, +3.33pp/+5m vs 1C, LL 0.4542 p=0.003),
+# PL_M Live 73.81% (+4.76pp/+4m, LL 0.5188 p=0.003), IT_M Live 81.82% (+1.52pp/+1m, LL 0.3720),
+# ALL OOS 73.80% (2,656/3,599, LL 0.5351, ECE 0.0183 -22%).
 # Mirrored bit-for-bit in `app/static/static_engine.js` (`STAGE11_LOGIT_WEIGHTS` / `stage9HybridProbs`).
 STAGE11_LOGIT_WEIGHTS = {
-    "c1": 0.6568,
-    "vortex": 0.0236,
-    "bio": 0.1103,
-    "hodge": 0.0555,
-    "cross": 0.1723,
-    "global_ridge": 0.1092,
+    "c1": 0.4983,
+    "vortex": 0.0895,
+    "bio": 0.0896,
+    "hodge": 0.0908,
+    "cross": 0.0974,
+    "global_ridge": 0.2174,
 }
 
 # Fallback 5-engine causal temperature scale when `global_ridge` is not supplied
@@ -74,45 +78,45 @@ STAGE11_W2_TEMP_SCALE = 1.1525
 
 _STAGE9_MEMO_CACHE: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
-# Verified walk-forward accuracy benchmark summary (Stage-11: PL_M N=84 & IT_M N=66 Live, N=3,599 OOS)
+# Verified walk-forward accuracy benchmark summary (Stage-12 v9.0: PL_M N=84 & IT_M N=66 Live, N=3,599 OOS)
 STAGE9_BENCHMARK_META_BY_LEAGUE: Dict[str, Dict[str, Any]] = {
     "PL_M": {
-        "version": "stage11_v80_pl_m",
+        "version": "stage12_v90_pl_m",
         "league_id": "PL_M",
         "live_2026_27_n": 84,
         "live_2026_27_vortex_acc": 0.7262,
-        "live_2026_27_bio_acc": 0.7262,
-        "live_2026_27_hodge_acc": 0.7262,
+        "live_2026_27_bio_acc": 0.7143,
+        "live_2026_27_hodge_acc": 0.7500,
         "live_2026_27_cross_acc": 0.7262,
-        "live_2026_27_global_ridge_acc": 0.7500,
+        "live_2026_27_global_ridge_acc": 0.7381,
         "live_2026_27_pure_autorski_acc": 0.7500,
-        "live_2026_27_hybrid_acc": 0.7262,
-        "live_2026_27_hybrid_ll": 0.5276,
+        "live_2026_27_hybrid_acc": 0.7381,
+        "live_2026_27_hybrid_ll": 0.5188,
         "live_2026_27_base_1c_acc": 0.6905,
         "live_2026_27_base_1c_ll": 0.5375,
         "hist_oos_n": 1850,
-        "hist_oos_hybrid_acc": 0.7297,
-        "hist_oos_hybrid_auc": 0.7914,
+        "hist_oos_hybrid_acc": 0.7303,
+        "hist_oos_hybrid_auc": 0.7931,
         "hist_oos_base_1c_acc": 0.7281,
     },
     "IT_M": {
-        "version": "stage11_v80_it_m",
+        "version": "stage12_v90_it_m",
         "league_id": "IT_M",
         "live_2026_27_n": 66,
-        "live_2026_27_vortex_acc": 0.8333,
-        "live_2026_27_bio_acc": 0.7879,
-        "live_2026_27_hodge_acc": 0.8030,
+        "live_2026_27_vortex_acc": 0.8182,
+        "live_2026_27_bio_acc": 0.8030,
+        "live_2026_27_hodge_acc": 0.8182,
         "live_2026_27_cross_acc": 0.8182,
-        "live_2026_27_global_ridge_acc": 0.8333,
-        "live_2026_27_pure_autorski_acc": 0.8333,
+        "live_2026_27_global_ridge_acc": 0.8485,
+        "live_2026_27_pure_autorski_acc": 0.8485,
         "live_2026_27_hybrid_acc": 0.8182,
-        "live_2026_27_hybrid_ll": 0.3755,
+        "live_2026_27_hybrid_ll": 0.3720,
         "live_2026_27_base_1c_acc": 0.8030,
         "live_2026_27_base_1c_ll": 0.3771,
         "hist_oos_n": 1749,
-        "hist_oos_hybrid_acc": 0.7433,
-        "hist_oos_hybrid_auc": 0.8166,
-        "hist_oos_base_1c_acc": 0.7461,
+        "hist_oos_hybrid_acc": 0.7461,
+        "hist_oos_hybrid_auc": 0.8204,
+        "hist_oos_base_1c_acc": 0.7473,
     },
 }
 STAGE9_BENCHMARK_META: Dict[str, Any] = STAGE9_BENCHMARK_META_BY_LEAGUE["PL_M"]
@@ -271,6 +275,7 @@ def _fit_online_with_causal_beta(
     records: List[Dict[str, Any]],
     prior_strength: float = 12.0,
     lr_damp: float = 0.35,
+    hess_decay: float = 0.996,
 ) -> float:
     """
     Train an original volleyball model strictly chronologically (day-batched Pass 1 -> Pass 2)
@@ -304,7 +309,7 @@ def _fit_online_with_causal_beta(
         for k in range(idx, j):
             model.update(records[k])
 
-        cum_hess = 0.996 * cum_hess + hess_sum
+        cum_hess = float(hess_decay) * cum_hess + hess_sum
         step = lr_damp * grad_sum / max(cum_hess, 1.0)
         beta = float(np.clip(beta + step, 0.5, 3.5))
         idx = j
@@ -502,25 +507,36 @@ def compute_stage9_consensus_for_upcoming(
     played_df: pd.DataFrame,
     upcoming_df: pd.DataFrame,
     league_id: str = "PL_M",
+    glicko2_history_df: Optional[pd.DataFrame] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """
-    Fit Wave 1 + Wave 2 original models strictly causally on `played_df`
-    and compute Stage-9 5-engine consensus objects for every match in `upcoming_df`.
+    Fit Stage-12 v9.0 DEV-selected Glicko2-v2 + all 5 upgraded v2 original models strictly causally
+    on `played_df` (using `glicko2_history_df` when multi-tier A2->A1 history is supplied for IT_M)
+    and compute 6-engine calibrated consensus objects for every match in `upcoming_df`.
     """
     if played_df is None or len(played_df) == 0 or upcoming_df is None or len(upcoming_df) == 0:
         return {}
 
     league_id = str(league_id)
+    g2_hist = glicko2_history_df if (glicko2_history_df is not None and len(glicko2_history_df) > 0) else played_df
     last_played = str(played_df["match_id"].iloc[-1])
     first_up = str(upcoming_df["match_id"].iloc[0])
     p_sig = round(float(pd.to_numeric(upcoming_df["p_home"], errors="coerce").fillna(0.5).sum()), 4)
-    cache_key = f"w2|{league_id}|{len(played_df)}|{last_played}|{len(upcoming_df)}|{first_up}|{p_sig}"
+    cache_key = f"v9|{league_id}|{len(played_df)}|{len(g2_hist)}|{last_played}|{len(upcoming_df)}|{first_up}|{p_sig}"
     cached = _STAGE9_MEMO_CACHE.get(cache_key)
     if cached is not None:
         return {k: dict(v) for k, v in cached.items()}
 
     enriched = _attach_boxscores_and_details(played_df, league_id=league_id)
     records = enriched.to_dict(orient="records")
+
+    # DEV-selected Glicko2-v2 (falls back smoothly to supplied 1C p_home on tiny synthetic test frames)
+    g2_upcoming_map: Dict[str, Dict[str, float]] = {}
+    if len(g2_hist) >= 30:
+        try:
+            _, g2_upcoming_map = compute_glicko2_v2_for_upcoming(g2_hist, upcoming_df, league_id=league_id)
+        except Exception as exc:
+            logger.warning("Glicko2-v2 computation failed, falling back to 1C v1: %s", exc)
 
     vortex = VortexRallyEquilibrium()
     bio = BioLogisticHysteresis(league_id=league_id)
@@ -533,12 +549,14 @@ def compute_stage9_consensus_for_upcoming(
     except Exception as exc:
         logger.warning("CrossLeagueRosterField init skipped: %s", exc)
 
-    beta_vortex = _fit_online_with_causal_beta(vortex, records)
-    beta_bio = _fit_online_with_causal_beta(bio, records)
+    # Vortex v2 is self-calibrated internally (beta_temp cap=3.0); Bio v2 uses hess_decay=0.992
+    _fit_online_self_calibrated(vortex, records)
+    beta_vortex = float(getattr(vortex, "beta_temp", 1.0))
+    beta_bio = _fit_online_with_causal_beta(bio, records, hess_decay=0.992)
     _fit_online_self_calibrated(hodge, records)
     _fit_online_self_calibrated(dco, records)
     # GlobalRidgeGraph is stateless w.r.t. predict() (no online beta_t), so ingesting history directly
-    # produces bit-for-bit identical predictions on upcoming_df while running 1,000x faster (~5ms!).
+    # produces bit-for-bit identical predictions on upcoming_df while running ~1,000x faster!
     for rec in records:
         global_ridge.update(rec)
     if cross is not None:
@@ -572,7 +590,9 @@ def compute_stage9_consensus_for_upcoming(
         hc = str(row["home_club_id"])
         ac = str(row["away_club_id"])
         season = str(row.get("season") or "2026-27")
-        p_1c = _clip_prob(float(row["p_home"]), 1e-5)
+        p_1c_v1 = _clip_prob(float(row["p_home"]), 1e-5)
+        g2_rec = g2_upcoming_map.get(mid)
+        p_1c = _clip_prob(float(g2_rec["p_home"]), 1e-5) if g2_rec is not None else p_1c_v1
 
         clean_req = _strip_post_match(row)
         clean_req["season"] = season
@@ -583,9 +603,8 @@ def compute_stage9_consensus_for_upcoming(
         gp = global_ridge.predict(clean_req)
         cp = cross.predict(clean_req) if cross is not None else None
 
-        p_v_raw = _clip_prob(float(vp["p_home"]), 1e-4)
+        p_v_cal = _clip_prob(float(vp["p_home"]), 1e-5)
         p_b_raw = _clip_prob(float(bp["p_home"]), 1e-4)
-        p_v_cal = _clip_prob(_sigmoid(beta_vortex * _logit(p_v_raw)), 1e-5)
         p_b_cal = _clip_prob(_sigmoid(beta_bio * _logit(p_b_raw)), 1e-5)
         p_h_cal = _clip_prob(float(hp["p_home"]), 1e-5)
         p_c_cal = _clip_prob(float(cp["p_home"]), 1e-5) if cp is not None else p_v_cal
@@ -695,7 +714,10 @@ def compute_stage9_consensus_for_upcoming(
         out[mid] = {
             "p_hybrid_home": round(p_hyb_h, 4),
             "p_hybrid_away": round(p_hyb_a, 4),
+            "p_1c_home": round(p_1c, 4),
+            "p_1c_v1_home": round(p_1c_v1, 4),
             "delta_vs_1c_pp": delta_pp,
+            "delta_vs_1c_v1_pp": round((p_hyb_h - p_1c_v1) * 100.0, 2),
             "agreement": agreement,
             "votes_home": votes_home,
             "total_engines": total_engines,

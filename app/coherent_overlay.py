@@ -163,8 +163,9 @@ def project_1c_from_delta(
         row_df = pd.DataFrame([row.to_dict()])
         if "gender" not in row_df.columns:
             row_df["gender"] = "M"
-        if "country" not in row_df.columns:
-            row_df["country"] = "PL"
+        if "country" not in row_df.columns or pd.isna(row_df["country"].iloc[0]):
+            mid_str = str(row.get("match_id") or "")
+            row_df["country"] = "IT" if mid_str.startswith("IT_M_") else "PL"
         if "division_tier" not in row_df.columns:
             row_df["division_tier"] = 1
         if "is_post_covid" not in row_df.columns:
@@ -201,6 +202,30 @@ def project_1c_from_delta(
         base_snap["coherence_rollback_reason"] = err
         return base_snap
     return snap
+
+
+def project_1c_to_target_prob(
+    row: pd.Series,
+    set_model: CoherentBo5SetModel,
+    tp_model: Optional[ThreeModalTotalPointsModel],
+    *,
+    target_p_home: float,
+) -> Dict[str, Any]:
+    """
+    Coherently project a target match-win probability (e.g. v9.0 Champion consensus `p_hybrid_home`)
+    into full 1C set-score, handicap, and 3-modal total-points markets (`max_ml_err == 0.0`).
+    """
+    base_p = _clip(float(row["p_home"]), 1e-6, 1.0 - 1e-6)
+    tgt_p = _clip(float(target_p_home), 1e-5, 1.0 - 1e-5)
+    delta_z = _logit(tgt_p) - _logit(base_p)
+    return project_1c_from_delta(
+        row,
+        set_model,
+        tp_model,
+        delta_logit=delta_z,
+        delta_hca_logit=0.0,
+        delta_rd=0.0,
+    )
 
 
 def serialize_compact_1c_snapshot(snap: Dict[str, Any], base_p_home: Optional[float] = None) -> Dict[str, Any]:

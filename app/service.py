@@ -36,7 +36,7 @@ from app.ai_insights_store import (
     read_calibration_state,
     write_calibration_state,
 )
-from app.coherent_overlay import compute_coherent_overlay
+from app.coherent_overlay import compute_coherent_overlay, project_1c_to_target_prob
 from app.external_data_store import (
     DEFAULT_EXTERNAL_CUPS_PATH,
     DEFAULT_PREMATCH_LINEUPS_PATH,
@@ -453,6 +453,36 @@ class VolleyballAppService:
         except Exception as exc:
             logger.warning("Stage-9 consensus skipped: %s", exc)
 
+        # Stage-12 v9.0 Primary Forecast Unification:
+        # Coherently project v9.0 Champion (`p_hybrid_home`) through CoherentBo5SetModel + TotalPointsModel
+        # so primary cards, detail, Shock, EV pricing, AI overlay & static PWA share ONE coherent truth (`max_ml_err == 0.0`).
+        if (
+            stage9_consensus
+            and self._upcoming_df is not None
+            and len(self._upcoming_df) > 0
+            and self._set_model is not None
+        ):
+            unified_rows: List[Dict[str, Any]] = []
+            for _, urow in self._upcoming_df.iterrows():
+                mid = str(urow["match_id"])
+                s9_rec = stage9_consensus.get(mid)
+                if s9_rec and s9_rec.get("p_hybrid_home") is not None:
+                    raw_p = float(urow["p_home"])
+                    snap = project_1c_to_target_prob(
+                        urow,
+                        self._set_model,
+                        self._tp_model,
+                        target_p_home=float(s9_rec["p_hybrid_home"]),
+                    )
+                    snap["raw_1c_p_home"] = raw_p
+                    snap["model_mode"] = "v9_Champion_1C"
+                    unified_rows.append(snap)
+                else:
+                    d_row = urow.to_dict()
+                    d_row.setdefault("raw_1c_p_home", float(urow["p_home"]))
+                    unified_rows.append(d_row)
+            self._upcoming_df = pd.DataFrame(unified_rows)
+
         with self._cache_lock:
             self._club_map = club_map
             self._team_stats = team_stats
@@ -834,7 +864,8 @@ class VolleyballAppService:
             "away_rd": _r(row["core_away_rd"], 1),
             "rd_sum": _r(rd_sum, 1),
             "rd_confidence": _rd_confidence_label(rd_sum),
-            "model_mode": str(row.get("model_mode", "Core_MatchOnly")),
+            "model_mode": str(row.get("model_mode", "v9_Champion_1C")),
+            "raw_1c_p_home": _r(row.get("raw_1c_p_home", p_home), 4),
             "is_hit": bool(is_hit),
             "p_home": _r(p_home, 4),
             "p_away": _r(p_away, 4),
@@ -1037,7 +1068,7 @@ class VolleyballAppService:
         active_lam_s = 0.0 if (cal_state.get("mode") == "shadow" or cal_state.get("mode_soft") == "shadow") else float(cal_state.get("active_lambda_soft", active_lam))
 
         recap_mem = build_team_recap_memory(
-            self._post_match_recaps,
+            self.get_post_match_recaps(),
             home_club_id=str(row["home_club_id"]),
             away_club_id=str(row["away_club_id"]),
             home_team=str(row["home_team"]),

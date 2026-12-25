@@ -103,21 +103,36 @@ def build_team_recap_memory(
         verdicts: List[str] = []
         for r in team_recs:
             is_h = str(r.get("home_club_id") or "") == cid
-            hs = int(r.get("home_sets", 0) or 0)
-            as_ = int(r.get("away_sets", 0) or 0)
+            act = r.get("actual") if isinstance(r.get("actual"), dict) else {}
+            hs = int(act.get("home_sets", r.get("home_sets", 0)) or 0)
+            as_ = int(act.get("away_sets", r.get("away_sets", 0)) or 0)
             if hs + as_ == 5:
                 n_tb += 1
             won = (hs > as_) if is_h else (as_ > hs)
             actual_w += 1.0 if won else 0.0
-            ph = float(r.get("p_home_prematch") or (r.get("forecast") or {}).get("p_home") or 0.5)
+            pre = r.get("pre") if isinstance(r.get("pre"), dict) else {}
+            if pre.get("p_home_pct") is not None:
+                ph = float(pre["p_home_pct"]) / 100.0
+            elif r.get("p_home_prematch") is not None:
+                ph = float(r["p_home_prematch"])
+            elif isinstance(r.get("forecast"), dict) and r["forecast"].get("p_home") is not None:
+                ph = float(r["forecast"]["p_home"])
+            else:
+                ph = 0.5
             exp_w += ph if is_h else (1.0 - ph)
-            v_code = str(r.get("verdict") or "")
+            raw_v = r.get("verdict")
+            v_code = str(raw_v.get("key") or "") if isinstance(raw_v, dict) else str(raw_v or "")
             verdicts.append(v_code)
-            lesson = str((r.get("lesson") or {}).get("type") or r.get("lesson_type") or "")
-            if v_code in ("surprise", "upset"):
+            raw_l = r.get("lesson")
+            lesson = (
+                str(raw_l.get("key") or raw_l.get("type") or "")
+                if isinstance(raw_l, dict)
+                else str(r.get("lesson_type") or "")
+            )
+            if v_code in ("surprise", "upset", "big_upset"):
                 if lesson == "variance":
                     n_var_miss += 1
-                elif lesson == "real_shift":
+                elif lesson in ("real_shift", "shift", "strength_shift"):
                     n_real_miss += 1
         resid = actual_w - exp_w
         last5 = ", ".join(verdicts[-5:])

@@ -344,6 +344,69 @@
       "lon": -15.4363,
       "timezone_offset_vs_cet_h": -1.0,
       "transport_mode": "flight_long_haul"
+    },
+    "dinamo bucuresti": {
+      "club_name": "Dinamo Bucuresti",
+      "city": "Bucharest",
+      "country": "RO",
+      "lat": 44.4268,
+      "lon": 26.1025,
+      "timezone_offset_vs_cet_h": 1.0,
+      "transport_mode": "flight_short"
+    },
+    "montpellier hsc vb": {
+      "club_name": "Montpellier HSC VB",
+      "city": "Montpellier",
+      "country": "FR",
+      "lat": 43.6108,
+      "lon": 3.8767,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "greenyard maaseik": {
+      "club_name": "Greenyard Maaseik",
+      "city": "Maaseik",
+      "country": "BE",
+      "lat": 51.0981,
+      "lon": 5.7924,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "mladost zagreb": {
+      "club_name": "Mladost Zagreb",
+      "city": "Zagreb",
+      "country": "HR",
+      "lat": 45.8150,
+      "lon": 15.9819,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "ok napredak odzak": {
+      "club_name": "OK Napredak Odzak",
+      "city": "Odzak",
+      "country": "BA",
+      "lat": 45.0086,
+      "lon": 18.3272,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "ok napredak odžak": {
+      "club_name": "OK Napredak Odžak",
+      "city": "Odžak",
+      "country": "BA",
+      "lat": 45.0086,
+      "lon": 18.3272,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
+    },
+    "ugd stip stip": {
+      "club_name": "UGD Stip",
+      "city": "Stip",
+      "country": "MK",
+      "lat": 41.7458,
+      "lon": 22.1958,
+      "timezone_offset_vs_cet_h": 0.0,
+      "transport_mode": "flight_short"
     }
   },
   "neutral_venues": {

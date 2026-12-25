@@ -265,11 +265,12 @@ def check_match_prematch_lineup(
     )
 
     # Live real-time injury freshness check (0-3 requests total) so chronic injuries are NEVER double-counted
-    all_missing = [
-        (home_club_id, mp) for mp in h_diff["missing_key_players"]
-    ] + [
-        (away_club_id, mp) for mp in a_diff["missing_key_players"]
-    ]
+    all_missing = (
+        [(home_club_id, mp) for mp in h_diff["missing_key_players"]]
+        + [(home_club_id, mp) for mp in (h_diff.get("extended_missing_stars") or [])]
+        + [(away_club_id, mp) for mp in a_diff["missing_key_players"]]
+        + [(away_club_id, mp) for mp in (a_diff.get("extended_missing_stars") or [])]
+    )
     if all_missing:
         if club_opps_chrono is None or club_map is None:
             try:
@@ -325,10 +326,12 @@ def check_match_prematch_lineup(
         "home_protocol_size": h_diff["protocol_size"],
         "home_positional_crisis_flags": h_diff.get("positional_crisis_flags") or [],
         "home_missing_key_players": h_diff["missing_key_players"],
+        "home_extended_missing_stars": h_diff.get("extended_missing_stars") or [],
         "away_protocol_status": a_diff["protocol_status"],
         "away_protocol_size": a_diff["protocol_size"],
         "away_positional_crisis_flags": a_diff.get("positional_crisis_flags") or [],
         "away_missing_key_players": a_diff["missing_key_players"],
+        "away_extended_missing_stars": a_diff.get("extended_missing_stars") or [],
         "venue_name": parsed["venue_name"],
         "venue_city": parsed["venue_city"],
         "is_displaced_venue": is_displaced_venue,

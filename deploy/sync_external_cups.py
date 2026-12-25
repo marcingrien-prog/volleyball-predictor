@@ -138,15 +138,24 @@ def _match_pl_m_club_from_text(team_text: str, club_alias_map: Dict[str, List[st
     norm_t = norm_ascii(team_text)
     if not norm_t:
         return None
-    # Exclude women's teams
+    # Exclude women's teams AND foreign CEV clubs with colliding substrings
+    # (e.g. "Takovo Gornji Milanovac" matching "milano", "SWD powervolleys Duren" matching "powervolley")
     if any(
         w in norm_t
-        for w in ("developres", "chemik", "budowlani", "bks", "uni opole", "radomka", "kalisz", "kobiet", "commercecon")
+        for w in (
+            "developres", "chemik", "budowlani", "bks", "uni opole", "radomka",
+            "kalisz", "kobiet", "commercecon", "femminile", "women",
+            "milanovac", "takovo", "dueren", "duren", "powervolleys",
+        )
     ):
         return None
+    # Strict word-boundary matching so partial-word collisions never fire
     for cid, aliases in club_alias_map.items():
-        if any(al in norm_t for al in aliases if len(al) >= 4):
-            return cid
+        for al in aliases:
+            if len(al) < 4:
+                continue
+            if re.search(rf"(?<![a-z0-9]){re.escape(al)}(?![a-z0-9])", norm_t):
+                return cid
     return None
 
 

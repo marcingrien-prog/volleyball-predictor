@@ -9,7 +9,7 @@ import {
   minPlayableOdds,
   holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=8.0";
+} from "./static_engine.js?v=9.0";
 import {
   getClubMeta,
   shortClubName,
@@ -26,9 +26,9 @@ import {
   renderGhostCrest,
   renderAccuracyRingSvg,
   resolveMatchPalette,
-} from "./ui_components.js?v=8.0";
+} from "./ui_components.js?v=9.0";
 
-const BUNDLE_VERSION = "8.0";
+const BUNDLE_VERSION = "9.0";
 let staticEngine = null;
 const staticEnginesByLeague = { PL_M: null, IT_M: null };
 
@@ -160,7 +160,21 @@ function shortTeam(name) {
     .replace("NEONET ", "")
     .replace("Energa ", "")
     .replace("Asseco ", "")
-    .replace("PGE ", "");
+    .replace("PGE ", "")
+    .replace("Sir Susa Vim ", "")
+    .replace("Sir Susa Scai ", "")
+    .replace("Sir Safety ", "")
+    .replace("Cucine Lube ", "")
+    .replace("Gas Sales Bluenergy ", "")
+    .replace("Allianz ", "")
+    .replace("Rana ", "")
+    .replace("Valsa Group ", "")
+    .replace("Mint Vero Volley ", "")
+    .replace("Sonepar ", "")
+    .replace("MA Acqua S.Bernardo ", "")
+    .replace("Acqua Sant'Anna ", "")
+    .replace("Yuasa Battery ", "")
+    .replace("Tinet ", "");
 }
 
 const WEEKDAYS_PL = ["Nd", "Pn", "Wt", "Śr", "Cz", "Pt", "Sb"];
@@ -365,7 +379,8 @@ async function loadBootstrap(silent = false, forceReload = false) {
     if (autoSettledMsg) {
       showToast(autoSettledMsg);
     } else if (!silent) {
-      showToast(forceReload ? "Pobrano świeżą paczkę danych PlusLigi" : "Dane PlusLigi odświeżone");
+      const lgName = state.activeLeague === "IT_M" ? "SuperLegi" : "PlusLigi";
+      showToast(forceReload ? `Pobrano świeżą paczkę danych ${lgName}` : `Dane ${lgName} odświeżone`);
     }
   } catch (err) {
     showToast(err.message || "Nie udało się pobrać danych", true);
@@ -1166,7 +1181,7 @@ function renderExactSpecialistCard(m, hShort, aShort) {
 async function ensureRecaps() {
   if (state.recaps) return state.recaps;
   try {
-    const res = await apiFetch("/api/recaps");
+    const res = await apiFetch(`/api/recaps?league=${encodeURIComponent(state.activeLeague)}`);
     state.recaps = res.recaps || {};
   } catch (err) {
     state.recaps = {};
@@ -2246,7 +2261,7 @@ async function handlePlayerSearchInput(ev) {
   clearTimeout(playerSearchTimer);
   playerSearchTimer = setTimeout(async () => {
     try {
-      const data = await apiFetch(`/api/players?q=${encodeURIComponent(q)}&limit=10`);
+      const data = await apiFetch(`/api/players?q=${encodeURIComponent(q)}&limit=10&league=${encodeURIComponent(state.activeLeague)}`);
       const players = data.players || [];
       if (!players.length) {
         box.innerHTML = `<div class="player-opt"><span class="muted-xs">Brak zawodnika w PMS ≤ 2025-26 — użyj presetu roli.</span></div>`;
@@ -2496,11 +2511,12 @@ function renderPlayoffPanel() {
         ${rows
           .map((r, idx) => {
             const rank = idx + 1;
-            const showRel = rank >= 12 && r.pLast >= 8;
+            const totalClubs = rows.length;
+            const showRel = rank >= Math.max(totalClubs - 2, 9) && r.pLast >= 8;
             const cutoff = rank === 8 ? `<div class="po-cutoff-line"><span>Granica Play-Off (TOP 8)</span></div>` : "";
             return `
               <div class="po-row" data-filter-team="${esc(shortClubName(r.club_id, r.team))}">
-                <span class="po-rank ${rank <= 4 ? "top" : rank === 14 ? "rel" : ""}">${rank}.</span>
+                <span class="po-rank ${rank <= 4 ? "top" : rank === totalClubs ? "rel" : ""}">${rank}.</span>
                 <span class="po-club">
                   ${renderClubBadge(r.club_id, r.team, "xs")}
                   <span class="po-club-name">${esc(shortClubName(r.club_id, r.team))}</span>
@@ -2780,16 +2796,19 @@ function renderAddResultPanel() {
 function renderAccuracyPanel() {
   const el = document.getElementById("ranking-accuracy-panel");
   const accMap = state.bootstrap.model_accuracy || {};
+  const isIt = state.activeLeague === "IT_M";
+  const lgShort = isIt ? "SuperLega" : "PlusLiga";
+  const lgGen = isIt ? "włoskiej SuperLegi" : "męskiej PlusLigi";
   const scopes = [
     {
       key: "pl_m_2026_27_live",
       label: `Ten sezon (${accMap.pl_m_2026_27_live?.n || 0})`,
-      desc: "Bieżący sezon PlusLigi 2026/27 na żywo — predykcje sprzed meczu, porównanie A/B z AI i audyt O/U.",
+      desc: `Bieżący sezon ${lgGen} 2026/27 na żywo — predykcje sprzed meczu, konsensus v9.0 i audyt trafności.`,
     },
     {
       key: "pl_m_oos",
-      label: `PlusLiga 9 lat (${accMap.pl_m_oos?.n || 0})`,
-      desc: "Wieloletnia historia samej męskiej PlusLigi (2017/18–2026/27) — test bez podglądania przyszłości (OOS).",
+      label: `${lgShort} 9 lat (${accMap.pl_m_oos?.n || 0})`,
+      desc: `Wieloletnia historia samej ${lgGen} (2017/18–2025/26) — test bez podglądania przyszłości (OOS).`,
     },
     {
       key: "all_oos",
@@ -4028,11 +4047,13 @@ function renderEquitySvg(entries) {
 
 // ── Ty vs Model AI (1-Tap Typer persisted in localStorage) ──────────────────
 
-const TYPER_STORAGE_KEY = "pl_typer_picks_v1";
+function getTyperStorageKey() {
+  return state.activeLeague === "IT_M" ? "it_typer_picks_v1" : "pl_typer_picks_v1";
+}
 
 function loadTyperPicks() {
   try {
-    const raw = localStorage.getItem(TYPER_STORAGE_KEY);
+    const raw = localStorage.getItem(getTyperStorageKey());
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" ? parsed : {};
@@ -4043,7 +4064,7 @@ function loadTyperPicks() {
 
 function saveTyperPicksMap(map) {
   try {
-    localStorage.setItem(TYPER_STORAGE_KEY, JSON.stringify(map));
+    localStorage.setItem(getTyperStorageKey(), JSON.stringify(map));
   } catch {}
 }
 
@@ -4618,6 +4639,9 @@ function initEvents() {
       } catch {}
       state.detailMatchId = null;
       state.detailData = null;
+      state.recaps = null;
+      state.ev.matchId = "";
+      state.ev.result = null;
       state.matchFilter = "all";
       state.matchSearch = "";
       state.matchesMode = "upcoming";

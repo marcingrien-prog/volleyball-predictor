@@ -694,7 +694,7 @@ class CrossLeagueRosterField(NovelVolleyballModel):
         temp_decay: float = 0.996,
         temp_prior_hess: float = 18.0,
         temp_beta_min: float = 0.55,
-        temp_beta_max: float = 1.45,
+        temp_beta_max: float = 3.0,
         target_league: str = "PL_M",
     ) -> None:
         super().__init__()
@@ -1303,9 +1303,9 @@ class CrossLeagueRosterField(NovelVolleyballModel):
         if abs(p_home_cal - p_home_raw) < 1e-4:
             return probs_raw
 
-        lo, hi = -2.0, 2.0
+        lo, hi = -3.5, 3.5
         best_probs = probs_raw
-        for _ in range(11):
+        for _ in range(13):
             mid = 0.5 * (lo + hi)
             p_mid, probs_mid = _integrate_bo5_from_node_logits(
                 l25_nodes, l15_nodes, delta_shift=mid, hysteresis_logit=self.hysteresis_logit
