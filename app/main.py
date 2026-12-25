@@ -7,6 +7,8 @@ Run locally:
 
 from __future__ import annotations
 
+import logging
+import os
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,6 +18,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+
+logger = logging.getLogger("volleyball_app.api")
 
 from app.schemas import (
     AiRefreshRequest,
@@ -48,11 +52,22 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     )
     app.state.service = service
 
+    raw_origins = (os.environ.get("APP_ALLOWED_ORIGINS") or "").strip()
+    if raw_origins:
+        allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+    else:
+        allowed_origins = [
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "https://stopiszon-plusliga-predictor.static.hf.space",
+        ]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=allowed_origins,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "X-App-Pin"],
     )
 
     def require_pin(x_app_pin: Optional[str] = Header(default=None, alias="X-App-Pin")) -> None:
@@ -129,7 +144,11 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         return {"players": service.search_players(q, limit=limit)}
 
     @app.get("/api/audit")
-    def api_audit():
+    def api_audit(league: str = Query(default="PL_M")):
+        if league.upper() == "IT_M":
+            from app.it_service import build_it_m_bootstrap
+            boot = build_it_m_bootstrap()
+            return {"league_id": "IT_M", "audit_log": boot.get("audit_log") or [], "health": boot.get("health") or {}}
         return service.get_audit_and_qa()
 
     @app.get("/api/recaps")
@@ -149,7 +168,17 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         return service.get_model_accuracy()
 
     @app.get("/api/ai/status")
-    def api_ai_status():
+    def api_ai_status(league: str = Query(default="PL_M")):
+        if league.upper() == "IT_M":
+            from app.it_service import build_it_m_bootstrap
+            boot = build_it_m_bootstrap()
+            ab = (boot.get("model_accuracy") or {}).get("ai_ab_comparison") or {}
+            return {
+                "league_id": "IT_M",
+                "insights_count": len(boot.get("ai_insights") or {}),
+                "ai_ab_comparison": ab,
+                "calibration_state": ab.get("calibration_state") or {},
+            }
         return service.get_ai_status()
 
     @app.post("/api/match/{match_id}/ai-refresh")
@@ -188,16 +217,24 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
                     home_team=str(irow["home_team"]),
                     away_team=str(irow["away_team"]),
                 )
+                cal_st = service._ai_calibration_state or {}
                 rec = MatchAiAnalyzer(league_id="IT_M").analyze_match(
                     row=irow,
                     match_detail=det,
                     set_model=it_set,
                     tp_model=it_tp,
                     mode=req.mode,
+                    ai_lambda=float(cal_st.get("active_lambda", 1.0)),
+                    ai_lambda_hard=float(cal_st.get("active_lambda_hard", cal_st.get("active_lambda", 1.0))),
+                    ai_lambda_soft=float(cal_st.get("active_lambda_soft", cal_st.get("active_lambda", 1.0))),
                     recap_memory=it_mem,
                     use_decision_gate=True,
                 )
                 append_ai_insight(rec, DEFAULT_IT_AI_INSIGHTS_PATH)
+                service.config.persistence.push_file(
+                    DEFAULT_IT_AI_INSIGHTS_PATH,
+                    f"AI refresh IT_M {match_id}",
+                )
                 refreshed = build_it_m_bootstrap(force_refresh=True)
                 return (refreshed.get("match_details") or {}).get(match_id) or det
             except KeyError as exc:
@@ -214,6 +251,9 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     @app.post("/api/shock")
     def api_shock(req: ShockRequest):
         try:
+            if req.match_id.startswith("IT_M_"):
+                from app.it_service import compute_it_shock
+                return compute_it_shock(req)
             return service.compute_shock(req)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -223,6 +263,9 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     @app.post("/api/ou")
     def api_ou(req: OuRequest):
         try:
+            if req.match_id.startswith("IT_M_"):
+                from app.it_service import compute_it_ou
+                return compute_it_ou(req)
             return service.compute_ou(req)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -232,6 +275,9 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     @app.post("/api/price")
     def api_price(req: PriceRequest):
         try:
+            if req.match_id.startswith("IT_M_"):
+                from app.it_service import compute_it_price
+                return compute_it_price(req)
             return service.compute_price(req)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -317,7 +363,8 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(_request, exc: Exception):
-        return JSONResponse(status_code=500, content={"detail": f"Błąd wewnętrzny serwera: {exc}"})
+        logger.exception("Unhandled API exception: %s", exc)
+        return JSONResponse(status_code=500, content={"detail": "Błąd wewnętrzny serwera."})
 
     return app
 

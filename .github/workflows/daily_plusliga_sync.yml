@@ -1,8 +1,8 @@
-name: Daily PlusLiga Auto-Sync (0 PLN)
+name: Daily PlusLiga & SuperLega Auto-Sync (0 PLN)
 
 on:
   schedule:
-    # Runs twice daily at 19:30 UTC (20:30 CET) and 22:30 UTC (23:30 CET) after PlusLiga matches finish
+    # Runs twice daily at 19:30 UTC (20:30 CET) and 22:30 UTC (23:30 CET) after matches finish
     - cron: "30 19,22 * * *"
   workflow_dispatch:
     inputs:
@@ -15,9 +15,15 @@ on:
         required: false
         default: "false"
 
+# Shared deployment lock across both crons to prevent concurrent HF Space/Dataset races
+concurrency:
+  group: hf-static-deploy
+  cancel-in-progress: false
+
 jobs:
   sync-and-publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,51 +38,95 @@ jobs:
       - name: Install lightweight runtime dependencies
         run: pip install -r requirements-prod.txt
 
-      - name: Sync CEV / Puchar Polski external schedule (0 PLN)
+      - name: Restore Stage-9 pre-2026-27 checkpoint cache
+        uses: actions/cache@v4
+        with:
+          path: outputs/stage9_cache
+          key: stage9-ckpt-${{ hashFiles('app/stage9_models/*.py', 'app/stage9_consensus.py') }}
+          restore-keys: |
+            stage9-ckpt-
+
+      - name: Sync CEV / Domestic Cups external schedule (PL_M + IT_M, 0 PLN)
+        id: cups
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
         run: |
-          python deploy/sync_external_cups.py --dataset-repo "$HF_DATASET_REPO" || true
+          RC=0
+          python deploy/sync_external_cups.py --league both --dataset-repo "$HF_DATASET_REPO" || RC=$?
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          if [ "$RC" -ne 0 ]; then
+            echo "::warning::sync_external_cups exited with code $RC"
+          fi
 
       - name: Sync Italian SuperLega (IT_M 2026-27) from legavolley.it (0 PLN)
+        id: superlega
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
         run: |
-          python deploy/sync_superlega_live.py --dataset-repo "$HF_DATASET_REPO" --max-boxscores 60 || true
+          RC=0
+          python deploy/sync_superlega_live.py --dataset-repo "$HF_DATASET_REPO" --max-boxscores 60 || RC=$?
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          if [ "$RC" -ne 0 ]; then
+            echo "::warning::sync_superlega_live exited with code $RC"
+          fi
 
-      - name: Sync PlusLiga results, re-run Glicko-2 (1C), and publish Static Space
+      - name: Sync live lineups & IT_M team/player stats (0 PLN)
+        id: lineups
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
+        run: |
+          RC=0
+          python deploy/sync_live_lineups.py --dataset-repo "$HF_DATASET_REPO" || RC=$?
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          if [ "$RC" -ne 0 ]; then
+            echo "::warning::sync_live_lineups exited with code $RC"
+          fi
+
+      - name: Sync PlusLiga results, re-run v10.0 Champion (1C), and publish Static Space
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_SPACE_REPO: ${{ vars.HF_SPACE_REPO || 'Stopiszon/plusliga-predictor' }}
           HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
+          INPUT_FORCE_PUBLISH: ${{ github.event.inputs.force_publish }}
+          INPUT_BACKFILL: ${{ github.event.inputs.backfill_2026_27 }}
         run: |
-          EXTRA_FLAG=""
-          if [ "${{ github.event.inputs.force_publish }}" = "true" ]; then
-            EXTRA_FLAG="$EXTRA_FLAG --force-publish"
+          set -euo pipefail
+          ARGS=(
+            --space-repo "$HF_SPACE_REPO"
+            --dataset-repo "$HF_DATASET_REPO"
+          )
+          if [ "${INPUT_FORCE_PUBLISH:-false}" = "true" ]; then
+            ARGS+=(--force-publish)
           fi
-          if [ "${{ github.event.inputs.backfill_2026_27 }}" = "true" ]; then
-            EXTRA_FLAG="$EXTRA_FLAG --backfill-2026-27"
+          if [ "${INPUT_BACKFILL:-false}" = "true" ]; then
+            ARGS+=(--backfill-2026-27)
           fi
-          python deploy/sync_plusliga_live.py \
-            --space-repo "$HF_SPACE_REPO" \
-            --dataset-repo "$HF_DATASET_REPO" \
-            $EXTRA_FLAG
+          python deploy/sync_plusliga_live.py "${ARGS[@]}"
 
-      - name: Post-match AI recaps (Gemini free tier optional, deterministic otherwise, 0 PLN)
+      - name: Post-match AI recaps (PL_M + IT_M, Gemini free tier optional, 0 PLN)
+        id: recaps
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           HF_SPACE_REPO: ${{ vars.HF_SPACE_REPO || 'Stopiszon/plusliga-predictor' }}
           HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
         run: |
+          RC=0
           python deploy/sync_post_match_recaps.py \
+            --league both \
             --days 10 --max-llm 8 \
             --space-repo "$HF_SPACE_REPO" \
-            --dataset-repo "$HF_DATASET_REPO" || true
+            --dataset-repo "$HF_DATASET_REPO" || RC=$?
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          if [ "$RC" -ne 0 ]; then
+            echo "::warning::sync_post_match_recaps exited with code $RC"
+          fi
 
       - name: Send 0-PLN Post-Sync Push Alert (ntfy.sh / WhatsApp / Telegram / Discord, NOOP if unconfigured)
+        id: alerts
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
@@ -87,4 +137,24 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
-          python deploy/notify_alerts.py --event prematch --dataset-repo "$HF_DATASET_REPO" || true
+          RC=0
+          python deploy/notify_alerts.py --event prematch --dataset-repo "$HF_DATASET_REPO" || RC=$?
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          if [ "$RC" -ne 0 ]; then
+            echo "::warning::notify_alerts exited with code $RC"
+          fi
+
+      - name: Publish Step Summary
+        if: always()
+        run: |
+          {
+            echo "### Daily PlusLiga & SuperLega Sync Summary"
+            echo "| Step | Exit Code |"
+            echo "|---|---|"
+            echo "| External Cups (PL+IT) | ${{ steps.cups.outputs.rc || 'n/a' }} |"
+            echo "| SuperLega Sync (IT_M) | ${{ steps.superlega.outputs.rc || 'n/a' }} |"
+            echo "| Live Lineups & Team Stats | ${{ steps.lineups.outputs.rc || 'n/a' }} |"
+            echo "| PlusLiga Sync & Space Publish | 0 |"
+            echo "| Post-Match Recaps (PL+IT) | ${{ steps.recaps.outputs.rc || 'n/a' }} |"
+            echo "| Push Alerts | ${{ steps.alerts.outputs.rc || 'n/a' }} |"
+          } >> "$GITHUB_STEP_SUMMARY"

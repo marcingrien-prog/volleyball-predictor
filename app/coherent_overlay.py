@@ -228,6 +228,72 @@ def project_1c_to_target_prob(
     )
 
 
+def compute_two_leg_clinch_probs(
+    p_3_0: float,
+    p_3_1: float,
+    p_3_2: float,
+    p_2_3: float,
+    p_1_3: float,
+    p_0_3: float,
+    *,
+    leg1_home_sets: Optional[int] = None,
+    leg1_away_sets: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Exact Two-Leg Play-Off / CEV 2-Set Clinch & Golden Set probability telemetry.
+    In CEV / PlusLiga 2-leg ties (3-2-1-0 points):
+      - Winning 2 sets clinches direct advancement if team won Leg 1 3:0 or 3:1 (3 pts).
+      - Losing 0:3 or 1:3 after winning Leg 1 3:0/3:1 ties points (3-3) -> Golden Set (15 pts).
+    """
+    p_h_2sets = max(0.0, min(1.0, float(p_3_0 + p_3_1 + p_3_2 + p_2_3)))
+    p_a_2sets = max(0.0, min(1.0, float(p_0_3 + p_1_3 + p_2_3 + p_3_2)))
+    out: Dict[str, Any] = {
+        "p_home_win_2sets": round(p_h_2sets, 4),
+        "p_away_win_2sets": round(p_a_2sets, 4),
+        "p_golden_set": None,
+        "clinch_note_pl": (
+            f"Szansa na ugranie min. 2 setów: Gosp {p_h_2sets * 100:.0f}% · Gość {p_a_2sets * 100:.0f}%"
+        ),
+    }
+    if leg1_home_sets is not None and leg1_away_sets is not None:
+        # Leg 1 points from perspective of CURRENT match's home team
+        if leg1_home_sets == 3 and leg1_away_sets <= 1:
+            # Home holds 3-0 leg1 lead: >=2 sets advances directly, 0:3/1:3 -> Golden Set
+            p_gs = max(0.0, min(1.0, float(p_0_3 + p_1_3)))
+            out["p_home_advance_direct"] = round(p_h_2sets, 4)
+            out["p_golden_set"] = round(p_gs, 4)
+            out["clinch_note_pl"] = (
+                f"Rewanż (po {leg1_home_sets}:{leg1_away_sets} w 1. meczu): "
+                f"awans w 2 setach {p_h_2sets * 100:.0f}% · Złoty Set {p_gs * 100:.0f}%"
+            )
+        elif leg1_away_sets == 3 and leg1_home_sets <= 1:
+            p_gs = max(0.0, min(1.0, float(p_3_0 + p_3_1)))
+            out["p_away_advance_direct"] = round(p_a_2sets, 4)
+            out["p_golden_set"] = round(p_gs, 4)
+            out["clinch_note_pl"] = (
+                f"Rewanż (po {leg1_home_sets}:{leg1_away_sets} w 1. meczu): "
+                f"awans Gości w 2 setach {p_a_2sets * 100:.0f}% · Złoty Set {p_gs * 100:.0f}%"
+            )
+        elif leg1_home_sets == 3 and leg1_away_sets == 2:
+            # Home holds 2-1 lead: any home win advances, 2:3 -> Golden Set, 0:3/1:3 -> away advances
+            p_adv = max(0.0, min(1.0, float(p_3_0 + p_3_1 + p_3_2)))
+            p_gs = max(0.0, min(1.0, float(p_2_3)))
+            out["p_home_advance_direct"] = round(p_adv, 4)
+            out["p_golden_set"] = round(p_gs, 4)
+            out["clinch_note_pl"] = (
+                f"Rewanż (po 3:2 w 1. meczu): awans Gosp {p_adv * 100:.0f}% · Złoty Set (przy 2:3) {p_gs * 100:.0f}%"
+            )
+        elif leg1_away_sets == 3 and leg1_home_sets == 2:
+            p_adv = max(0.0, min(1.0, float(p_0_3 + p_1_3 + p_2_3)))
+            p_gs = max(0.0, min(1.0, float(p_3_2)))
+            out["p_away_advance_direct"] = round(p_adv, 4)
+            out["p_golden_set"] = round(p_gs, 4)
+            out["clinch_note_pl"] = (
+                f"Rewanż (po 2:3 w 1. meczu): awans Gości {p_adv * 100:.0f}% · Złoty Set (przy 3:2) {p_gs * 100:.0f}%"
+            )
+    return out
+
+
 def serialize_compact_1c_snapshot(snap: Dict[str, Any], base_p_home: Optional[float] = None) -> Dict[str, Any]:
     """Serialize a 1C snapshot into the compact frontend/API shape."""
     p_h = float(snap["p_home"])

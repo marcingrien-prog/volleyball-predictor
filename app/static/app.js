@@ -5,11 +5,8 @@
 
 import {
   StaticVolleyballEngine,
-  AKO_PROMO_PRESETS,
-  minPlayableOdds,
-  holdAnomalyOdds,
   ouLineDensity,
-} from "./static_engine.js?v=9.0";
+} from "./static_engine.js?v=10.0";
 import {
   getClubMeta,
   shortClubName,
@@ -26,31 +23,12 @@ import {
   renderGhostCrest,
   renderAccuracyRingSvg,
   resolveMatchPalette,
-} from "./ui_components.js?v=9.0";
+} from "./ui_components.js?v=10.0";
+import { runCorrelatedMonteCarlo } from "./mc_worker.js?v=10.0";
 
-const BUNDLE_VERSION = "9.0";
+const BUNDLE_VERSION = "10.0";
 let staticEngine = null;
 const staticEnginesByLeague = { PL_M: null, IT_M: null };
-
-function _loadSavedTaxRate() {
-  try {
-    const raw = localStorage.getItem("pl_tax_rate");
-    if (raw !== null) {
-      const v = Number(raw);
-      if (Number.isFinite(v) && v >= 0 && v < 0.5) return v;
-    }
-  } catch {}
-  return 0.12;
-}
-
-function _loadAutoBankrollFlag() {
-  try {
-    const raw = localStorage.getItem("pl_auto_bankroll");
-    return raw === null ? true : raw === "1";
-  } catch {
-    return true;
-  }
-}
 
 function _safeStorageGet(key, fallback = "") {
   try {
@@ -61,21 +39,28 @@ function _safeStorageGet(key, fallback = "") {
   }
 }
 
-function _loadSavedBankroll() {
-  const v = Number(_safeStorageGet("pl_bankroll", "100"));
-  return Number.isFinite(v) && v > 0 ? v : 100;
+function _safeStorageSet(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {}
+}
+
+function _safeStorageRemove(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch {}
 }
 
 const state = {
   bootstrap: null,
   activeLeague: _safeStorageGet("vb_active_league", "PL_M") === "IT_M" ? "IT_M" : "PL_M",
   theme: _safeStorageGet("pl_theme", "dark") || "dark", // dark (Arena Broadcast) | light (Court Paper Editorial)
-  activeTab: "matches", // matches | ranking | ev | ledger
+  activeTab: "matches", // matches | ranking | ledger
   detailMatchId: null,
   detailData: null,
   detailModelMode: "ai", // ai | raw
   detailExactMode: "1c", // 1c | dco
-  detailSubtab: "overview", // overview | scores | form
+  detailSubtab: "verdict", // verdict | stats
   detailHistoryTab: "home", // home | away | h2h
   detailOuLine: 180.5,
   detailShock: null, // response from /api/shock
@@ -84,37 +69,9 @@ const state = {
   matchSearch: "",
   matchesMode: "upcoming", // upcoming | played
   recaps: null,
-  rankingSubtab: "table", // table | accuracy | add-result
+  rankingSubtab: "table", // table | playoff | accuracy | add-result
   accuracyScope: "pl_m_2026_27_live", // pl_m_2026_27_live | pl_m_oos | all_oos | holdout
   auditCache: null,
-  ev: {
-    subtab: "single", // single | ako
-    matchId: "",
-    market: "ml",
-    side: "home",
-    line: 180.5,
-    taxRate: _loadSavedTaxRate(), // Persisted PL 12% | Betclic 2.0 6% | 0%
-    devig: "",
-    shrinkMode: "raw", // raw | bayesian | market_implied
-    anchorMlOdds: ["", ""],
-    superPrzewaga: false,
-    baseBankroll: _loadSavedBankroll(),
-    autoBankroll: _loadAutoBankrollFlag(),
-    bankroll: _loadSavedBankroll(),
-    oddsInputs: ["", ""],
-    homeAbsent: [],
-    awayAbsent: [],
-    allowStack: false,
-    useAi: true,
-    result: null,
-  },
-  ako: {
-    promoPreset: "totalbet_ako_0",
-    legs: [], // [{match_id, short_match, date, market, selection, line, odds_raw, p_model, rd_sum, label}]
-    result: null,
-  },
-  ledgerFilter: "all", // all | open | settled
-  pendingLogBet: null,
   resultForm: {
     mode: "scheduled", // scheduled | playoff
     status: "played",
@@ -241,7 +198,7 @@ function applyTheme(theme) {
     localStorage.setItem("pl_theme", t);
   } catch {}
   const metaTheme = document.querySelector('meta[name="theme-color"]');
-  if (metaTheme) metaTheme.setAttribute("content", t === "light" ? "#0E131B" : "#0A0F1C");
+  if (metaTheme) metaTheme.setAttribute("content", t === "light" ? "#0F172A" : "#050811");
   const sun = document.getElementById("theme-icon-sun");
   const moon = document.getElementById("theme-icon-moon");
   if (sun && moon) {
@@ -327,65 +284,77 @@ async function apiFetch(path, options = {}) {
   return data;
 }
 
+let _lastModalTrigger = null;
 function openModal(id) {
-  document.getElementById(id)?.classList.remove("hidden");
+  const modal = document.getElementById(id);
+  if (!modal) return;
+  _lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  modal.classList.remove("hidden");
+  const focusable = modal.querySelector('input:not([type="hidden"]), button, select, textarea, a[href], [tabindex]:not([tabindex="-1"])');
+  if (focusable instanceof HTMLElement) {
+    setTimeout(() => focusable.focus(), 20);
+  }
 }
 
 function closeModal(id) {
-  document.getElementById(id)?.classList.add("hidden");
+  const modal = document.getElementById(id);
+  if (modal) modal.classList.add("hidden");
+  if (_lastModalTrigger && document.contains(_lastModalTrigger)) {
+    try {
+      _lastModalTrigger.focus();
+    } catch {}
+  }
+  _lastModalTrigger = null;
+}
+
+function bindCardActivation(el, handler) {
+  if (!el) return;
+  if (!el.hasAttribute("tabindex")) el.setAttribute("tabindex", "0");
+  if (!el.hasAttribute("role")) el.setAttribute("role", "button");
+  el.addEventListener("click", handler);
+  el.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      handler(ev);
+    }
+  });
 }
 
 // ── Bootstrap & Navigation ──────────────────────────────────────────────────
 
-function syncEffectiveBankroll() {
-  const realizedPnl = Number(state.bootstrap?.ledger_report?.overall?.pnl_units || 0);
-  if (state.ev.autoBankroll) {
-    state.ev.bankroll = Math.max(1, Number((state.ev.baseBankroll + realizedPnl).toFixed(2)));
-  } else {
-    state.ev.bankroll = Math.max(1, Number(state.ev.baseBankroll.toFixed(2)));
-  }
-}
+let _bootstrapSeq = 0;
 
 async function loadBootstrap(silent = false, forceReload = false) {
+  const seq = ++_bootstrapSeq;
+  const reqLeague = state.activeLeague;
   const refreshBtn = document.getElementById("btn-refresh");
   refreshBtn.classList.add("spin");
   try {
     if (forceReload) state.recaps = null;
-    state.bootstrap = await apiFetch(`/api/bootstrap?league=${encodeURIComponent(state.activeLeague)}`, { forceReload });
+    const data = await apiFetch(`/api/bootstrap?league=${encodeURIComponent(reqLeague)}`, { forceReload });
+    if (seq !== _bootstrapSeq || state.activeLeague !== reqLeague) return;
+    state.bootstrap = data;
     document.querySelectorAll("#league-switcher [data-league]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.league === state.activeLeague);
+      const isAct = b.dataset.league === state.activeLeague;
+      b.classList.toggle("active", isAct);
+      b.setAttribute("aria-pressed", isAct ? "true" : "false");
     });
-    // Auto-settle localStorage bets against settled_results in static PWA mode
-    let autoSettledMsg = "";
-    if (staticEngine) {
-      const sRes = staticEngine.autoSettleLedger();
-      if (sRes.settlement.settled_now > 0) {
-        state.bootstrap = staticEngine.getBootstrap();
-        const d = sRes.settlement.pnl_delta;
-        autoSettledMsg = `Auto-rozliczono ${sRes.settlement.settled_now} zakł. (${d >= 0 ? "+" : ""}${num(d)} j.)`;
-      }
-    }
-    syncEffectiveBankroll();
     const pinBtn = document.getElementById("btn-pin");
     if (state.bootstrap.health?.pin_required) {
       pinBtn.classList.remove("hidden");
     } else {
       pinBtn.classList.add("hidden");
     }
-    if (!state.ev.matchId && state.bootstrap.matches.length > 0) {
-      state.ev.matchId = state.bootstrap.matches[0].match_id;
-    }
     renderAll();
-    if (autoSettledMsg) {
-      showToast(autoSettledMsg);
-    } else if (!silent) {
+    if (!silent) {
       const lgName = state.activeLeague === "IT_M" ? "SuperLegi" : "PlusLigi";
       showToast(forceReload ? `Pobrano świeżą paczkę danych ${lgName}` : `Dane ${lgName} odświeżone`);
     }
   } catch (err) {
+    if (seq !== _bootstrapSeq) return;
     showToast(err.message || "Nie udało się pobrać danych", true);
   } finally {
-    refreshBtn.classList.remove("spin");
+    if (seq === _bootstrapSeq) refreshBtn.classList.remove("spin");
   }
 }
 
@@ -393,7 +362,10 @@ function setActiveTab(tab, pushHist = true) {
   state.activeTab = tab;
   state.detailMatchId = null;
   document.querySelectorAll(".nav-item").forEach((b) => {
-    b.classList.toggle("active", b.dataset.tab === tab);
+    const isAct = b.dataset.tab === tab;
+    b.classList.toggle("active", isAct);
+    if (isAct) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
   });
   if (pushHist && window.location.hash.startsWith("#match=")) {
     try {
@@ -409,7 +381,7 @@ async function openMatchDetail(matchId, pushHist = true) {
   state.detailMatchId = matchId;
   state.detailShock = null;
   state.detailOuLine = 180.5;
-  state.detailSubtab = "overview";
+  state.detailSubtab = "verdict";
   state.detailHistoryTab = "home";
   state.shockDraft = { home: [], away: [], allowStack: false, side: "home" };
   if (pushHist) {
@@ -436,27 +408,6 @@ async function openMatchDetail(matchId, pushHist = true) {
     if (state.detailMatchId !== reqId) return;
     container.innerHTML = `<div class="alert-box danger">${esc(err.message)}</div>`;
   }
-}
-
-function jumpToEvFromDetail(market = "ml", side = "home", line = null, shrinkMode = null) {
-  if (state.detailData) {
-    state.ev.matchId = state.detailData.match_id;
-    state.ev.market = market;
-    state.ev.side = side || "home";
-    if (shrinkMode) state.ev.shrinkMode = shrinkMode;
-    if (line != null) state.ev.line = Number(line);
-    else state.ev.line = state.detailOuLine;
-    state.ev.homeAbsent = [...state.shockDraft.home];
-    state.ev.awayAbsent = [...state.shockDraft.away];
-    state.ev.allowStack = state.shockDraft.allowStack;
-    state.ev.useAi = state.detailModelMode === "ai" && Boolean(state.detailData.ai_analysis);
-    state.ev.oddsInputs = [];
-    state.ev.result = null;
-  }
-  setActiveTab("ev");
-  setTimeout(() => {
-    document.querySelector(".ev-odd-inp")?.focus();
-  }, 60);
 }
 
 function updateViewVisibility() {
@@ -512,7 +463,6 @@ function renderCurrentView() {
   }
   if (state.activeTab === "matches") renderMatchesView();
   if (state.activeTab === "ranking") renderRankingView();
-  if (state.activeTab === "ev") renderEvView();
   if (state.activeTab === "ledger") renderLedgerView();
 }
 
@@ -645,10 +595,11 @@ function renderMatchesView() {
   ];
 
   const pillsEl = document.getElementById("filter-pills");
+  pillsEl.setAttribute("role", "tablist");
   pillsEl.innerHTML = pills
     .map(
       (p) =>
-        `<button class="pill-btn ${p.cls} ${state.matchFilter === p.key ? "active" : ""}" data-filter="${esc(p.key)}">${esc(p.label)}</button>`
+        `<button role="tab" aria-selected="${state.matchFilter === p.key ? "true" : "false"}" class="pill-btn ${p.cls} ${state.matchFilter === p.key ? "active" : ""}" data-filter="${esc(p.key)}">${esc(p.label)}</button>`
     )
     .join("");
 
@@ -930,7 +881,7 @@ function renderMatchesView() {
 
   listEl.innerHTML = htmlParts.join("");
   listEl.querySelectorAll("[data-match-id]").forEach((card) => {
-    card.addEventListener("click", () => openMatchDetail(card.dataset.matchId));
+    bindCardActivation(card, () => openMatchDetail(card.dataset.matchId));
   });
 }
 
@@ -940,7 +891,7 @@ function renderStage9ConsensusCard(m, hShort, aShort) {
   const s9 = m.stage9_consensus;
   if (!s9 || !s9.vortex || !s9.biologistic) return "";
 
-  const p1c = Number(m.p_home ?? 0.5);
+  const p1c = Number(s9.p_1c_home ?? m.raw_1c_p_home ?? m.p_home ?? 0.5);
   const pV = Number(s9.vortex.p_home ?? 0.5);
   const pB = Number(s9.biologistic.p_home ?? 0.5);
   const hasW2 = Boolean(s9.hodge && s9.cross_league);
@@ -1245,7 +1196,7 @@ async function renderRecapsList() {
   }
   listEl.innerHTML = parts.join("");
   listEl.querySelectorAll("[data-recap-id]").forEach((c) => {
-    c.addEventListener("click", () => openRecapSheet(c.dataset.recapId));
+    bindCardActivation(c, () => openRecapSheet(c.dataset.recapId));
   });
 }
 
@@ -1562,7 +1513,7 @@ function renderFormPillStrip(clubId, teamName, profile) {
             const oppMeta = getClubMeta("", r.opponent);
             return `
               <div class="form-pill-item">
-                <span class="fp-badge ${r.result}">${r.result} ${esc(r.score)}</span>
+                <span class="fp-badge ${r.result === "W" ? "W" : "L"}">${esc(r.result)} ${esc(r.score)}</span>
                 <span class="fp-opp">${r.venue === "D" ? "D" : "W"}·${esc(oppMeta.code)}</span>
               </div>
             `;
@@ -1635,7 +1586,10 @@ function renderDetailView() {
 
   const ou = computeDynamicOuClient(tp, state.detailOuLine);
 
-  // Contextual historical accuracy
+  // Contextual historical accuracy (league-aware PL OOS vs IT OOS)
+  const isItLg = state.activeLeague === "IT_M";
+  const lgOosTag = isItLg ? "IT OOS" : "PL OOS";
+  const lgGenName = isItLg ? "SuperLegi" : "PlusLigi";
   const favProb = Math.max(cur.p_home || 0.5, cur.p_away || 0.5);
   const bucketKey = favProb >= 0.8 ? "80_plus" : favProb >= 0.65 ? "65_80" : "50_65";
   const plOos = state.bootstrap?.model_accuracy?.pl_m_oos;
@@ -1643,14 +1597,14 @@ function renderDetailView() {
   const tierBucket = (plOos?.confidence_buckets || []).find((b) => b.key === bucketKey);
   const winContextHtml = tierBucket
     ? `<div class="acc-context-note">
-         <span>Przedział <strong>${esc(tierBucket.label)}</strong> (PL OOS, n=${tierBucket.n}):</span>
+         <span>Przedział <strong>${esc(tierBucket.label)}</strong> (${esc(lgOosTag)}, n=${Number(tierBucket.n) || 0}):</span>
          <strong style="color:var(--home)">${num(tierBucket.acc_pct, 1)}% trafień</strong>
        </div>`
     : "";
   const exactContextHtml =
     plOos && plLive
       ? `<div class="acc-context-note">
-           <span>Trafność PL OOS: <strong>Top-1 ${num(plOos.exact_top1_pct, 1)}%</strong> · Top-2 ${num(plOos.exact_top2_pct, 1)}%</span>
+           <span>Trafność ${esc(lgOosTag)}: <strong>Top-1 ${num(plOos.exact_top1_pct, 1)}%</strong> · Top-2 ${num(plOos.exact_top2_pct, 1)}%</span>
            <span style="color:var(--away)">26/27: <strong>${num(plLive.exact_top1_pct, 1)}%</strong></span>
          </div>`
       : "";
@@ -1710,7 +1664,7 @@ function renderDetailView() {
             </div>`;
         })
         .join("")
-    : `<div class="muted-xs">Brak wcześniejszych meczów H2H w bazie PlusLigi.</div>`;
+    : `<div class="muted-xs">Brak wcześniejszych meczów H2H w bazie ${esc(lgGenName)}.</div>`;
 
   // Full last5 details accordion
   const buildFullHist = (list, label) =>
@@ -1721,7 +1675,7 @@ function renderDetailView() {
             (r) => `
           <div class="history-row">
             <div class="hist-left">
-              <span class="res-badge ${r.result}">${r.result}</span>
+              <span class="res-badge ${r.result === "W" ? "W" : "L"}">${esc(r.result)}</span>
               <div style="min-width:0">
                 <div class="hist-opp">${r.venue === "D" ? "Dom" : "Wyj"} · ${esc(shortClubName("", r.opponent))}</div>
                 <div class="hist-meta">${esc(r.date)}</div>
@@ -1734,19 +1688,16 @@ function renderDetailView() {
       : "";
 
   const parseRecWins = (recStr) => Number(String(recStr || "0-0").split("-")[0]) || 0;
-  const tx = state.ev.taxRate;
-  const txLbl = `${Math.round(tx * 100)}%`;
-  const p30 = cur.exact_scores?.[0]?.prob ?? 0.25;
-  const p03 = cur.exact_scores?.[5]?.prob ?? 0.15;
   const pO35s = Math.max(1e-6, 1.0 - (cur.p_3sets ?? 0.4));
-  const pU35s = Math.max(1e-6, cur.p_3sets ?? 0.4);
   const pO45s = Math.max(1e-6, cur.p_5sets ?? 0.22);
-  const pU45s = Math.max(1e-6, 1.0 - pO45s);
 
   const cg = m.context_guards || {};
   const ctxLines = [];
   if (cg.playoff_return_leg_guard) {
     ctxLines.push("🏆 REWANŻ PLAY-OFF / ZŁOTY SET: uwaga na zdjęcie szóstki przez faworyta po wygraniu 2 setów!");
+    if (cg.clinch_telemetry?.clinch_note_pl) {
+      ctxLines.push(`📐 ${cg.clinch_telemetry.clinch_note_pl}`);
+    }
   }
   if (cg.favorite_trap_risk) {
     ctxLines.push("⚠️ PUŁAPKA FAWORYTA (CEV/RD): ogranicz stawkę na faworyta (-1.5/ML), sprawdź +2.5/+1.5 seta lub O 3.5s.");
@@ -1830,10 +1781,10 @@ function renderDetailView() {
   const container = document.getElementById("detail-content");
   container.style.setProperty("--m-home", mHomeC);
   container.style.setProperty("--m-away", mAwayC);
-  container.style.setProperty("--home", mHomeC);
-  container.style.setProperty("--home-strong", mHomeC);
-  container.style.setProperty("--away", mAwayC);
-  container.style.setProperty("--away-strong", mAwayC);
+  container.style.removeProperty("--home");
+  container.style.removeProperty("--home-strong");
+  container.style.removeProperty("--away");
+  container.style.removeProperty("--away-strong");
   container.innerHTML = `
     ${shockBannerHtml}
 
@@ -1869,7 +1820,7 @@ function renderDetailView() {
       <div class="hero-quick-chips">
         <span class="hero-qchip">${renderSportIcon("volleyball", 13)} Typ ${esc(cur.top_exact_score)} (${pct(cur.top_exact_prob, 0)})</span>
         <span class="hero-qchip">${renderSportIcon("timer", 13)} Tie-break ${pct(pO45s, 0)}</span>
-        ${travelKmHero != null ? `<span class="hero-qchip">${renderSportIcon("pin", 13)} Trasa ~${travelKmHero} km</span>` : `<span class="hero-qchip">${renderSportIcon("layers", 13)} ${nEngHero} modeli</span>`}
+        ${travelKmHero != null ? `<span class="hero-qchip">${renderSportIcon("pin", 13)} Trasa ~${Math.round(Number(travelKmHero))} km</span>` : `<span class="hero-qchip">${renderSportIcon("layers", 13)} ${nEngHero} modeli</span>`}
       </div>
 
       ${
@@ -1884,211 +1835,203 @@ function renderDetailView() {
 
     ${contextGuardHtml}
 
-    <!-- 2. KONSENSUS AUTORSKI (5-modelowy, przejrzysty układ wizualny) -->
-    ${renderStage9ConsensusCard(m, hShort, aShort)}
+    <!-- Sticky 2-Tab Progressive Disclosure: Werdykt & AI vs Statystyki & Silniki -->
+    <nav class="detail-subtabs" role="tablist" aria-label="Sekcje analizy meczu">
+      <button type="button" role="tab" aria-selected="${state.detailSubtab !== "stats" ? "true" : "false"}" class="dsub-btn ${state.detailSubtab !== "stats" ? "active" : ""}" data-detail-sub="verdict">✦ Werdykt &amp; AI</button>
+      <button type="button" role="tab" aria-selected="${state.detailSubtab === "stats" ? "true" : "false"}" class="dsub-btn ${state.detailSubtab === "stats" ? "active" : ""}" data-detail-sub="stats">📊 Statystyki &amp; Silniki</button>
+    </nav>
 
-    <!-- 3. DOKŁADNY WYNIK (3:0 .. 0:3) -->
-    <section class="card">
-      <div class="card-header">
-        <h2 class="card-title">Dokładny Wynik</h2>
-        <span class="card-meta">Lider: <strong>${esc(activeTopScore)}</strong> (${pct(activeTopProb)})</span>
-      </div>
-      ${
-        hasDco
-          ? `<div class="segmented-control" style="margin-bottom:10px;">
-               <button class="seg-btn ${!useDco ? "active" : ""}" data-exact-mode="1c">Model główny (1C)</button>
-               <button class="seg-btn ${useDco ? "active" : ""}" data-exact-mode="dco">Psychologia setów</button>
-             </div>`
-          : ""
-      }
-      ${renderExactBarsMatrix(activeExactScores, m.home_club_id, m.home_team, m.away_club_id, m.away_team)}
-      ${dcoPsychHtml}
-      ${renderDetailTyperStrip(m, cur)}
-    </section>
-
-    <!-- 4. PRZEWIDYWANE ROZŁOŻENIE SETOWE (3 / 4 / 5 setów) -->
-    <section class="card">
-      <div class="card-header">
-        <h2 class="card-title">Rozłożenie Setowe</h2>
-        <span class="card-meta">3 / 4 / 5 setów</span>
-      </div>
-      ${renderSetsMiniBars(cur.p_3sets, cur.p_4sets, cur.p_5sets)}
-      <div class="sets-quick-pills">
-        <span class="sets-qpill">Obie wygrają seta: <strong>${pct(pO35s)}</strong></span>
-        <span class="sets-qpill">Tie-break (5s): <strong>${pct(pO45s)}</strong></span>
-      </div>
-    </section>
-
-    <!-- 5. RADAR TAKTYCZNY (5-osiowy SVG) -->
-    <section class="card radar-card">
-      <div class="card-header">
-        <h2 class="card-title">Radar Taktyczny</h2>
-        <span class="card-meta">5 elementów gry</span>
-      </div>
-      ${renderTacticalRadarSvg(m, hShort, aShort)}
-    </section>
-
-    <!-- SZCZEGÓŁY I GŁĘBSZA ANALIZA (zwijane szklane sekcje) -->
-    <div class="details-section-label">Szczegóły i głębsza analiza</div>
-
-    <details class="card glass-drawer">
-      <summary class="glass-drawer-summary">
-        <span class="drawer-title">${renderSportIcon("ai", 15)} Analiza AI i kontekst meczu</span>
-        <span class="det-chev">⌄</span>
-      </summary>
-      <div class="glass-drawer-body">
-        ${renderAiAnalysisCard(m)}
-      </div>
-    </details>
-
-    <details class="card glass-drawer">
-      <summary class="glass-drawer-summary">
-        <span class="drawer-title">${renderSportIcon("chart", 15)} Suma punktów (O/U) i Przewaga ±1.5</span>
-        <span class="det-chev">⌄</span>
-      </summary>
-      <div class="glass-drawer-body detail-stack">
-        <div>
-          <div class="card-header" style="margin-bottom:8px;">
-            <h3 class="card-title" style="font-size:13.5px;">Suma Punktów (O/U)</h3>
-            <span class="card-meta">Linia: <strong id="ou-cut-tag">${state.detailOuLine.toFixed(1)}</strong></span>
-          </div>
-          ${renderOuDensitySvg(tp, state.detailOuLine)}
-          <input id="detail-ou-slider" class="ou-slider" type="range" min="135.5" max="215.5" step="0.5" value="${state.detailOuLine.toFixed(1)}" aria-label="Linia Total Points O/U" />
-          <div class="ou-presets">
-            <span class="card-meta">Szybka linia:</span>
-            <div class="ou-preset-chips">
-              ${[175.5, 180.5, 185.5]
-                .map(
-                  (l) =>
-                    `<button class="mini-chip ${Math.abs(state.detailOuLine - l) < 0.01 ? "active" : ""}" data-ou-preset="${l}">${l.toFixed(1)}</button>`
-                )
-                .join("")}
-            </div>
-          </div>
-          <div class="ou-badges">
-            <div id="ou-box-over" class="ou-box ${ou.p_over >= ou.p_under ? "fav" : ""}">
-              <span class="ou-box-lbl">POWYŻEJ <span id="ou-lbl-over">${state.detailOuLine.toFixed(1)}</span></span>
-              <span id="ou-val-over" class="ou-box-val">${pct(ou.p_over)}</span>
-            </div>
-            <div id="ou-box-under" class="ou-box ${ou.p_under > ou.p_over ? "fav" : ""}">
-              <span class="ou-box-lbl">PONIŻEJ <span id="ou-lbl-under">${state.detailOuLine.toFixed(1)}</span></span>
-              <span id="ou-val-under" class="ou-box-val">${pct(ou.p_under)}</span>
-            </div>
-          </div>
-          <div class="ou-stats-foot">
-            <span>Średnia: <strong>${num(tp.mean, 1)}</strong> pkt</span>
-            <span>Mediana: <strong>${num(tp.median, 1)}</strong> · Typowo ${Math.round(tp.iqr_low)}–${Math.round(tp.iqr_high)}</span>
-          </div>
-          <div id="ou-zone-note" class="muted-xs" style="margin-top:4px;">${esc(ouZoneText)}</div>
+    <!-- PANEL 1: WERDYKT & AI (szybka decyzja: Exact Score + AI + O/U) -->
+    <div id="dpanel-verdict" class="detail-stack ${state.detailSubtab === "stats" ? "hidden" : ""}">
+      <!-- DOKŁADNY WYNIK (3:0 .. 0:3) -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Dokładny Wynik</h2>
+          <span class="card-meta">Lider: <strong>${esc(activeTopScore)}</strong> (${pct(activeTopProb)})</span>
         </div>
+        ${
+          hasDco
+            ? `<div class="segmented-control" style="margin-bottom:10px;">
+                 <button class="seg-btn ${!useDco ? "active" : ""}" data-exact-mode="1c">Model główny (1C)</button>
+                 <button class="seg-btn ${useDco ? "active" : ""}" data-exact-mode="dco">Psychologia setów</button>
+               </div>`
+            : ""
+        }
+        ${renderExactBarsMatrix(activeExactScores, m.home_club_id, m.home_team, m.away_club_id, m.away_team)}
+        ${dcoPsychHtml}
+        ${renderDetailTyperStrip(m, cur)}
+      </section>
 
-        <div class="drawer-divider"></div>
+      <!-- ANALIZA AI & KONTEKST -->
+      ${renderAiAnalysisCard(m)}
 
-        <div>
-          <div class="card-header" style="margin-bottom:8px;">
-            <h3 class="card-title" style="font-size:13.5px;">Przewaga Setowa (±1.5)</h3>
-            <span class="card-meta">Wygrana 3:0 lub 3:1</span>
-          </div>
-          <div class="hcp-v7-grid">
-            <div class="hcp-v7-card home">
-              <div class="hcp-v7-lbl">${esc(hShort)} -1.5</div>
-              <div class="hcp-v7-val">${pct(cur.p_home_m15)}</div>
-              <div class="hcp-v7-bar"><div style="width:${(cur.p_home_m15 * 100).toFixed(0)}%"></div></div>
-            </div>
-            <div class="hcp-v7-card away">
-              <div class="hcp-v7-lbl">${esc(aShort)} -1.5</div>
-              <div class="hcp-v7-val">${pct(cur.p_away_m15)}</div>
-              <div class="hcp-v7-bar"><div style="width:${(cur.p_away_m15 * 100).toFixed(0)}%"></div></div>
-            </div>
-          </div>
-          <div class="hcp-sub-row">
-            <span>${esc(hShort)} ugra min. 2 sety: <strong>${pct(cur.p_home_p15)}</strong></span>
-            <span>${esc(aShort)} ugra min. 2 sety: <strong>${pct(cur.p_away_p15)}</strong></span>
-          </div>
-          ${winContextHtml}
-          ${exactContextHtml}
+      <!-- ROZŁOŻENIE SETOWE (3 / 4 / 5 setów) -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Rozłożenie Setowe</h2>
+          <span class="card-meta">3 / 4 / 5 setów</span>
         </div>
-      </div>
-    </details>
-
-    <details class="card glass-drawer">
-      <summary class="glass-drawer-summary">
-        <span class="drawer-title">${renderSportIcon("radar", 15)} Forma (5M), statystyki i H2H</span>
-        <span class="det-chev">⌄</span>
-      </summary>
-      <div class="glass-drawer-body detail-stack">
-        <div>
-          <div class="card-header" style="margin-bottom:8px;">
-            <h3 class="card-title" style="font-size:13.5px;">Forma Ostatnich 5 Meczów</h3>
-            <span class="card-meta">Sezon 2026-27</span>
-          </div>
-          <div class="detail-stack" style="gap:10px;">
-            ${renderFormPillStrip(m.home_club_id, m.home_team, hp)}
-            ${renderFormPillStrip(m.away_club_id, m.away_team, ap)}
-          </div>
-          <details class="ai-sources-details" style="margin-top:8px;">
-            <summary class="ai-sources-summary">
-              <span>Szczegółowe daty i rywale (5+5)</span>
-              <span class="ai-sources-toggle">Rozwiń ▾</span>
-            </summary>
-            <div class="history-list" style="margin-top:6px;">
-              ${buildFullHist(hp.last5, hShort)}
-              ${buildFullHist(ap.last5, aShort)}
-            </div>
-          </details>
+        ${renderSetsMiniBars(cur.p_3sets, cur.p_4sets, cur.p_5sets)}
+        <div class="sets-quick-pills">
+          <span class="sets-qpill">Obie wygrają seta: <strong>${pct(pO35s)}</strong></span>
+          <span class="sets-qpill">Tie-break (5s): <strong>${pct(pO45s)}</strong></span>
         </div>
+      </section>
 
-        <div class="drawer-divider"></div>
-
-        <div>
-          <div class="card-header" style="margin-bottom:8px;">
-            <h3 class="card-title" style="font-size:13.5px;">Porównanie Sezonowe</h3>
-            <span class="card-meta">${esc(hShort)} vs ${esc(aShort)}</span>
+      <details class="card glass-drawer">
+        <summary class="glass-drawer-summary">
+          <span class="drawer-title">${renderSportIcon("chart", 15)} Suma punktów (O/U) i Przewaga ±1.5</span>
+          <span class="det-chev">⌄</span>
+        </summary>
+        <div class="glass-drawer-body detail-stack">
+          <div>
+            <div class="card-header" style="margin-bottom:8px;">
+              <h3 class="card-title" style="font-size:13.5px;">Suma Punktów (O/U)</h3>
+              <span class="card-meta">Linia: <strong id="ou-cut-tag">${state.detailOuLine.toFixed(1)}</strong></span>
+            </div>
+            ${renderOuDensitySvg(tp, state.detailOuLine)}
+            <input id="detail-ou-slider" class="ou-slider" type="range" min="135.5" max="215.5" step="0.5" value="${state.detailOuLine.toFixed(1)}" aria-label="Linia Total Points O/U" />
+            <div class="ou-presets">
+              <span class="card-meta">Szybka linia:</span>
+              <div class="ou-preset-chips">
+                ${[175.5, 180.5, 185.5]
+                  .map(
+                    (l) =>
+                      `<button class="mini-chip ${Math.abs(state.detailOuLine - l) < 0.01 ? "active" : ""}" data-ou-preset="${l}">${l.toFixed(1)}</button>`
+                  )
+                  .join("")}
+              </div>
+            </div>
+            <div class="ou-badges">
+              <div id="ou-box-over" class="ou-box ${ou.p_over >= ou.p_under ? "fav" : ""}">
+                <span class="ou-box-lbl">POWYŻEJ <span id="ou-lbl-over">${state.detailOuLine.toFixed(1)}</span></span>
+                <span id="ou-val-over" class="ou-box-val">${pct(ou.p_over)}</span>
+              </div>
+              <div id="ou-box-under" class="ou-box ${ou.p_under > ou.p_over ? "fav" : ""}">
+                <span class="ou-box-lbl">PONIŻEJ <span id="ou-lbl-under">${state.detailOuLine.toFixed(1)}</span></span>
+                <span id="ou-val-under" class="ou-box-val">${pct(ou.p_under)}</span>
+              </div>
+            </div>
+            <div class="ou-stats-foot">
+              <span>Średnia: <strong>${num(tp.mean, 1)}</strong> pkt</span>
+              <span>Mediana: <strong>${num(tp.median, 1)}</strong> · Typowo ${Math.round(tp.iqr_low)}–${Math.round(tp.iqr_high)}</span>
+            </div>
+            <div id="ou-zone-note" class="muted-xs" style="margin-top:4px;">${esc(ouZoneText)}</div>
           </div>
-          <div class="mirror-list">
-            ${renderMirrorRow("Siła (Glicko-2)", Math.round(m.home_rating), Math.round(m.away_rating), m.home_rating - 1200, m.away_rating - 1200)}
-            ${renderMirrorRow("Bilans W–P", `${hp.wins ?? 0}–${hp.losses ?? 0}`, `${ap.wins ?? 0}–${ap.losses ?? 0}`, hp.wins ?? 0, ap.wins ?? 0)}
-            ${renderMirrorRow("Dom vs Wyjazd", `Dom ${hp.home_record || "0-0"}`, `Wyj ${ap.away_record || "0-0"}`, parseRecWins(hp.home_record), parseRecWins(ap.away_record))}
-            ${renderMirrorRow("Punkty w tabeli", `${hp.league_points ?? 0} pkt`, `${ap.league_points ?? 0} pkt`, hp.league_points ?? 0, ap.league_points ?? 0)}
-            ${
-              hp.box_stats && ap.box_stats
-                ? `
-                  ${renderMirrorRow("Atak Perf %", `${num(hp.box_stats.att_perf_pct, 1)}%`, `${num(ap.box_stats.att_perf_pct, 1)}%`, hp.box_stats.att_perf_pct ?? 0, ap.box_stats.att_perf_pct ?? 0)}
-                  ${renderMirrorRow("Przyjęcie Poz %", `${num(hp.box_stats.rec_pos_pct, 1)}%`, `${num(ap.box_stats.rec_pos_pct, 1)}%`, hp.box_stats.rec_pos_pct ?? 0, ap.box_stats.rec_pos_pct ?? 0)}
-                  ${renderMirrorRow("Asy / set", `${num(hp.box_stats.aces_per_set, 2)}`, `${num(ap.box_stats.aces_per_set, 2)}`, hp.box_stats.aces_per_set ?? 0, ap.box_stats.aces_per_set ?? 0)}
-                  ${renderMirrorRow("Blok / set", `${num(hp.box_stats.blk_per_set, 2)}`, `${num(ap.box_stats.blk_per_set, 2)}`, hp.box_stats.blk_per_set ?? 0, ap.box_stats.blk_per_set ?? 0)}
-                `
-                : ""
-            }
+
+          <div class="drawer-divider"></div>
+
+          <div>
+            <div class="card-header" style="margin-bottom:8px;">
+              <h3 class="card-title" style="font-size:13.5px;">Przewaga Setowa (±1.5)</h3>
+              <span class="card-meta">Wygrana 3:0 lub 3:1</span>
+            </div>
+            <div class="hcp-v7-grid">
+              <div class="hcp-v7-card home">
+                <div class="hcp-v7-lbl">${esc(hShort)} -1.5</div>
+                <div class="hcp-v7-val">${pct(cur.p_home_m15)}</div>
+                <div class="hcp-v7-bar"><div style="width:${(cur.p_home_m15 * 100).toFixed(0)}%"></div></div>
+              </div>
+              <div class="hcp-v7-card away">
+                <div class="hcp-v7-lbl">${esc(aShort)} -1.5</div>
+                <div class="hcp-v7-val">${pct(cur.p_away_m15)}</div>
+                <div class="hcp-v7-bar"><div style="width:${(cur.p_away_m15 * 100).toFixed(0)}%"></div></div>
+              </div>
+            </div>
+            <div class="hcp-sub-row">
+              <span>${esc(hShort)} ugra min. 2 sety: <strong>${pct(cur.p_home_p15)}</strong></span>
+              <span>${esc(aShort)} ugra min. 2 sety: <strong>${pct(cur.p_away_p15)}</strong></span>
+            </div>
+            ${winContextHtml}
+            ${exactContextHtml}
           </div>
         </div>
+      </details>
+    </div>
 
-        <div class="drawer-divider"></div>
+    <!-- PANEL 2: STATYSTYKI & SILNIKI (6-silnikowy konsensus, Radar DataVolley, Forma 5M, H2H) -->
+    <div id="dpanel-stats" class="detail-stack ${state.detailSubtab !== "stats" ? "hidden" : ""}">
+      ${renderStage9ConsensusCard(m, hShort, aShort)}
 
-        <div>
-          <div class="card-header" style="margin-bottom:8px;">
-            <h3 class="card-title" style="font-size:13.5px;">Bezpośrednie Starcia (H2H)</h3>
-            <span class="card-meta">Łącznie ${h2hTot} meczów</span>
-          </div>
-          <div class="h2h-dom-wrap">
-            <div class="h2h-dom-side">${renderClubBadge(m.home_club_id, m.home_team, "sm")} <strong class="c-home">${h2hHw}</strong></div>
-            <div class="h2h-dom-bar">
-              <div class="h2h-dom-home" style="width:${h2hHp}%"></div>
-            </div>
-            <div class="h2h-dom-side"><strong class="c-away">${h2hAw}</strong> ${renderClubBadge(m.away_club_id, m.away_team, "sm")}</div>
-          </div>
-          <div class="history-list">${h2hRowsHtml}</div>
+      <section class="card radar-card">
+        <div class="card-header">
+          <h2 class="card-title">Radar Taktyczny</h2>
+          <span class="card-meta">DataVolley · 5 elementów</span>
         </div>
-      </div>
-    </details>
+        ${renderTacticalRadarSvg(m, hShort, aShort)}
+      </section>
+
+      <section class="card">
+        <div class="card-header" style="margin-bottom:8px;">
+          <h2 class="card-title">Forma Ostatnich 5 Meczów</h2>
+          <span class="card-meta">Sezon 2026-27</span>
+        </div>
+        <div class="detail-stack" style="gap:10px;">
+          ${renderFormPillStrip(m.home_club_id, m.home_team, hp)}
+          ${renderFormPillStrip(m.away_club_id, m.away_team, ap)}
+        </div>
+        <details class="ai-sources-details" style="margin-top:8px;">
+          <summary class="ai-sources-summary">
+            <span>Szczegółowe daty i rywale (5+5)</span>
+            <span class="ai-sources-toggle">Rozwiń ▾</span>
+          </summary>
+          <div class="history-list" style="margin-top:6px;">
+            ${buildFullHist(hp.last5, hShort)}
+            ${buildFullHist(ap.last5, aShort)}
+          </div>
+        </details>
+      </section>
+
+      <section class="card">
+        <div class="card-header" style="margin-bottom:8px;">
+          <h2 class="card-title">Porównanie Sezonowe</h2>
+          <span class="card-meta">${esc(hShort)} vs ${esc(aShort)}</span>
+        </div>
+        <div class="mirror-list">
+          ${renderMirrorRow("Siła (Glicko-2)", Math.round(m.home_rating), Math.round(m.away_rating), m.home_rating - 1200, m.away_rating - 1200)}
+          ${renderMirrorRow("Bilans W–P", `${hp.wins ?? 0}–${hp.losses ?? 0}`, `${ap.wins ?? 0}–${ap.losses ?? 0}`, hp.wins ?? 0, ap.wins ?? 0)}
+          ${renderMirrorRow("Dom vs Wyjazd", `Dom ${hp.home_record || "0-0"}`, `Wyj ${ap.away_record || "0-0"}`, parseRecWins(hp.home_record), parseRecWins(ap.away_record))}
+          ${renderMirrorRow("Punkty w tabeli", `${hp.league_points ?? 0} pkt`, `${ap.league_points ?? 0} pkt`, hp.league_points ?? 0, ap.league_points ?? 0)}
+          ${
+            hp.box_stats && ap.box_stats
+              ? `
+                ${renderMirrorRow("Atak Perf %", `${num(hp.box_stats.att_perf_pct, 1)}%`, `${num(ap.box_stats.att_perf_pct, 1)}%`, hp.box_stats.att_perf_pct ?? 0, ap.box_stats.att_perf_pct ?? 0)}
+                ${renderMirrorRow("Przyjęcie Poz %", `${num(hp.box_stats.rec_pos_pct, 1)}%`, `${num(ap.box_stats.rec_pos_pct, 1)}%`, hp.box_stats.rec_pos_pct ?? 0, ap.box_stats.rec_pos_pct ?? 0)}
+                ${renderMirrorRow("Asy / set", `${num(hp.box_stats.aces_per_set, 2)}`, `${num(ap.box_stats.aces_per_set, 2)}`, hp.box_stats.aces_per_set ?? 0, ap.box_stats.aces_per_set ?? 0)}
+                ${renderMirrorRow("Blok / set", `${num(hp.box_stats.blk_per_set, 2)}`, `${num(ap.box_stats.blk_per_set, 2)}`, hp.box_stats.blk_per_set ?? 0, ap.box_stats.blk_per_set ?? 0)}
+              `
+              : ""
+          }
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header" style="margin-bottom:8px;">
+          <h2 class="card-title">Bezpośrednie Starcia (H2H)</h2>
+          <span class="card-meta">Łącznie ${h2hTot} meczów</span>
+        </div>
+        <div class="h2h-dom-wrap">
+          <div class="h2h-dom-side">${renderClubBadge(m.home_club_id, m.home_team, "sm")} <strong class="c-home">${h2hHw}</strong></div>
+          <div class="h2h-dom-bar">
+            <div class="h2h-dom-home" style="width:${h2hHp}%"></div>
+          </div>
+          <div class="h2h-dom-side"><strong class="c-away">${h2hAw}</strong> ${renderClubBadge(m.away_club_id, m.away_team, "sm")}</div>
+        </div>
+        <div class="history-list">${h2hRowsHtml}</div>
+      </section>
+    </div>
   `;
 
-  // Wire subtabs (0ms DOM toggle — zero re-render lag!)
+  // Wire 2-tab progressive disclosure (0ms DOM toggle!)
   container.querySelectorAll("[data-detail-sub]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.detailSubtab = btn.dataset.detailSub;
-      container.querySelectorAll("[data-detail-sub]").forEach((b) => b.classList.toggle("active", b === btn));
-      ["overview", "scores", "form"].forEach((k) => {
+      state.detailSubtab = btn.dataset.detailSub === "stats" ? "stats" : "verdict";
+      container.querySelectorAll("[data-detail-sub]").forEach((b) => {
+        const act = b === btn;
+        b.classList.toggle("active", act);
+        b.setAttribute("aria-selected", act ? "true" : "false");
+      });
+      ["verdict", "stats"].forEach((k) => {
         document.getElementById(`dpanel-${k}`)?.classList.toggle("hidden", k !== state.detailSubtab);
       });
     });
@@ -2190,149 +2133,6 @@ function renderDetailView() {
   });
 }
 
-// ── Shock Bottom Sheet ──────────────────────────────────────────────────────
-
-function openShockSheet() {
-  if (!state.detailData || !document.getElementById("modal-shock")) return;
-  document.getElementById("shock-tab-home").textContent = `Gosp: ${shortTeam(state.detailData.home_team)}`;
-  document.getElementById("shock-tab-away").textContent = `Gość: ${shortTeam(state.detailData.away_team)}`;
-  document.getElementById("shock-allow-stack").checked = state.shockDraft.allowStack;
-  document.getElementById("shock-player-search").value = "";
-  document.getElementById("shock-player-results").classList.add("hidden");
-  renderShockSheetContent();
-  openModal("modal-shock");
-}
-
-function renderShockSheetContent() {
-  document.querySelectorAll("[data-shock-side]").forEach((b) => {
-    b.classList.toggle("active", b.dataset.shockSide === state.shockDraft.side);
-  });
-
-  const presets = state.bootstrap?.shock_presets || [];
-  const grid = document.getElementById("shock-preset-chips");
-  grid.innerHTML = presets
-    .map(
-      (p) =>
-        `<button class="preset-chip" data-preset="${esc(p.key)}">${esc(p.label)} <span class="muted-xs">${p.shock_logit.toFixed(2)}</span></button>`
-    )
-    .join("");
-
-  grid.querySelectorAll(".preset-chip").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const side = state.shockDraft.side;
-      const key = btn.dataset.preset;
-      if (!state.shockDraft[side].includes(key)) {
-        state.shockDraft[side].push(key);
-        renderShockSheetContent();
-      }
-    });
-  });
-
-  for (const side of ["home", "away"]) {
-    const wrap = document.getElementById(`shock-chips-${side}`);
-    const list = state.shockDraft[side];
-    if (!list.length) {
-      wrap.innerHTML = `<span class="muted-xs">Brak absencji</span>`;
-    } else {
-      wrap.innerHTML = list
-        .map(
-          (tag, idx) =>
-            `<span class="active-chip">${esc(tag.replace(/^player:/, ""))} <button data-rm-side="${side}" data-rm-idx="${idx}" aria-label="Usuń">×</button></span>`
-        )
-        .join("");
-      wrap.querySelectorAll("button").forEach((b) => {
-        b.addEventListener("click", () => {
-          state.shockDraft[b.dataset.rmSide].splice(Number(b.dataset.rmIdx), 1);
-          renderShockSheetContent();
-        });
-      });
-    }
-  }
-}
-
-let playerSearchTimer = null;
-async function handlePlayerSearchInput(ev) {
-  const q = ev.target.value.trim();
-  const box = document.getElementById("shock-player-results");
-  if (q.length < 2) {
-    box.classList.add("hidden");
-    return;
-  }
-  clearTimeout(playerSearchTimer);
-  playerSearchTimer = setTimeout(async () => {
-    try {
-      const data = await apiFetch(`/api/players?q=${encodeURIComponent(q)}&limit=10&league=${encodeURIComponent(state.activeLeague)}`);
-      const players = data.players || [];
-      if (!players.length) {
-        box.innerHTML = `<div class="player-opt"><span class="muted-xs">Brak zawodnika w PMS ≤ 2025-26 — użyj presetu roli.</span></div>`;
-      } else {
-        box.innerHTML = players
-          .map(
-            (p) => `
-            <div class="player-opt" data-player-name="${esc(p.display_name)}">
-              <div>
-                <strong>${esc(p.display_name)}</strong>
-                <div class="muted-xs">${esc(p.role)} · ${esc(p.season)} · udział ${(p.pts_share * 100).toFixed(1)}%</div>
-              </div>
-              <span class="shock-delta-pill">${p.shock_logit.toFixed(2)}</span>
-            </div>`
-          )
-          .join("");
-        box.querySelectorAll("[data-player-name]").forEach((opt) => {
-          opt.addEventListener("click", () => {
-            const side = state.shockDraft.side;
-            const tag = `player:${opt.dataset.playerName}`;
-            if (!state.shockDraft[side].includes(tag)) {
-              state.shockDraft[side].push(tag);
-            }
-            document.getElementById("shock-player-search").value = "";
-            box.classList.add("hidden");
-            renderShockSheetContent();
-          });
-        });
-      }
-      box.classList.remove("hidden");
-    } catch {
-      box.classList.add("hidden");
-    }
-  }, 180);
-}
-
-async function applyShockFromSheet() {
-  if (!state.detailData) return;
-  state.shockDraft.allowStack = document.getElementById("shock-allow-stack").checked;
-  if (!state.shockDraft.home.length && !state.shockDraft.away.length) {
-    state.detailShock = null;
-    closeModal("modal-shock");
-    renderDetailView();
-    return;
-  }
-  const btn = document.getElementById("btn-shock-apply");
-  btn.disabled = true;
-  btn.textContent = "Przeliczanie 1C...";
-  try {
-    state.detailShock = await apiFetch("/api/shock", {
-      method: "POST",
-      body: JSON.stringify({
-        match_id: state.detailData.match_id,
-        home_absent: state.shockDraft.home,
-        away_absent: state.shockDraft.away,
-        allow_top1_opposite_stack: state.shockDraft.allowStack,
-        ou_line: state.detailOuLine,
-        ai_mode: state.detailModelMode === "ai" ? "full" : "off",
-      }),
-    });
-    closeModal("modal-shock");
-    renderDetailView();
-    showToast(`Korekta 1C zastosowana (Δ P(1): ${state.detailShock.delta_p_home_pp >= 0 ? "+" : ""}${state.detailShock.delta_p_home_pp.toFixed(1)} pp)`);
-  } catch (err) {
-    showToast(err.message, true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "Zastosuj korektę 1C";
-  }
-}
-
 // ── Screen 3: Ranking, Live Result Entry & Audit ────────────────────────────
 
 function renderRankingView() {
@@ -2351,200 +2151,138 @@ function renderRankingView() {
 }
 
 let _playoffSimCache = null;
+let _mcWorker = null;
+let _mcReqId = 0;
 
-function runSeasonMonteCarlo(ratings, upcomingMatches, nSims = 2000) {
-  const cacheKey = `${ratings.length}_${upcomingMatches.length}_${ratings.map((r) => r.league_points).join(",")}`;
-  if (_playoffSimCache && _playoffSimCache.key === cacheKey) return _playoffSimCache.rows;
+function _buildMcCacheKey(league, ratings, matches, isShadow) {
+  const pHash = matches
+    .reduce((acc, m) => acc + Math.round(Number(m.p_home || 0.5) * 1000) + Math.round(Number(m.ai_badge?.ai_p_home || 0) * 100), 0);
+  return `${league}_${isShadow ? "sh" : "ai"}_${ratings.length}_${matches.length}_${ratings.map((r) => `${r.league_points}:${Math.round(r.rating || 1500)}`).join(",")}_${pHash}`;
+}
 
-  const clubs = ratings.map((r) => ({
-    club_id: r.club_id,
-    team: r.team,
-    pts0: Number(r.league_points || 0),
-    wins0: Number(r.wins || 0),
-    sf0: Number(r.sets_for || 0),
-    sa0: Number(r.sets_against || 0),
-  }));
-  const idxById = new Map(clubs.map((c, i) => [c.club_id, i]));
-  const nC = clubs.length;
-
-  // Precompute CDF for each upcoming match's 6 exact scores [3:0, 3:1, 3:2, 2:3, 1:3, 0:3]
-  const SCORE_OUTCOMES = [
-    [3, 0, 3, 0], // 3:0 -> home +3 pts, away +0
-    [3, 1, 3, 0], // 3:1 -> home +3 pts, away +0
-    [3, 2, 2, 1], // 3:2 -> home +2 pts, away +1
-    [2, 3, 1, 2], // 2:3 -> home +1 pt,  away +2
-    [1, 3, 0, 3], // 1:3 -> home +0 pts, away +3
-    [0, 3, 0, 3], // 0:3 -> home +0 pts, away +3
-  ];
-  const fixtures = [];
-  for (const m of upcomingMatches) {
-    const hi = idxById.get(m.home_club_id);
-    const ai = idxById.get(m.away_club_id);
-    if (hi == null || ai == null) continue;
-    const ex = m.exact_scores || [];
-    let probs = [0.22, 0.18, 0.12, 0.11, 0.17, 0.20];
-    if (ex.length === 6) {
-      probs = ex.map((e) => Math.max(0, Number(e.prob || 0)));
-      const s = probs.reduce((a, b) => a + b, 0) || 1;
-      probs = probs.map((p) => p / s);
-    } else if (m.p_home != null) {
-      const ph = Number(m.p_home);
-      const pa = 1 - ph;
-      probs = [ph * 0.45, ph * 0.35, ph * 0.20, pa * 0.20, pa * 0.35, pa * 0.45];
-    }
-    const cdf = [];
-    let acc = 0;
-    for (let k = 0; k < 6; k++) {
-      acc += probs[k];
-      cdf.push(acc);
-    }
-    cdf[5] = 1.0;
-    fixtures.push({ hi, ai, cdf });
+function runSeasonMonteCarloAsync(league, ratings, allMatches, isShadow, nSims = 10000) {
+  const cacheKey = _buildMcCacheKey(league, ratings, allMatches, isShadow);
+  if (_playoffSimCache && _playoffSimCache.key === cacheKey) {
+    return Promise.resolve(_playoffSimCache.result);
   }
-
-  // Deterministic fast Mulberry32 PRNG
-  let seed = (202627 + upcomingMatches.length * 997) >>> 0;
-  const rand = () => {
-    seed = (seed + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  const payload = { ratings, matches: allMatches, nSims, isShadow };
+  const finish = (res) => {
+    _playoffSimCache = { key: cacheKey, result: res };
+    return res;
   };
-
-  const sumPts = new Float64Array(nC);
-  const cntTop8 = new Int32Array(nC);
-  const cntTop4 = new Int32Array(nC);
-  const cntFirst = new Int32Array(nC);
-  const cntLast = new Int32Array(nC);
-  const order = Array.from({ length: nC }, (_, i) => i);
-
-  for (let sim = 0; sim < nSims; sim++) {
-    const pts = clubs.map((c) => c.pts0);
-    const wins = clubs.map((c) => c.wins0);
-    const sf = clubs.map((c) => c.sf0);
-    const sa = clubs.map((c) => c.sa0);
-
-    for (let f = 0; f < fixtures.length; f++) {
-      const fx = fixtures[f];
-      const u = rand();
-      let k = 0;
-      while (k < 5 && u > fx.cdf[k]) k++;
-      const [hs, as_, hp, ap] = SCORE_OUTCOMES[k];
-      pts[fx.hi] += hp;
-      pts[fx.ai] += ap;
-      sf[fx.hi] += hs;
-      sa[fx.hi] += as_;
-      sf[fx.ai] += as_;
-      sa[fx.ai] += hs;
-      if (hs > as_) wins[fx.hi] += 1;
-      else wins[fx.ai] += 1;
-    }
-
-    order.sort((a, b) => {
-      if (pts[b] !== pts[a]) return pts[b] - pts[a];
-      if (wins[b] !== wins[a]) return wins[b] - wins[a];
-      const ra = sf[a] / Math.max(sa[a], 1);
-      const rb = sf[b] / Math.max(sa[b], 1);
-      return rb - ra;
-    });
-
-    for (let rank = 0; rank < nC; rank++) {
-      const ci = order[rank];
-      sumPts[ci] += pts[ci];
-      if (rank === 0) cntFirst[ci]++;
-      if (rank < 4) cntTop4[ci]++;
-      if (rank < 8) cntTop8[ci]++;
-      if (rank === nC - 1) cntLast[ci]++;
-    }
+  if (typeof Worker !== "undefined") {
+    try {
+      if (!_mcWorker) {
+        _mcWorker = new Worker(`/static/mc_worker.js?v=${BUNDLE_VERSION}`, { type: "module" });
+      }
+      const reqId = ++_mcReqId;
+      return new Promise((resolve) => {
+        const onMsg = (ev) => {
+          if (ev.data?.id !== reqId) return;
+          _mcWorker.removeEventListener("message", onMsg);
+          _mcWorker.removeEventListener("error", onErr);
+          if (ev.data.ok) resolve(finish(ev.data.result));
+          else resolve(finish(runCorrelatedMonteCarlo(payload)));
+        };
+        const onErr = () => {
+          _mcWorker?.removeEventListener("message", onMsg);
+          _mcWorker?.removeEventListener("error", onErr);
+          resolve(finish(runCorrelatedMonteCarlo(payload)));
+        };
+        _mcWorker.addEventListener("message", onMsg);
+        _mcWorker.addEventListener("error", onErr);
+        _mcWorker.postMessage({ id: reqId, payload });
+      });
+    } catch {}
   }
-
-  const rows = clubs
-    .map((c, i) => ({
-      club_id: c.club_id,
-      team: c.team,
-      curPts: c.pts0,
-      avgPts: Math.round(sumPts[i] / nSims),
-      pTop8: (cntTop8[i] / nSims) * 100,
-      pTop4: (cntTop4[i] / nSims) * 100,
-      pFirst: (cntFirst[i] / nSims) * 100,
-      pLast: (cntLast[i] / nSims) * 100,
-    }))
-    .sort((a, b) => b.avgPts - a.avgPts || b.pTop8 - a.pTop8);
-
-  _playoffSimCache = { key: cacheKey, rows, nFixtures: fixtures.length };
-  return rows;
+  return Promise.resolve(finish(runCorrelatedMonteCarlo(payload)));
 }
 
 function renderPlayoffPanel() {
   const el = document.getElementById("ranking-playoff-panel");
   if (!el) return;
   const ratings = state.bootstrap?.ratings || [];
-  const upcoming = getUpcomingMatches();
+  // Use ALL unplayed regular-season matches (never drop matchday games!)
+  const allMatches = state.bootstrap?.matches || [];
+  const isShadow = state.bootstrap?.health?.ai_calibration_mode === "shadow";
   if (!ratings.length) {
     el.innerHTML = `<div class="empty-state">Brak danych rankingu do symulacji.</div>`;
     return;
   }
-  const rows = runSeasonMonteCarlo(ratings, upcoming, 2000);
-  const fmtP = (v) => (v > 0 && v < 1 ? "<1%" : `${Math.round(v)}%`);
-  const pillCls = (v, kind) => {
-    if (kind === "top8") return v >= 85 ? "po-hi" : v >= 45 ? "po-mid" : "po-lo";
-    if (kind === "top4") return v >= 60 ? "po-cyan" : v >= 20 ? "po-dim" : "po-lo";
-    return v >= 15 ? "po-vio" : "po-lo";
-  };
 
-  el.innerHTML = `
-    <div class="detail-stack">
-      <div class="card po-meta-card">
-        <span class="po-meta-dot"></span>
-        <span>Symulacja sezonu · <strong>2 000 przebiegów Monte Carlo</strong> · ${upcoming.length} meczów do końca</span>
-      </div>
+  const reqLeague = state.activeLeague;
+  const cacheKey = _buildMcCacheKey(reqLeague, ratings, allMatches, isShadow);
+  if (!_playoffSimCache || _playoffSimCache.key !== cacheKey) {
+    el.innerHTML = `<div class="empty-state">Trwa skorelowana symulacja 10 000 sezonów i drabinki Play-Off...</div>`;
+  }
 
-      <section class="card po-table-card">
-        <div class="po-row po-head">
-          <span>#</span>
-          <span>Klub</span>
-          <span class="po-num">Pkt</span>
-          <span class="po-num">TOP 8</span>
-          <span class="po-num">TOP 4</span>
-          <span class="po-num">1. msc</span>
+  runSeasonMonteCarloAsync(reqLeague, ratings, allMatches, isShadow, 10000).then((res) => {
+    if (state.activeLeague !== reqLeague || state.rankingSubtab !== "playoff") return;
+    const rows = res.rows || [];
+    const nFix = res.nFixtures ?? 0;
+    const nSims = res.nSims ?? 10000;
+    const fmtP = (v) => (v > 0 && v < 1 ? "<1%" : `${Math.round(v)}%`);
+    const pillCls = (v, kind) => {
+      if (kind === "top8") return v >= 85 ? "po-hi" : v >= 45 ? "po-mid" : "po-lo";
+      if (kind === "top4") return v >= 60 ? "po-cyan" : v >= 20 ? "po-dim" : "po-lo";
+      return v >= 12 ? "po-vio" : v >= 3 ? "po-dim" : "po-lo";
+    };
+
+    el.innerHTML = `
+      <div class="detail-stack">
+        <div class="card po-meta-card">
+          <span class="po-meta-dot"></span>
+          <span>Model FiveThirtyEight · <strong>${nSims.toLocaleString("pl-PL")} symulacji</strong> (siła RD + Play-Off) · ${nFix} meczów RS</span>
         </div>
-        ${rows
-          .map((r, idx) => {
-            const rank = idx + 1;
-            const totalClubs = rows.length;
-            const showRel = rank >= Math.max(totalClubs - 2, 9) && r.pLast >= 8;
-            const cutoff = rank === 8 ? `<div class="po-cutoff-line"><span>Granica Play-Off (TOP 8)</span></div>` : "";
-            return `
-              <div class="po-row" data-filter-team="${esc(shortClubName(r.club_id, r.team))}">
-                <span class="po-rank ${rank <= 4 ? "top" : rank === totalClubs ? "rel" : ""}">${rank}.</span>
-                <span class="po-club">
-                  ${renderClubBadge(r.club_id, r.team, "xs")}
-                  <span class="po-club-name">${esc(shortClubName(r.club_id, r.team))}</span>
-                </span>
-                <strong class="po-pts">${r.avgPts}</strong>
-                ${
-                  showRel
-                    ? `<span class="po-rel-span"><span class="po-pill po-rel">Spadek ${Math.round(r.pLast)}%</span></span>`
-                    : `<span class="po-num"><span class="po-pill ${pillCls(r.pTop8, "top8")}">${fmtP(r.pTop8)}</span></span>
-                       <span class="po-num"><span class="po-pill ${pillCls(r.pTop4, "top4")}">${fmtP(r.pTop4)}</span></span>
-                       <span class="po-num"><span class="po-pill ${pillCls(r.pFirst, "first")}">${fmtP(r.pFirst)}</span></span>`
-                }
-              </div>
-              ${cutoff}
-            `;
-          })
-          .join("")}
-      </section>
-    </div>
-  `;
 
-  el.querySelectorAll(".po-row[data-filter-team]").forEach((row) => {
-    row.addEventListener("click", () => {
-      state.matchSearch = row.dataset.filterTeam;
-      state.matchFilter = "all";
-      const inp = document.getElementById("match-search");
-      if (inp) inp.value = state.matchSearch;
-      setActiveTab("matches");
+        <section class="card po-table-card">
+          <div class="po-row po-head">
+            <span>#</span>
+            <span>Klub</span>
+            <span class="po-num">Pkt</span>
+            <span class="po-num">TOP 8</span>
+            <span class="po-num">TOP 4</span>
+            <span class="po-num">Mistrz</span>
+          </div>
+          ${rows
+            .map((r, idx) => {
+              const rank = idx + 1;
+              const totalClubs = rows.length;
+              // Never hide TOP 8 probability while a club still has >=1% Play-Off chance!
+              const showRelOnly = rank >= Math.max(totalClubs - 2, 9) && r.pLast >= 12 && r.pTop8 < 1.0;
+              const cutoff = rank === 8 ? `<div class="po-cutoff-line"><span>Granica Play-Off (TOP 8)</span></div>` : "";
+              return `
+                <div class="po-row" data-filter-team="${esc(shortClubName(r.club_id, r.team))}">
+                  <span class="po-rank ${rank <= 4 ? "top" : rank === totalClubs ? "rel" : ""}">${rank}.</span>
+                  <span class="po-club">
+                    ${renderClubBadge(r.club_id, r.team, "xs")}
+                    <span class="po-club-name">${esc(shortClubName(r.club_id, r.team))}</span>
+                  </span>
+                  <strong class="po-pts">${r.avgPts}</strong>
+                  ${
+                    showRelOnly
+                      ? `<span class="po-rel-span"><span class="po-pill po-rel">Spadek ${Math.round(r.pLast)}%</span></span>`
+                      : `<span class="po-num"><span class="po-pill ${pillCls(r.pTop8, "top8")}">${fmtP(r.pTop8)}</span></span>
+                         <span class="po-num"><span class="po-pill ${pillCls(r.pTop4, "top4")}">${fmtP(r.pTop4)}</span></span>
+                         <span class="po-num"><span class="po-pill ${pillCls(r.pTitle, "title")}">${fmtP(r.pTitle)}</span></span>`
+                  }
+                </div>
+                ${cutoff}
+              `;
+            })
+            .join("")}
+        </section>
+      </div>
+    `;
+
+    el.querySelectorAll(".po-row[data-filter-team]").forEach((row) => {
+      bindCardActivation(row, () => {
+        state.matchSearch = row.dataset.filterTeam;
+        state.matchFilter = "all";
+        const inp = document.getElementById("match-search");
+        if (inp) inp.value = state.matchSearch;
+        setActiveTab("matches");
+      });
     });
   });
 }
@@ -2580,10 +2318,11 @@ function renderRankingTable() {
     </div>
   `;
   el.querySelectorAll(".rank-row").forEach((row) => {
-    row.addEventListener("click", () => {
+    bindCardActivation(row, () => {
       state.matchSearch = row.dataset.filterTeam;
       state.matchFilter = "all";
-      document.getElementById("match-search").value = state.matchSearch;
+      const inp = document.getElementById("match-search");
+      if (inp) inp.value = state.matchSearch;
       setActiveTab("matches");
     });
   });
@@ -2593,15 +2332,16 @@ function renderAddResultPanel() {
   const isStatic = Boolean(state.bootstrap.health?.static_mode);
   const el = document.getElementById("ranking-result-panel");
   if (isStatic) {
+    const lgSyncName = state.activeLeague === "IT_M" ? "SuperLegi i PlusLigi" : "PlusLigi i SuperLegi";
     el.innerHTML = `
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">Tryb Chmurowy Static PWA (0 zł, 24/7)</h2>
+          <h2 class="card-title">Tryb Chmurowy Static PWA v10.0 (0 zł, 24/7)</h2>
           <span class="bet-status won">ONLINE / OFFLINE</span>
         </div>
         <div class="summary-strip">
-          <div>Wszystkie analizy <strong>5-modelowego konsensusu</strong>, <strong>Radar Taktyczny</strong>, <strong>Skuteczność Modelu</strong>, <strong>Suwak O/U</strong> oraz Twój prywatny <strong>Dziennik</strong> działają bezpośrednio na telefonie — bez opłat i bez włączonego PC.</div>
-          <div style="margin-top:8px;">Wyniki PlusLigi i prognozy synchronizują się automatycznie w chmurze (0 zł, 24/7).</div>
+          <div>Wszystkie analizy <strong>6-silnikowego konsensusu v10.0</strong>, <strong>Radar DataVolley</strong>, <strong>Skuteczność Modelu</strong>, <strong>10 000 symulacji Play-Off</strong>, <strong>Suwak O/U</strong> oraz Twój prywatny <strong>Typer</strong> działają bezpośrednio na telefonie — bez opłat i bez włączonego PC.</div>
+          <div style="margin-top:8px;">Wyniki ${esc(lgSyncName)} oraz analizy AI synchronizują się automatycznie w chmurze (0 zł, 24/7).</div>
         </div>
       </div>
     `;
@@ -2716,7 +2456,7 @@ function renderAddResultPanel() {
                   <div class="hist-opp">${esc(r.match_id)} · ${esc(r.status)}</div>
                   <div class="hist-meta">${esc(r.date || r.rescheduled_date || "")} ${r.set_scores ? "· " + esc(r.set_scores.join(", ")) : ""}</div>
                 </div>
-                <span class="hist-score">${r.status === "played" ? `${r.home_sets}:${r.away_sets}` : esc(r.status)}</span>
+                <span class="hist-score">${r.status === "played" ? `${Number(r.home_sets) || 0}:${Number(r.away_sets) || 0}` : esc(r.status)}</span>
               </div>`
                 )
                 .join("")}</div>`
@@ -2780,7 +2520,7 @@ function renderAddResultPanel() {
 
       const res = await apiFetch("/api/results", { method: "POST", body: JSON.stringify(payload) });
       const aud = res.audit;
-      fb.innerHTML = `<div class="alert-box ok">Zapisano! Przeliczono w ${aud?.elapsed_s ?? "?"}s · Koherencja 1C: ${aud?.coherence_passed ? "OK" : "BŁĄD"} (max_ml_err=${aud?.max_ml_err ?? 0}) · Rozegrane: ${aud?.pl_m_2026_27_played_total}</div>`;
+      fb.innerHTML = `<div class="alert-box ok">Zapisano! Przeliczono w ${esc(aud?.elapsed_s ?? "?")}s · Koherencja 1C: ${aud?.coherence_passed ? "OK" : "BŁĄD"} (max_ml_err=${esc(aud?.max_ml_err ?? 0)}) · Rozegrane: ${esc(aud?.pl_m_2026_27_played_total ?? "")}</div>`;
       showToast(`Wynik zapisany i przeliczony (${aud?.elapsed_s}s)`);
       await loadBootstrap(true);
     } catch (err) {
@@ -2803,7 +2543,7 @@ function renderAccuracyPanel() {
     {
       key: "pl_m_2026_27_live",
       label: `Ten sezon (${accMap.pl_m_2026_27_live?.n || 0})`,
-      desc: `Bieżący sezon ${lgGen} 2026/27 na żywo — predykcje sprzed meczu, konsensus v9.0 i audyt trafności.`,
+      desc: `Bieżący sezon ${lgGen} 2026/27 na żywo — predykcje sprzed meczu, konsensus v10.0 i audyt trafności.`,
     },
     {
       key: "pl_m_oos",
@@ -2849,11 +2589,11 @@ function renderAccuracyPanel() {
       <div class="score-acc-cell">
         <div>
           <strong style="font-size:14px">${esc(s.score)}</strong>
-          <div class="muted-xs">Typ: ${s.predicted} · Padło: ${s.actual}</div>
+          <div class="muted-xs">Typ: ${Number(s.predicted) || 0} · Padło: ${Number(s.actual) || 0}</div>
         </div>
         <div style="text-align:right">
           <strong style="color:${s.precision_pct != null ? "var(--away)" : "var(--muted-dim)"}">${s.precision_pct != null ? `${num(s.precision_pct, 1)}%` : "—"}</strong>
-          <div class="muted-xs">Trafień: ${s.hits}</div>
+          <div class="muted-xs">Trafień: ${Number(s.hits) || 0}</div>
         </div>
       </div>`
     )
@@ -2915,7 +2655,7 @@ function renderAccuracyPanel() {
       cal.mode === "shadow"
         ? "Kill-Switch: Shadow"
         : cal.mode === "yellow_alert"
-        ? `Auto-Shrink λ=${cal.active_lambda}`
+        ? `Auto-Shrink λ=${esc(cal.active_lambda)}`
         : "Aktywny AI + 1C";
     if (!ab.n) {
       return `
@@ -2982,7 +2722,7 @@ function renderAccuracyPanel() {
         </div>
         ${
           cal.active_lambda_hard != null || cal.active_lambda_soft != null
-            ? `<div class="muted-xs" style="margin-top:4px;">Shrinkage rozdzielony: λ_hard=${cal.active_lambda_hard ?? cal.active_lambda ?? 1.0} (${esc(cal.mode_hard || "active")}) · λ_soft=${cal.active_lambda_soft ?? cal.active_lambda ?? 1.0} (${esc(cal.mode_soft || "active")})</div>`
+            ? `<div class="muted-xs" style="margin-top:4px;">Shrinkage rozdzielony: λ_hard=${esc(cal.active_lambda_hard ?? cal.active_lambda ?? 1.0)} (${esc(cal.mode_hard || "active")}) · λ_soft=${esc(cal.active_lambda_soft ?? cal.active_lambda ?? 1.0)} (${esc(cal.mode_soft || "active")})</div>`
             : ""
         }
         ${cal.kill_switch_reason ? `<div class="alert-box warn" style="margin-top:8px;">${esc(cal.kill_switch_reason)}</div>` : ""}
@@ -3077,11 +2817,11 @@ function renderAccuracyPanel() {
           <div class="ev-metrics-grid">
             <div class="ev-m-cell">
               <div class="ev-m-lbl">AUC / Log-Loss</div>
-              <div class="ev-m-val">${cur.auc ?? "—"} / ${cur.log_loss ?? "—"}</div>
+              <div class="ev-m-val">${esc(cur.auc ?? "—")} / ${esc(cur.log_loss ?? "—")}</div>
             </div>
             <div class="ev-m-cell">
               <div class="ev-m-lbl">Exact RPS (↓)</div>
-              <div class="ev-m-val">${cur.exact_rps ?? "—"}</div>
+              <div class="ev-m-val">${esc(cur.exact_rps ?? "—")}</div>
             </div>
             <div class="ev-m-cell">
               <div class="ev-m-lbl">Brier Score (↓)</div>
@@ -3099,14 +2839,14 @@ function renderAccuracyPanel() {
                    </div>
                    <div class="ev-m-cell">
                      <div class="ev-m-lbl">MAP λ_hard / soft</div>
-                     <div class="ev-m-val">${ab?.map_telemetry?.map_lambda_hard ?? "0.85"} / ${ab?.map_telemetry?.map_lambda_soft ?? "0.35"}</div>
+                     <div class="ev-m-val">${esc(ab?.map_telemetry?.map_lambda_hard ?? "0.85")} / ${esc(ab?.map_telemetry?.map_lambda_soft ?? "0.35")}</div>
                    </div>`
                 : ""
             }
           </div>
           <div class="summary-strip">
             <div>Status QA: <strong>6/6 PASS</strong> · Tryb: <strong>${esc(health.storage_backend)}</strong> ${health.hf_sync_active ? "(HF Sync)" : ""}</div>
-            <div>SHA-256 live: <code>${esc(health.live_file_sha256)}</code> · Re-run: ${auditLog[0]?.elapsed_s ?? "—"}s</div>
+            <div>SHA-256 live: <code>${esc(health.live_file_sha256)}</code> · Re-run: ${esc(auditLog[0]?.elapsed_s ?? "—")}s</div>
           </div>
           ${
             state.bootstrap.health?.static_mode
@@ -3126,7 +2866,7 @@ function renderAccuracyPanel() {
   });
 
   el.querySelectorAll("[data-recap-id]").forEach((row) => {
-    row.addEventListener("click", () => openRecapSheet(row.dataset.recapId));
+    bindCardActivation(row, () => openRecapSheet(row.dataset.recapId));
   });
 
   document.getElementById("btn-force-rerun")?.addEventListener("click", async () => {
@@ -3140,911 +2880,6 @@ function renderAccuracyPanel() {
   });
 }
 
-// ── Screen 4: EV / RD-Kelly Calculator (Default 12% PL Tax / 0% Toggle) ────
-
-function getEvMarketLabels(match) {
-  const h = shortTeam(match.home_team);
-  const a = shortTeam(match.away_team);
-  const isShadow = state.bootstrap?.health?.ai_calibration_mode === "shadow";
-  const aiSnap = !isShadow && state.ev.useAi && staticEngine?.aiInsights?.[match.match_id]?.ai_1c?.p_home != null
-    ? staticEngine.aiInsights[match.match_id].ai_1c
-    : null;
-  const src = aiSnap || match;
-  const tx = state.ev.taxRate;
-  const p30 = src.exact_scores?.[0]?.prob ?? match.exact_scores?.[0]?.prob ?? 0.25;
-  const p03 = src.exact_scores?.[5]?.prob ?? match.exact_scores?.[5]?.prob ?? 0.15;
-  const p3s = Number(src.p_3sets ?? match.p_3sets ?? 0.4);
-  const p4s = Number(src.p_4sets ?? match.p_4sets ?? 0.36);
-  const p5s = Number(src.p_5sets ?? match.p_5sets ?? 0.24);
-
-  if (state.ev.market === "ml") {
-    return [
-      { label: `1 · ${h}`, placeholder: num(1 / src.p_home), minOdds: num(minPlayableOdds(src.p_home, "ml", tx)) },
-      { label: `2 · ${a}`, placeholder: num(1 / src.p_away), minOdds: num(minPlayableOdds(src.p_away, "ml", tx)) },
-    ];
-  }
-  if (state.ev.market === "hcp_m15") {
-    if (state.ev.side === "away") {
-      const pAm = src.p_away_m15;
-      const pHp = 1 - pAm;
-      return [
-        { label: `${a} -1.5`, placeholder: num(1 / Math.max(pAm, 1e-4)), minOdds: num(minPlayableOdds(pAm, "hcp_m15", tx)) },
-        { label: `${h} +1.5`, placeholder: num(1 / Math.max(pHp, 1e-4)), minOdds: num(minPlayableOdds(pHp, "hcp_m15", tx)) },
-      ];
-    }
-    const pHm = src.p_home_m15;
-    const pAp = 1 - pHm;
-    return [
-      { label: `${h} -1.5`, placeholder: num(1 / Math.max(pHm, 1e-4)), minOdds: num(minPlayableOdds(pHm, "hcp_m15", tx)) },
-      { label: `${a} +1.5`, placeholder: num(1 / Math.max(pAp, 1e-4)), minOdds: num(minPlayableOdds(pAp, "hcp_m15", tx)) },
-    ];
-  }
-  if (state.ev.market === "hcp_m25") {
-    if (state.ev.side === "away") {
-      return [
-        { label: `${a} -2.5 (0:3)`, placeholder: num(1 / Math.max(p03, 1e-4)), minOdds: num(minPlayableOdds(p03, "hcp_m25", tx)) },
-        { label: `${h} +2.5 (min 1s)`, placeholder: num(1 / Math.max(1 - p03, 1e-4)), minOdds: num(minPlayableOdds(1 - p03, "hcp_m25", tx)) },
-      ];
-    }
-    return [
-      { label: `${h} -2.5 (3:0)`, placeholder: num(1 / Math.max(p30, 1e-4)), minOdds: num(minPlayableOdds(p30, "hcp_m25", tx)) },
-      { label: `${a} +2.5 (min 1s)`, placeholder: num(1 / Math.max(1 - p30, 1e-4)), minOdds: num(minPlayableOdds(1 - p30, "hcp_m25", tx)) },
-    ];
-  }
-  if (state.ev.market === "sets_ou_35") {
-    const pOver = Math.max(1e-4, 1 - p3s);
-    const pUnder = Math.max(1e-4, p3s);
-    return [
-      { label: "Over 3.5s (Obie wygrają seta)", placeholder: num(1 / pOver), minOdds: num(minPlayableOdds(pOver, "sets_ou_35", tx)) },
-      { label: "Under 3.5s (3:0 lub 0:3)", placeholder: num(1 / pUnder), minOdds: num(minPlayableOdds(pUnder, "sets_ou_35", tx)) },
-    ];
-  }
-  if (state.ev.market === "sets_ou_45") {
-    const pOver = Math.max(1e-4, p5s);
-    const pUnder = Math.max(1e-4, 1 - p5s);
-    return [
-      { label: "Over 4.5s (Tie-break)", placeholder: num(1 / pOver), minOdds: num(minPlayableOdds(pOver, "sets_ou_45", tx)) },
-      { label: "Under 4.5s (3 lub 4 sety)", placeholder: num(1 / pUnder), minOdds: num(minPlayableOdds(pUnder, "sets_ou_45", tx)) },
-    ];
-  }
-  if (state.ev.market === "sets_3way") {
-    return [
-      { label: "Dokł. 3 sety", placeholder: num(1 / Math.max(p3s, 1e-4)), minOdds: num(minPlayableOdds(p3s, "sets_3way", tx)) },
-      { label: "Dokł. 4 sety", placeholder: num(1 / Math.max(p4s, 1e-4)), minOdds: num(minPlayableOdds(p4s, "sets_3way", tx)) },
-      { label: "Dokł. 5 setów", placeholder: num(1 / Math.max(p5s, 1e-4)), minOdds: num(minPlayableOdds(p5s, "sets_3way", tx)) },
-    ];
-  }
-  if (state.ev.market === "ou") {
-    const dyn = computeDynamicOuClient(src.tp || match.tp, state.ev.line);
-    return [
-      { label: `Over ${state.ev.line.toFixed(1)}`, placeholder: num(dyn.fair_over), minOdds: num(minPlayableOdds(dyn.p_over, "ou", tx)) },
-      { label: `Under ${state.ev.line.toFixed(1)}`, placeholder: num(dyn.fair_under), minOdds: num(minPlayableOdds(dyn.p_under, "ou", tx)) },
-    ];
-  }
-  return (src.exact_scores || match.exact_scores).map((e) => ({
-    label: `Dokładny ${e.score}`,
-    placeholder: num(1 / Math.max(e.prob, 0.005)),
-    minOdds: num(minPlayableOdds(e.prob, "exact", tx)),
-  }));
-}
-
-function parseOddsFromClipboardText(text, maxCount = 6) {
-  const cleaned = String(text || "").replace(/(\d),(\d)/g, "$1.$2");
-  const matches = cleaned.match(/\b\d{1,2}\.\d{2}\b/g) || cleaned.match(/\b\d{1,2}\.\d{1,3}\b/g) || [];
-  return matches
-    .map(Number)
-    .filter((v) => Number.isFinite(v) && v > 1.01 && v <= 50.0)
-    .slice(0, maxCount);
-}
-
-function renderEvView() {
-  const matches = state.bootstrap.matches || [];
-  const selected = matches.find((m) => m.match_id === state.ev.matchId) || matches[0];
-  if (!selected) {
-    document.getElementById("ev-content").innerHTML = `<div class="empty-state">Brak nadchodzących meczów do wyceny.</div>`;
-    return;
-  }
-  state.ev.matchId = selected.match_id;
-  const fieldDefs = getEvMarketLabels(selected);
-  if (state.ev.oddsInputs.length !== fieldDefs.length) {
-    state.ev.oddsInputs = fieldDefs.map(() => "");
-  }
-
-  const hasShock = state.ev.homeAbsent.length > 0 || state.ev.awayAbsent.length > 0;
-  const isShadow = state.bootstrap?.health?.ai_calibration_mode === "shadow";
-  const aiBadge = selected.ai_badge;
-  const canUseAi = Boolean(aiBadge && !isShadow);
-  const el = document.getElementById("ev-content");
-
-  const subtabSwitchHtml = `
-    <div class="segmented-control">
-      <button class="seg-btn ${state.ev.subtab === "single" ? "active" : ""}" data-ev-sub="single">📊 Wycena EV 2.0</button>
-      <button class="seg-btn ${state.ev.subtab === "ako" ? "active" : ""}" data-ev-sub="ako">🧾 Kupon AKO 0% (${state.ako.legs.length})</button>
-    </div>
-  `;
-
-  if (state.ev.subtab === "ako") {
-    el.innerHTML = `${subtabSwitchHtml}${renderAkoBuilderHtml()}`;
-    el.querySelectorAll("[data-ev-sub]").forEach((b) => {
-      b.addEventListener("click", () => {
-        state.ev.subtab = b.dataset.evSub;
-        renderEvView();
-      });
-    });
-    wireAkoBuilderEvents();
-    return;
-  }
-
-  const aiEvControlHtml = canUseAi
-    ? `
-      <div class="form-group">
-        <label class="field-label">Źródło prawdopodobieństw 1C</label>
-        <div class="segmented-control">
-          <button class="seg-btn ai-mode ${state.ev.useAi ? "active" : ""}" data-ev-ai="1">
-            ✦ AI + 1C (${aiBadge.delta_p_home_pp >= 0 ? "+" : ""}${num(aiBadge.delta_p_home_pp, 1)} pp)
-          </button>
-          <button class="seg-btn ${!state.ev.useAi ? "active" : ""}" data-ev-ai="0">∑ Surowa 1C</button>
-        </div>
-      </div>
-      ${
-        state.ev.useAi && aiBadge.headline_pl
-          ? `<div class="ai-ev-strip">✦ ${esc(aiBadge.headline_pl)}</div>`
-          : ""
-      }
-      ${
-        state.ev.useAi && hasShock
-          ? `<div class="alert-box warn">Aktywne jednocześnie AI + 1C oraz ręczny Shock — silnik automatycznie deduplikuje nakładające się absencje.</div>`
-          : ""
-      }
-    `
-    : `<div class="muted-xs">Źródło: Surowa matematyka 1C (${isShadow ? "tryb Shadow" : "brak raportu AI dla tego meczu"})</div>`;
-
-  el.innerHTML = `
-    ${subtabSwitchHtml}
-
-    <!-- Tax Switcher (12% PL | 6% Betclic 2.0 | 0% Bez Podatku — persisted!) -->
-    <div class="card">
-      <div class="card-header">
-        <h2 class="card-title">Profil podatkowy PL 2026</h2>
-        <span class="card-meta">O_eff = O × ${(1 - state.ev.taxRate).toFixed(2)}</span>
-      </div>
-      <div class="segmented-control">
-        <button class="seg-btn tax-pl ${Math.abs(state.ev.taxRate - 0.12) < 1e-4 ? "active" : ""}" data-tax="0.12">🇵🇱 12% PL</button>
-        <button class="seg-btn ${Math.abs(state.ev.taxRate - 0.06) < 1e-4 ? "active" : ""}" data-tax="0.06">⚡ 6% (0.94)</button>
-        <button class="seg-btn tax-zero ${state.ev.taxRate === 0 ? "active" : ""}" data-tax="0">🌍 0% Bez pod.</button>
-      </div>
-    </div>
-
-    <!-- Match & Market Config -->
-    <div class="card">
-      <div class="detail-stack">
-        <div class="form-group">
-          <label class="field-label">Mecz PlusLigi</label>
-          <select id="ev-match-select">
-            ${matches
-              .map(
-                (m) =>
-                  `<option value="${esc(m.match_id)}" ${m.match_id === selected.match_id ? "selected" : ""}>${esc(formatShortDay(m.date))} · ${esc(shortTeam(m.home_team))} vs ${esc(shortTeam(m.away_team))}</option>`
-              )
-              .join("")}
-          </select>
-        </div>
-
-        ${aiEvControlHtml}
-
-        ${
-          hasShock
-            ? `<div class="alert-box warn" style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                <span>⚡ Aktywny Shock: ${esc([...state.ev.homeAbsent.map((x) => "H:" + x), ...state.ev.awayAbsent.map((x) => "A:" + x)].join(", "))}</span>
-                <button id="btn-ev-clear-shock" class="mini-chip">Usuń</button>
-              </div>`
-            : ""
-        }
-
-        <div class="form-group">
-          <label class="field-label">Rynek 1C (bezarbitrażowy)</label>
-          <div class="ev-mkt-pills">
-            <button class="seg-btn ${state.ev.market === "ml" ? "active" : ""}" data-ev-mkt="ml">ML 1/2</button>
-            <button class="seg-btn ${state.ev.market === "hcp_m15" ? "active" : ""}" data-ev-mkt="hcp_m15">Hcp ±1.5</button>
-            <button class="seg-btn ${state.ev.market === "hcp_m25" ? "active" : ""}" data-ev-mkt="hcp_m25">Hcp ±2.5</button>
-            <button class="seg-btn ${state.ev.market === "sets_ou_35" ? "active" : ""}" data-ev-mkt="sets_ou_35">O/U 3.5s</button>
-            <button class="seg-btn ${state.ev.market === "sets_ou_45" ? "active" : ""}" data-ev-mkt="sets_ou_45">O/U 4.5s</button>
-            <button class="seg-btn ${state.ev.market === "sets_3way" ? "active" : ""}" data-ev-mkt="sets_3way">Sety 3/4/5</button>
-            <button class="seg-btn ${state.ev.market === "ou" ? "active" : ""}" data-ev-mkt="ou">O/U Pkt</button>
-            <button class="seg-btn ${state.ev.market === "exact" ? "active" : ""}" data-ev-mkt="exact">3:0..0:3</button>
-          </div>
-        </div>
-
-        ${
-          state.ev.market === "hcp_m15" || state.ev.market === "hcp_m25"
-            ? `<div class="segmented-control">
-                <button class="seg-btn ${state.ev.side === "home" ? "active" : ""}" data-ev-side="home">${esc(shortTeam(selected.home_team))} ${state.ev.market === "hcp_m25" ? "-2.5 / Gość +2.5" : "-1.5 / Gość +1.5"}</button>
-                <button class="seg-btn ${state.ev.side === "away" ? "active" : ""}" data-ev-side="away">${esc(shortTeam(selected.away_team))} ${state.ev.market === "hcp_m25" ? "-2.5 / Gosp +2.5" : "-1.5 / Gosp +1.5"}</button>
-              </div>`
-            : ""
-        }
-
-        ${
-          state.ev.market === "ou"
-            ? `<div class="form-group">
-                <label class="field-label">Linia Total Points (np. 178.5, 180.5)</label>
-                <input id="ev-ou-line" type="number" step="0.5" min="110.5" max="240.5" value="${state.ev.line.toFixed(1)}" />
-              </div>`
-            : ""
-        }
-
-        <!-- Model Calibration Mode: Raw 1C | Bayesian Shrink | Market-Implied 1C -->
-        <div class="form-group">
-          <label class="field-label">Tryb kalibracji rynkowej (EV 2.0)</label>
-          <div class="segmented-control">
-            <button class="seg-btn ${state.ev.shrinkMode === "raw" ? "active" : ""}" data-ev-shrink="raw">1C Model</button>
-            <button class="seg-btn ${state.ev.shrinkMode === "bayesian" ? "active" : ""}" data-ev-shrink="bayesian">⚖️ Bayesian Shrink</button>
-            <button class="seg-btn ${state.ev.shrinkMode === "market_implied" ? "active" : ""}" data-ev-shrink="market_implied">⚓ Market-Implied</button>
-          </div>
-        </div>
-
-        ${
-          state.ev.shrinkMode === "market_implied"
-            ? `<div class="alert-box warn" style="margin:0;">
-                ⚓ Kotwica ML 1/2 — podaj płynne kursy 1/2 z rynku, aby przeliczyć całą macierz 1C dla rynków pobocznych:
-                <div class="form-row-2" style="margin-top:8px;">
-                  <input id="ev-anchor-h" type="number" step="0.01" min="1.01" inputmode="decimal" placeholder="Kurs 1 (ML)" value="${esc(state.ev.anchorMlOdds[0] || "")}" />
-                  <input id="ev-anchor-a" type="number" step="0.01" min="1.01" inputmode="decimal" placeholder="Kurs 2 (ML)" value="${esc(state.ev.anchorMlOdds[1] || "")}" />
-                </div>
-              </div>`
-            : ""
-        }
-
-        ${
-          state.ev.market === "ml"
-            ? `<label class="checkbox-row">
-                <input type="checkbox" id="ev-super-przewaga" ${state.ev.superPrzewaga ? "checked" : ""} />
-                <span>🛡️ Superbet <strong>Super Przewaga 2:0</strong> (+⅙ P(2:3), z jawnym porównaniem netto)</span>
-              </label>`
-            : ""
-        }
-
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-          <span class="muted-xs">Wpisz 1 kurs (szybkie EV) lub komplet (pełny devig)</span>
-          <button id="btn-ev-paste" class="mini-chip">📋 Wklej kursy</button>
-        </div>
-
-        <div class="form-row-2">
-          ${fieldDefs
-            .map(
-              (f, idx) => `
-            <div class="form-group">
-              <label class="field-label">${esc(f.label)} <span class="muted-xs">(Fair ${f.placeholder} · <strong>od @${f.minOdds}</strong>)</span></label>
-              <input class="ev-odd-inp" data-odd-idx="${idx}" type="number" step="0.01" min="1.01" inputmode="decimal" placeholder="${f.minOdds}" value="${esc(state.ev.oddsInputs[idx] || "")}" />
-            </div>`
-            )
-            .join("")}
-        </div>
-
-        <div class="form-row-2">
-          <div class="form-group">
-            <label class="field-label">Bankroll (j.)</label>
-            <input id="ev-bankroll" type="number" step="10" min="1" value="${state.ev.bankroll}" />
-          </div>
-          <div class="form-group">
-            <label class="field-label">Metoda devig</label>
-            <select id="ev-devig">
-              <option value="" ${state.ev.devig === "" ? "selected" : ""}>Auto (Shin/Power)</option>
-              <option value="power" ${state.ev.devig === "power" ? "selected" : ""}>Power</option>
-              <option value="shin" ${state.ev.devig === "shin" ? "selected" : ""}>Shin</option>
-              <option value="multiplicative" ${state.ev.devig === "multiplicative" ? "selected" : ""}>Multiplicative</option>
-            </select>
-          </div>
-        </div>
-
-        <button id="btn-ev-calc" class="btn-cyan">Wyceniaj EV i stawkę RD-Kelly</button>
-      </div>
-    </div>
-
-    <div id="ev-results-wrap">${renderEvResultsHtml()}</div>
-  `;
-
-  el.querySelectorAll("[data-ev-sub]").forEach((b) => {
-    b.addEventListener("click", () => {
-      state.ev.subtab = b.dataset.evSub;
-      renderEvView();
-    });
-  });
-
-  el.querySelectorAll("[data-tax]").forEach((b) => {
-    b.addEventListener("click", () => {
-      state.ev.taxRate = Number(b.dataset.tax);
-      try {
-        localStorage.setItem("pl_tax_rate", String(state.ev.taxRate));
-      } catch {}
-      state.ev.result = null;
-      updateViewVisibility();
-      renderEvView();
-    });
-  });
-
-  document.getElementById("ev-match-select")?.addEventListener("change", (ev) => {
-    state.ev.matchId = ev.target.value;
-    state.ev.homeAbsent = [];
-    state.ev.awayAbsent = [];
-    state.ev.oddsInputs = [];
-    state.ev.anchorMlOdds = ["", ""];
-    state.ev.result = null;
-    const nextM = (state.bootstrap.matches || []).find((x) => x.match_id === state.ev.matchId);
-    state.ev.useAi = Boolean(nextM?.ai_badge);
-    renderEvView();
-  });
-
-  el.querySelectorAll("[data-ev-ai]").forEach((b) => {
-    b.addEventListener("click", () => {
-      state.ev.useAi = b.dataset.evAi === "1";
-      state.ev.result = null;
-      renderEvView();
-    });
-  });
-
-  el.querySelectorAll("[data-ev-shrink]").forEach((b) => {
-    b.addEventListener("click", () => {
-      state.ev.shrinkMode = b.dataset.evShrink;
-      state.ev.result = null;
-      renderEvView();
-    });
-  });
-
-  document.getElementById("ev-anchor-h")?.addEventListener("input", (ev) => {
-    state.ev.anchorMlOdds[0] = ev.target.value;
-  });
-  document.getElementById("ev-anchor-a")?.addEventListener("input", (ev) => {
-    state.ev.anchorMlOdds[1] = ev.target.value;
-  });
-
-  document.getElementById("ev-super-przewaga")?.addEventListener("change", (ev) => {
-    state.ev.superPrzewaga = Boolean(ev.target.checked);
-    state.ev.result = null;
-  });
-
-  document.getElementById("btn-ev-paste")?.addEventListener("click", async () => {
-    let txt = "";
-    try {
-      if (navigator.clipboard?.readText) {
-        txt = await navigator.clipboard.readText();
-      }
-    } catch {}
-    if (!txt) {
-      txt = window.prompt("Wklej skopiowany tekst z kursami (np. 1.55 2.45):", "") || "";
-    }
-    const parsed = parseOddsFromClipboardText(txt, fieldDefs.length);
-    if (!parsed.length) {
-      showToast("Nie wykryto kursów dziesiętnych w schowku", true);
-      return;
-    }
-    parsed.forEach((v, i) => {
-      if (i < state.ev.oddsInputs.length) state.ev.oddsInputs[i] = v.toFixed(2);
-    });
-    renderEvView();
-    showToast(`Wklejono ${parsed.length} kurs(ów): ${parsed.map((v) => v.toFixed(2)).join(" · ")}`);
-  });
-
-  document.getElementById("btn-ev-clear-shock")?.addEventListener("click", () => {
-    state.ev.homeAbsent = [];
-    state.ev.awayAbsent = [];
-    state.ev.result = null;
-    renderEvView();
-  });
-
-  el.querySelectorAll("[data-ev-mkt]").forEach((b) => {
-    b.addEventListener("click", () => {
-      state.ev.market = b.dataset.evMkt;
-      state.ev.oddsInputs = [];
-      state.ev.result = null;
-      renderEvView();
-    });
-  });
-
-  el.querySelectorAll("[data-ev-side]").forEach((b) => {
-    b.addEventListener("click", () => {
-      state.ev.side = b.dataset.evSide;
-      state.ev.oddsInputs = [];
-      state.ev.result = null;
-      renderEvView();
-    });
-  });
-
-  document.getElementById("ev-ou-line")?.addEventListener("change", (ev) => {
-    state.ev.line = Number(ev.target.value) || 180.5;
-    state.ev.result = null;
-    renderEvView();
-  });
-
-  el.querySelectorAll(".ev-odd-inp").forEach((inp) => {
-    inp.addEventListener("input", () => {
-      state.ev.oddsInputs[Number(inp.dataset.oddIdx)] = inp.value;
-    });
-  });
-
-  document.getElementById("ev-bankroll")?.addEventListener("change", (ev) => {
-    const val = Math.max(1, Number(ev.target.value) || 100);
-    state.ev.baseBankroll = val;
-    state.ev.bankroll = val;
-    localStorage.setItem("pl_bankroll", String(val));
-    if (state.ev.autoBankroll) {
-      state.ev.autoBankroll = false;
-      localStorage.setItem("pl_auto_bankroll", "0");
-    }
-  });
-
-  document.getElementById("ev-devig")?.addEventListener("change", (ev) => {
-    state.ev.devig = ev.target.value;
-  });
-
-  document.getElementById("btn-ev-calc")?.addEventListener("click", runEvCalculation);
-  wireEvLogButtons();
-}
-
-async function runEvCalculation() {
-  const odds = state.ev.oddsInputs.map((x) => {
-    const s = String(x ?? "").trim().replace(",", ".");
-    if (!s) return null;
-    const v = Number(s);
-    return Number.isFinite(v) ? v : null;
-  });
-  const validOdds = odds.filter((o) => o !== null);
-  if (!validOdds.length || validOdds.some((o) => o <= 1.0)) {
-    showToast("Wpisz co najmniej 1 poprawny kurs dziesiętny (> 1.00)", true);
-    return;
-  }
-  let anchorMl = null;
-  if (state.ev.shrinkMode === "market_implied") {
-    const a0 = Number(String(state.ev.anchorMlOdds[0] || "").replace(",", "."));
-    const a1 = Number(String(state.ev.anchorMlOdds[1] || "").replace(",", "."));
-    if (!Number.isFinite(a0) || !Number.isFinite(a1) || a0 <= 1.0 || a1 <= 1.0) {
-      showToast("Tryb Market-Implied wymaga wpisania obu kursów ML 1/2 (> 1.00)", true);
-      return;
-    }
-    anchorMl = [a0, a1];
-  }
-  const btn = document.getElementById("btn-ev-calc");
-  btn.disabled = true;
-  btn.textContent = "Liczenie EV / Kelly...";
-  try {
-    state.ev.result = await apiFetch("/api/price", {
-      method: "POST",
-      body: JSON.stringify({
-        match_id: state.ev.matchId,
-        market: state.ev.market,
-        side: state.ev.side,
-        line: state.ev.market === "ou" ? state.ev.line : null,
-        odds,
-        devig: state.ev.devig || null,
-        tax_rate: state.ev.taxRate,
-        bankroll: state.ev.bankroll,
-        shrink_mode: state.ev.shrinkMode,
-        market_anchor_ml_odds: anchorMl,
-        super_przewaga: state.ev.market === "ml" && state.ev.superPrzewaga,
-        home_absent: state.ev.homeAbsent,
-        away_absent: state.ev.awayAbsent,
-        allow_top1_opposite_stack: state.ev.allowStack,
-        ai_mode: state.ev.useAi ? "full" : "off",
-      }),
-    });
-    document.getElementById("ev-results-wrap").innerHTML = renderEvResultsHtml();
-    wireEvLogButtons();
-  } catch (err) {
-    showToast(err.message, true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "Wyceniaj EV i stawkę RD-Kelly";
-  }
-}
-
-function renderEvResultsHtml() {
-  const r = state.ev.result;
-  if (!r) return "";
-
-  const allFlags = new Set();
-  (r.selections || []).forEach((s) => (s.flags || []).forEach((f) => allFlags.add(f)));
-  const headerTag =
-    r.devig_method === "single_quote"
-      ? "1-KURS (BEZ DEVIG)"
-      : `${esc(String(r.devig_method || "").toUpperCase())} · Vig ${r.vig_pct}%`;
-  const srcPill = r.market_anchored
-    ? `⚓ Market-1C`
-    : r.model_weight != null
-    ? `⚖️ Shrink w=${r.model_weight}`
-    : r.ai_applied
-    ? "✦ AI + 1C"
-    : "Surowa 1C";
-
-  return `
-    <div class="card">
-      <div class="card-header">
-        <h2 class="card-title">Wynik Wyceny (${headerTag})</h2>
-        <span class="ai-src-pill ${r.ai_applied || r.market_anchored ? "is-ai" : ""}">${srcPill}</span>
-      </div>
-      <div class="muted-xs" style="margin-bottom:8px;">Podatek ${Math.round(r.tax_rate * 100)}% · RD ${num(r.rd_sum, 0)} · Ekspozycja ${r.existing_match_exposure_pct}% / ${r.per_match_cap_pct}%</div>
-
-      ${[...allFlags]
-        .filter((f) => !f.startsWith("BAYESIAN_SHRINK") && !f.startsWith("MARKET_IMPLIED") && f !== "SUPER_PRZEWAGA_2_0" && f !== "AI_ADJUSTED")
-        .map(
-          (f) =>
-            `<div class="alert-box ${f.includes("EV>25%") || f.includes("HOLD_CHECK_LINEUPS") || f.includes("HIGH_WIN_TAX") ? "danger" : "warn"}" style="margin-bottom:8px;">⚠️ ${
-              f === "HOLD_CHECK_LINEUPS"
-                ? "HOLD: EV > 15% — sprawdź wyjściowe szóstki/absencje zanim zagrasz (stawka wstrzymana dla bezpieczeństwa)"
-                : esc(f)
-            }</div>`
-        )
-        .join("")}
-
-      <div class="detail-stack">
-        ${r.selections
-          .map(
-            (s, idx) => `
-          <div class="ev-sel-card action-${esc(s.action)}">
-            <div class="ev-sel-top">
-              <span class="ev-sel-name">${esc(s.selection)} · kurs ${num(s.odds_raw)} <span class="muted-xs">(eff ${num(s.odds_eff)})</span></span>
-              <span class="action-badge ${esc(s.action)}">${esc(s.action)}</span>
-            </div>
-            <div class="ev-metrics-grid">
-              <div class="ev-m-cell">
-                <div class="ev-m-lbl">Model / Min Kurs</div>
-                <div class="ev-m-val">${pct(s.p_model)} / ${s.min_odds != null ? `@${num(s.min_odds)}` : num(s.fair_odds)}</div>
-              </div>
-              <div class="ev-m-cell">
-                <div class="ev-m-lbl">EV (po podatku)</div>
-                <div class="ev-m-val ${s.ev_pct > 0 ? "pos" : "neg"}">${s.ev_pct >= 0 ? "+" : ""}${num(s.ev_pct)}%</div>
-              </div>
-              <div class="ev-m-cell">
-                <div class="ev-m-lbl">Edge vs Mkt</div>
-                <div class="ev-m-val ${(s.edge_vs_mkt_pp ?? 0) > 0 ? "pos" : (s.edge_vs_mkt_pp ?? 0) < 0 ? "neg" : ""}">${s.edge_vs_mkt_pp != null ? `${s.edge_vs_mkt_pp >= 0 ? "+" : ""}${num(s.edge_vs_mkt_pp)} pp` : "—"}</div>
-              </div>
-              <div class="ev-m-cell">
-                <div class="ev-m-lbl">RD-Kelly %</div>
-                <div class="ev-m-val">${num(s.stake_pct)}%</div>
-              </div>
-              <div class="ev-m-cell">
-                <div class="ev-m-lbl">Stawka (j.)</div>
-                <div class="ev-m-val">${num(s.stake_units)} j.${s.split_coupons > 1 ? ` (÷${s.split_coupons})` : ""}</div>
-              </div>
-              <div class="ev-m-cell">
-                <div class="ev-m-lbl">Mkt Devig</div>
-                <div class="ev-m-val">${s.p_market_devig != null ? pct(s.p_market_devig) : "1-kurs"}</div>
-              </div>
-            </div>
-            ${
-              s.sp_comparison
-                ? `<div class="sp-cmp-strip">
-                     Porównanie netto PL: <strong>Betclic 0%: ${s.sp_comparison.ev_betclic_0_pct >= 0 ? "+" : ""}${num(s.sp_comparison.ev_betclic_0_pct)}%</strong> ·
-                     6%: ${s.sp_comparison.ev_betclic_6_pct >= 0 ? "+" : ""}${num(s.sp_comparison.ev_betclic_6_pct)}% ·
-                     Superbet 12%+SP: ${s.sp_comparison.ev_superbet_12_sp_pct >= 0 ? "+" : ""}${num(s.sp_comparison.ev_superbet_12_sp_pct)}%
-                   </div>`
-                : ""
-            }
-            <div style="display:grid; grid-template-columns:1.35fr 1fr; gap:6px;">
-              <button class="btn-secondary btn-log-selection" data-sel-idx="${idx}" style="padding:9px 10px; font-size:12px;">
-                + Zaksięguj (${s.stake_units > 0 ? `${num(s.stake_units)} j.` : "własna"})
-              </button>
-              <button class="btn-secondary btn-add-ako" data-sel-idx="${idx}" style="padding:9px 10px; font-size:12px;">
-                + Do AKO 0%
-              </button>
-            </div>
-          </div>
-        `
-          )
-          .join("")}
-      </div>
-    </div>
-  `;
-}
-
-function renderAkoBuilderHtml() {
-  const legs = state.ako.legs || [];
-  const entries = state.bootstrap?.ledger_entries || [];
-  const akoStaked = entries.filter((e) => e.market === "ako").reduce((a, b) => a + Number(b.stake_units || 0), 0);
-  const totStaked = entries.reduce((a, b) => a + Number(b.stake_units || 0), 0);
-  const akoSharePct = totStaked > 0 ? (100.0 * akoStaked) / totStaked : 0;
-
-  let resHtml = "";
-  const r = state.ako.result;
-  if (r) {
-    resHtml = `
-      <div class="card">
-        <div class="card-header">
-          <h2 class="card-title">Wynik AKO (${esc(r.promo_label)})</h2>
-          <span class="action-badge ${esc(r.action)}">${esc(r.action)}</span>
-        </div>
-        ${(r.flags || [])
-          .map(
-            (f) =>
-              `<div class="alert-box ${f.includes("BLOCKED") || f.includes("NEGATIVE_EV") || f.includes("HIGH_WIN") ? "danger" : "warn"}" style="margin-bottom:8px;">⚠️ ${esc(f)}</div>`
-          )
-          .join("")}
-        <div class="ev-metrics-grid">
-          <div class="ev-m-cell">
-            <div class="ev-m-lbl">Szansa / Fair</div>
-            <div class="ev-m-val">${pct(r.p_ako)} / ${num(r.fair_odds_ako)}</div>
-          </div>
-          <div class="ev-m-cell">
-            <div class="ev-m-lbl">Kurs / Eff</div>
-            <div class="ev-m-val">${num(r.odds_raw_ako)} / ${num(r.odds_eff_ako)}</div>
-          </div>
-          <div class="ev-m-cell">
-            <div class="ev-m-lbl">EV AKO</div>
-            <div class="ev-m-val ${r.ev_ako_pct > 0 ? "pos" : "neg"}">${r.ev_ako_pct >= 0 ? "+" : ""}${num(r.ev_ako_pct)}%</div>
-          </div>
-          <div class="ev-m-cell">
-            <div class="ev-m-lbl">vs Single 12%</div>
-            <div class="ev-m-val">${r.avg_single_ev12_pct >= 0 ? "+" : ""}${num(r.avg_single_ev12_pct)}%</div>
-          </div>
-          <div class="ev-m-cell">
-            <div class="ev-m-lbl">Bezpieczny Kelly</div>
-            <div class="ev-m-val">${num(r.stake_pct)}% (${num(r.stake_units)} j.)</div>
-          </div>
-          <div class="ev-m-cell">
-            <div class="ev-m-lbl">Log-Growth</div>
-            <div class="ev-m-val">${num(r.expected_log_growth_bps, 1)} bps</div>
-          </div>
-        </div>
-        ${
-          state.bootstrap.health?.static_mode
-            ? `<button id="btn-ako-log" class="btn-cyan" style="margin-top:10px; width:100%;">+ Zaksięguj kupon AKO w Dzienniku (${r.stake_units > 0 ? `${num(r.stake_units)} j.` : "1.00 j."})</button>`
-            : ""
-        }
-      </div>
-    `;
-  }
-
-  return `
-    <div class="card">
-      <div class="card-header">
-        <h2 class="card-title">Bezpieczny Kreator AKO 0%</h2>
-        <span class="card-meta">Udział AKO (Betclic 2.0): ${num(akoSharePct, 0)}% / 50%</span>
-      </div>
-      <div class="detail-stack">
-        <div class="form-group">
-          <label class="field-label">Reguła promocji PL</label>
-          <select id="ako-promo-select">
-            ${Object.entries(AKO_PROMO_PRESETS)
-              .map(
-                ([k, v]) =>
-                  `<option value="${esc(k)}" ${state.ako.promoPreset === k ? "selected" : ""}>${esc(v.label)}</option>`
-              )
-              .join("")}
-          </select>
-        </div>
-
-        ${
-          legs.length === 0
-            ? `<div class="empty-state" style="padding:18px 12px;">Koszyk AKO jest pusty.<br/>Wyceń mecze w zakładce <strong>Wycena EV 2.0</strong> (najlepiej z <strong>Bayesian Shrink</strong>!) i kliknij <strong>„+ Do AKO 0%”</strong> na 2–3 niezależnych meczach.</div>`
-            : `<div class="detail-stack" style="gap:8px;">
-                ${legs
-                  .map(
-                    (l, idx) => `
-                  <div class="ako-leg-row">
-                    <div>
-                      <div style="font-size:12.5px; font-weight:700;">${esc(l.short_match)} · ${esc(l.market.toUpperCase())}: ${esc(l.selection)}</div>
-                      <div class="muted-xs">p=${pct(l.p_model)} · kurs <strong>@${num(l.odds_raw)}</strong> · EV₀% ${(l.p_model * l.odds_raw - 1) >= 0 ? "+" : ""}${((l.p_model * l.odds_raw - 1) * 100).toFixed(1)}%</div>
-                    </div>
-                    <button class="mini-chip btn-ako-rem" data-ako-idx="${idx}">✕</button>
-                  </div>`
-                  )
-                  .join("")}
-              </div>
-              <div style="display:grid; grid-template-columns:1fr 1.6fr; gap:8px;">
-                <button id="btn-ako-clear" class="btn-secondary">Wyczyść</button>
-                <button id="btn-ako-calc" class="btn-cyan">Policz EV AKO & Kelly</button>
-              </div>`
-        }
-      </div>
-    </div>
-    ${resHtml}
-  `;
-}
-
-function wireAkoBuilderEvents() {
-  document.getElementById("ako-promo-select")?.addEventListener("change", (ev) => {
-    state.ako.promoPreset = ev.target.value;
-    state.ako.result = null;
-    renderEvView();
-  });
-  document.querySelectorAll(".btn-ako-rem").forEach((b) => {
-    b.addEventListener("click", () => {
-      state.ako.legs.splice(Number(b.dataset.akoIdx), 1);
-      state.ako.result = null;
-      renderEvView();
-    });
-  });
-  document.getElementById("btn-ako-clear")?.addEventListener("click", () => {
-    state.ako.legs = [];
-    state.ako.result = null;
-    renderEvView();
-  });
-  document.getElementById("btn-ako-calc")?.addEventListener("click", async () => {
-    if (state.ako.legs.length < 2) {
-      showToast("Dodaj co najmniej 2 zdarzenia z różnych meczów", true);
-      return;
-    }
-    try {
-      state.ako.result = await apiFetch("/api/ako", {
-        method: "POST",
-        body: JSON.stringify({
-          legs: state.ako.legs,
-          promo_preset: state.ako.promoPreset,
-          bankroll: state.ev.bankroll,
-          kelly_frac: 0.25,
-        }),
-      });
-      renderEvView();
-    } catch (err) {
-      showToast(err.message, true);
-    }
-  });
-  document.getElementById("btn-ako-log")?.addEventListener("click", async () => {
-    if (!staticEngine || !state.ako.result) return;
-    try {
-      const res = staticEngine.logAkoBet({
-        legs: state.ako.legs,
-        promo_preset: state.ako.promoPreset,
-        bankroll: state.ev.bankroll,
-        stake_units: state.ako.result.stake_units > 0 ? state.ako.result.stake_units : 1.0,
-      });
-      state.ako.legs = [];
-      state.ako.result = null;
-      showToast(`Zaksięgowano kupon ${res.entry.bet_id}`);
-      await loadBootstrap(true);
-    } catch (err) {
-      showToast(err.message, true);
-    }
-  });
-}
-
-function wireEvLogButtons() {
-  document.querySelectorAll(".btn-add-ako").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const r = state.ev.result;
-      if (!r) return;
-      const sel = r.selections[Number(btn.dataset.selIdx)];
-      if (state.ako.legs.some((l) => l.match_id === r.match_id)) {
-        showToast("Ten mecz jest już na kuponie AKO (zakaz korelacji!)", true);
-        return;
-      }
-      const mObj = (state.bootstrap?.matches || []).find((x) => x.match_id === r.match_id);
-      state.ako.legs.push({
-        match_id: r.match_id,
-        short_match: `${shortTeam(r.home_team)}–${shortTeam(r.away_team)}`,
-        date: mObj?.date || "",
-        market: r.market,
-        selection: sel.selection,
-        line: r.line,
-        odds_raw: sel.odds_raw,
-        p_model: sel.p_model,
-        rd_sum: r.rd_sum || 102,
-        label: `${shortTeam(r.home_team)} vs ${shortTeam(r.away_team)} (${sel.selection})`,
-      });
-      state.ako.result = null;
-      showToast(`Dodano do AKO (${state.ako.legs.length} zd.)`);
-      renderEvView();
-    });
-  });
-
-  document.querySelectorAll(".btn-log-selection").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const r = state.ev.result;
-      if (!r) return;
-      const sel = r.selections[Number(btn.dataset.selIdx)];
-      state.pendingLogBet = {
-        match_id: r.match_id,
-        home_team: r.home_team,
-        away_team: r.away_team,
-        market: r.market,
-        selection: sel.selection,
-        odds_taken: sel.odds_raw,
-        odds_eff: sel.odds_eff,
-        p_model: sel.p_model,
-        ev_pct: sel.ev_pct,
-        edge_vs_devig: sel.edge_vs_mkt_pp != null ? sel.edge_vs_mkt_pp / 100.0 : null,
-        line: r.line,
-        tax_rate: r.tax_rate,
-        bankroll_at_bet: state.ev.bankroll,
-        suggested_stake: sel.stake_units > 0 ? sel.stake_units : 1.0,
-        home_absent: [...state.ev.homeAbsent],
-        away_absent: [...state.ev.awayAbsent],
-        allow_top1_opposite_stack: state.ev.allowStack,
-      };
-      document.getElementById("logbet-desc").textContent = `${shortTeam(r.home_team)} vs ${shortTeam(r.away_team)}`;
-      document.getElementById("logbet-summary-box").innerHTML = `
-        <div>Rynek: <strong>${esc(r.market.toUpperCase())}</strong> · Typ: <strong>${esc(sel.selection)}</strong></div>
-        <div>Kurs: <strong>${num(sel.odds_raw)}</strong> → Eff: <strong>${num(sel.odds_eff)}</strong> (podatek ${Math.round(r.tax_rate * 100)}%)</div>
-        <div>Model: <strong>${pct(sel.p_model)}</strong> · EV: <strong>${sel.ev_pct >= 0 ? "+" : ""}${num(sel.ev_pct)}%</strong></div>
-      `;
-      document.getElementById("logbet-stake").value = state.pendingLogBet.suggested_stake;
-      openModal("modal-log-bet");
-    });
-  });
-}
-
-async function confirmLogBet() {
-  const b = state.pendingLogBet;
-  if (!b) return;
-  const stake = Number(document.getElementById("logbet-stake").value);
-  const bookmaker = document.getElementById("logbet-book").value.trim() || "PL_Book";
-  if (!Number.isFinite(stake) || stake <= 0) {
-    showToast("Podaj poprawną stawkę > 0", true);
-    return;
-  }
-  const btn = document.getElementById("btn-logbet-confirm");
-  btn.disabled = true;
-  try {
-    const res = await apiFetch("/api/bets", {
-      method: "POST",
-      body: JSON.stringify({
-        match_id: b.match_id,
-        market: b.market,
-        selection: b.selection,
-        odds_taken: b.odds_taken,
-        stake_units: stake,
-        p_model: b.p_model,
-        line: b.line,
-        bankroll_at_bet: b.bankroll_at_bet,
-        tax_rate: b.tax_rate,
-        bookmaker,
-        edge_vs_devig: b.edge_vs_devig,
-        home_absent: b.home_absent,
-        away_absent: b.away_absent,
-        allow_top1_opposite_stack: b.allow_top1_opposite_stack,
-        ai_mode: state.ev.useAi ? "full" : "off",
-      }),
-    });
-    closeModal("modal-log-bet");
-    if (res.warnings?.length) {
-      showToast(res.warnings[0], true);
-    } else {
-      showToast(`Zaksięgowano ${res.entry.bet_id}`);
-    }
-    await loadBootstrap(true);
-  } catch (err) {
-    showToast(err.message, true);
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-// ── Screen 5: Bet Ledger & CLV Tracker ──────────────────────────────────────
-
-function renderEquitySvg(entries) {
-  const settled = [...entries].reverse().filter((e) => ["won", "lost", "void"].includes(e.status));
-  if (settled.length < 2) return "";
-  let cum = 0;
-  const pts = [0];
-  for (const e of settled) {
-    cum += Number(e.pnl_units || 0);
-    pts.push(cum);
-  }
-  const minV = Math.min(...pts, 0);
-  const maxV = Math.max(...pts, 0.5);
-  const span = maxV - minV || 1;
-  const W = 320;
-  const H = 86;
-  const coords = pts.map((v, i) => {
-    const x = (i / (pts.length - 1)) * (W - 12) + 6;
-    const y = H - 8 - ((v - minV) / span) * (H - 16);
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  });
-  const zeroY = (H - 8 - ((0 - minV) / span) * (H - 16)).toFixed(1);
-  const color = cum >= 0 ? "#10B981" : "#FB7185";
-  return `
-    <div class="card">
-      <div class="card-header">
-        <h2 class="card-title">Krzywa PnL (rozliczone zakłady)</h2>
-        <span class="card-meta" style="color:${color}">${cum >= 0 ? "+" : ""}${cum.toFixed(2)} j.</span>
-      </div>
-      <svg viewBox="0 0 ${W} ${H}" width="100%" height="86" style="display:block">
-        <line x1="6" y1="${zeroY}" x2="${W - 6}" y2="${zeroY}" stroke="#24324A" stroke-dasharray="4 4" stroke-width="1"/>
-        <polyline fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="${coords.join(" ")}"/>
-      </svg>
-    </div>
-  `;
-}
-
 // ── Ty vs Model AI (1-Tap Typer persisted in localStorage) ──────────────────
 
 function getTyperStorageKey() {
@@ -4056,7 +2891,7 @@ function loadTyperPicks() {
     const raw = localStorage.getItem(getTyperStorageKey());
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -4283,17 +3118,18 @@ function renderLedgerView() {
   });
 
   el.querySelectorAll("[data-open-match]").forEach((row) => {
-    row.addEventListener("click", () => openMatchDetail(row.dataset.openMatch));
+    bindCardActivation(row, () => openMatchDetail(row.dataset.openMatch));
   });
 
   document.getElementById("btn-typer-export")?.addEventListener("click", () => {
-    const blob = new Blob([JSON.stringify({ picks: loadTyperPicks(), exported_at: new Date().toISOString() }, null, 2)], {
+    const blob = new Blob([JSON.stringify({ picks: loadTyperPicks(), league: state.activeLeague, exported_at: new Date().toISOString() }, null, 2)], {
       type: "application/json",
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `plusliga_typer_${new Date().toISOString().slice(0, 10)}.json`;
+    const prefix = state.activeLeague === "IT_M" ? "superlega" : "plusliga";
+    a.download = `${prefix}_typer_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     showToast("Wyeksportowano typy JSON");
@@ -4308,270 +3144,44 @@ function renderLedgerView() {
     if (!file) return;
     try {
       const data = JSON.parse(await file.text());
-      const incoming = data?.picks && typeof data.picks === "object" ? data.picks : data;
-      const merged = { ...loadTyperPicks(), ...incoming };
-      saveTyperPicksMap(merged);
-      renderLedgerView();
-      showToast(`Zaimportowano ${Object.keys(incoming).length} typów`);
-    } catch {
-      showToast("Nieprawidłowy plik JSON", true);
-    }
-  });
-}
-
-function _legacyRenderLedgerViewUnused() {
-  const rep = state.bootstrap.ledger_report || {};
-  const ov = rep.overall || {};
-  const entries = state.bootstrap.ledger_entries || [];
-
-  const filtered = entries.filter((e) => {
-    if (state.ledgerFilter === "open") return e.status === "open";
-    if (state.ledgerFilter === "settled") return e.status !== "open";
-    return true;
-  });
-
-  const settledCntTotal = Object.keys(state.bootstrap.settled_results || {}).length;
-  const syncTs = state.bootstrap.bundle_generated_at_utc ? formatUtcShort(state.bootstrap.bundle_generated_at_utc) : "live";
-  const el = document.getElementById("ledger-content");
-  el.innerHTML = `
-    <div class="kpi-grid">
-      <div class="kpi-card primary">
-        <div class="kpi-label">Śr. CLV (Główny KPI)</div>
-        <div class="kpi-value" style="color:var(--home)">${ov.mean_clv_pct != null ? `${ov.mean_clv_pct >= 0 ? "+" : ""}${num(ov.mean_clv_pct)}%` : "—"}</div>
-        <div class="kpi-sub">Bicie linii: ${ov.clv_beat_rate_pct != null ? `${num(ov.clv_beat_rate_pct, 0)}%` : "—"} (n=${ov.n_clv || 0})</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">PnL / ROI</div>
-        <div class="kpi-value" style="color:${(ov.pnl_units || 0) >= 0 ? "var(--away)" : "var(--danger)"}">${ov.pnl_units != null ? `${ov.pnl_units >= 0 ? "+" : ""}${num(ov.pnl_units)} j.` : "0.00 j."}</div>
-        <div class="kpi-sub">ROI: ${ov.roi_pct != null ? `${num(ov.roi_pct)}%` : "—"} · Max DD: ${num(ov.max_drawdown_units || 0)} j.</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Expected EV</div>
-        <div class="kpi-value">${ov.expected_ev_pct != null ? `${ov.expected_ev_pct >= 0 ? "+" : ""}${num(ov.expected_ev_pct)}%` : "—"}</div>
-        <div class="kpi-sub">Łącznie zakładów: ${ov.n_bets || 0}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Bankroll (${state.ev.autoBankroll ? "Auto" : "Stały"})</div>
-        <div class="kpi-value">${num(state.ev.bankroll, 1)} j.</div>
-        <div class="kpi-sub">Otwarte: ${rep.n_open || 0} · Rozl.: ${rep.n_settled || 0} · Hit: ${ov.hit_rate_pct != null ? `${num(ov.hit_rate_pct, 0)}%` : "—"}</div>
-      </div>
-    </div>
-
-    ${renderEquitySvg(entries)}
-
-    ${
-      state.bootstrap.health?.static_mode
-        ? `<div class="card ledger-tools-card">
-            <div class="ledger-tools-top">
-              <span class="muted-xs">Sync: <strong>${esc(syncTs)}</strong> · Baza wyników 26/27: <strong>${settledCntTotal}</strong></span>
-              <label class="ledger-auto-br">
-                <input type="checkbox" id="chk-auto-bankroll" ${state.ev.autoBankroll ? "checked" : ""} />
-                <span>Auto-bankroll (+PnL)</span>
-              </label>
-            </div>
-            <div class="ledger-tools-actions">
-              <button id="btn-ledger-export" class="btn-secondary" style="padding:7px 10px; font-size:12px;">⬇ Eksport JSON</button>
-              <button id="btn-ledger-import" class="btn-secondary" style="padding:7px 10px; font-size:12px;">⬆ Import / Scal JSON</button>
-              <input id="inp-ledger-import" type="file" accept="application/json,.json" class="hidden" />
-            </div>
-          </div>`
-        : ""
-    }
-
-    <div style="display:flex; gap:8px; align-items:center;">
-      <div class="segmented-control" style="flex:1">
-        <button class="seg-btn ${state.ledgerFilter === "all" ? "active" : ""}" data-lf="all">Wszystkie (${entries.length})</button>
-        <button class="seg-btn ${state.ledgerFilter === "open" ? "active" : ""}" data-lf="open">Otwarte (${rep.n_open || 0})</button>
-        <button class="seg-btn ${state.ledgerFilter === "settled" ? "active" : ""}" data-lf="settled">Rozliczone (${rep.n_settled || 0})</button>
-      </div>
-      <button id="btn-settle-all" class="btn-cyan-sm" style="height:40px; white-space:nowrap;">Auto-rozlicz</button>
-    </div>
-
-    ${
-      filtered.length === 0
-        ? `<div class="empty-state">Dziennik jest pusty. Możesz zaimportować swoją historię z pliku JSON powyżej.</div>`
-        : `<div class="detail-stack">${filtered
-            .map(
-              (b) => `
-          <div class="bet-card">
-            <div class="ev-sel-top">
-              <div>
-                <div style="font-size:13.5px; font-weight:700">${esc(shortTeam(b.home_team))} vs ${esc(shortTeam(b.away_team))}</div>
-                <div class="muted-xs">${esc(b.date)} · ${esc(b.bookmaker)} · ${esc(String(b.market || "").toUpperCase())}: <strong>${esc(b.selection)}</strong></div>
-              </div>
-              <span class="bet-status ${esc(b.status)}">${esc(b.status)}</span>
-            </div>
-            <div class="ev-metrics-grid">
-              <div class="ev-m-cell">
-                <div class="ev-m-lbl">Kurs / Eff (${Math.round((b.tax_rate || 0) * 100)}%)</div>
-                <div class="ev-m-val">${num(b.odds_taken)} / ${num(b.odds_eff)}</div>
-              </div>
-              <div class="ev-m-cell">
-                <div class="ev-m-lbl">Stawka / EV</div>
-                <div class="ev-m-val">${num(b.stake_units)} j. · ${(b.ev_at_bet * 100).toFixed(1)}%</div>
-              </div>
-              <div class="ev-m-cell">
-                <div class="ev-m-lbl">${b.pnl_units != null ? "PnL" : "CLV"}</div>
-                <div class="ev-m-val ${(b.pnl_units ?? b.clv_odds_pct ?? 0) >= 0 ? "pos" : "neg"}">
-                  ${
-                    b.pnl_units != null
-                      ? `${b.pnl_units >= 0 ? "+" : ""}${num(b.pnl_units)} j.`
-                      : b.clv_odds_pct != null
-                      ? `${b.clv_odds_pct >= 0 ? "+" : ""}${num(b.clv_odds_pct)}%`
-                      : "—"
-                  }
-                </div>
-              </div>
-            </div>
-            ${
-              b.clv_odds_pct == null
-                ? `<button class="btn-secondary btn-open-closing" data-bet-id="${esc(b.bet_id)}" data-bet-desc="${esc(shortTeam(b.home_team))} vs ${esc(shortTeam(b.away_team))} (${esc(b.selection)})" style="padding:8px 10px; font-size:12px;">+ Dodaj kurs zamknięcia (CLV)</button>`
-                : `<div class="muted-xs">CLV: <strong>${b.clv_odds_pct >= 0 ? "+" : ""}${num(b.clv_odds_pct)}%</strong> (p_close=${pct(b.p_close_devig)})</div>`
-            }
-            ${
-              state.bootstrap.health?.static_mode
-                ? `<div style="display:grid; grid-template-columns:${b.status === "open" ? "repeat(4,1fr)" : "1fr"}; gap:6px;">
-                     ${
-                       b.status === "open"
-                         ? `<button class="btn-secondary btn-static-settle" data-bet-id="${esc(b.bet_id)}" data-outcome="won" style="padding:7px; font-size:11.5px; color:var(--away)">✓ Wygr.</button>
-                            <button class="btn-secondary btn-static-settle" data-bet-id="${esc(b.bet_id)}" data-outcome="lost" style="padding:7px; font-size:11.5px; color:var(--danger)">✕ Przegr.</button>
-                            <button class="btn-secondary btn-static-settle" data-bet-id="${esc(b.bet_id)}" data-outcome="void" style="padding:7px; font-size:11.5px;">↺ Zwrot</button>`
-                         : ""
-                     }
-                     <button class="btn-secondary btn-static-delete" data-bet-id="${esc(b.bet_id)}" style="padding:7px; font-size:11.5px; color:var(--muted);">🗑 Usuń</button>
-                   </div>`
-                : ""
-            }
-          </div>
-        `
-            )
-            .join("")}</div>`
-    }
-  `;
-
-  el.querySelectorAll(".btn-static-settle").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (!staticEngine) return;
-      staticEngine.settleManual(btn.dataset.betId, btn.dataset.outcome);
-      showToast("Zakład rozliczony w dzienniku telefonu");
-      await loadBootstrap(true);
-    });
-  });
-
-  el.querySelectorAll(".btn-static-delete").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (!staticEngine) return;
-      if (!window.confirm("Usunąć ten wpis z dziennika telefonu?")) return;
-      try {
-        staticEngine.deleteBet(btn.dataset.betId);
-        showToast("Usunięto wpis z dziennika");
-        await loadBootstrap(true);
-      } catch (err) {
-        showToast(err.message, true);
+      const incoming = data?.picks && typeof data.picks === "object" && !Array.isArray(data.picks) ? data.picks : data;
+      if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
+        throw new Error("invalid");
       }
-    });
-  });
-
-  document.getElementById("chk-auto-bankroll")?.addEventListener("change", (ev) => {
-    state.ev.autoBankroll = Boolean(ev.target.checked);
-    localStorage.setItem("pl_auto_bankroll", state.ev.autoBankroll ? "1" : "0");
-    syncEffectiveBankroll();
-    renderLedgerView();
-    showToast(state.ev.autoBankroll ? `Auto-bankroll aktywny (${num(state.ev.bankroll, 1)} j.)` : "Stały bankroll");
-  });
-
-  document.getElementById("btn-ledger-export")?.addEventListener("click", () => {
-    if (!staticEngine) return;
-    const jsonStr = staticEngine.exportLedgerJson();
-    const blob = new Blob([jsonStr], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `plusliga-dziennik-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast("Wyeksportowano kopię dziennika JSON");
-  });
-
-  document.getElementById("btn-ledger-import")?.addEventListener("click", () => {
-    document.getElementById("inp-ledger-import")?.click();
-  });
-
-  document.getElementById("inp-ledger-import")?.addEventListener("change", async (ev) => {
-    const file = ev.target.files?.[0];
-    if (!file || !staticEngine) return;
-    try {
-      const txt = await file.text();
-      const res = staticEngine.importLedgerJson(txt);
-      showToast(`Scalono kopię: +${res.added} nowych (łącznie ${res.total})`);
-      await loadBootstrap(true);
-    } catch (err) {
-      showToast(err.message || "Błąd importu JSON", true);
+      const VALID_SCORES = new Set(["3:0", "3:1", "3:2", "2:3", "1:3", "0:3"]);
+      const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+      const existing = loadTyperPicks();
+      let importedCount = 0;
+      for (const [mid, item] of Object.entries(incoming).slice(0, 500)) {
+        if (FORBIDDEN_KEYS.has(mid) || typeof mid !== "string" || mid.length > 80) continue;
+        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+        const uScore = String(item.user_score || "").trim();
+        if (!VALID_SCORES.has(uScore)) continue;
+        const mScore = VALID_SCORES.has(String(item.model_score || "").trim()) ? String(item.model_score).trim() : "3:0";
+        existing[mid] = {
+          match_id: mid,
+          date: String(item.date || "").slice(0, 16),
+          home_club_id: String(item.home_club_id || "").slice(0, 64),
+          away_club_id: String(item.away_club_id || "").slice(0, 64),
+          home_team: String(item.home_team || "").slice(0, 80),
+          away_team: String(item.away_team || "").slice(0, 80),
+          user_score: uScore,
+          model_score: mScore,
+          model_p_home: Math.min(0.99, Math.max(0.01, Number(item.model_p_home) || 0.5)),
+          saved_at: String(item.saved_at || new Date().toISOString()).slice(0, 40),
+        };
+        importedCount++;
+      }
+      if (importedCount === 0) throw new Error("empty");
+      saveTyperPicksMap(existing);
+      renderLedgerView();
+      showToast(`Zaimportowano ${importedCount} typów`);
+    } catch {
+      showToast("Nieprawidłowy plik JSON typów", true);
     } finally {
       ev.target.value = "";
     }
   });
-
-  el.querySelectorAll("[data-lf]").forEach((b) => {
-    b.addEventListener("click", () => {
-      state.ledgerFilter = b.dataset.lf;
-      renderLedgerView();
-    });
-  });
-
-  document.getElementById("btn-settle-all")?.addEventListener("click", async () => {
-    try {
-      const res = await apiFetch("/api/bets/settle", { method: "POST" });
-      showToast(`Rozliczono: ${res.settlement.settled_now}, otwarte: ${res.settlement.still_open}`);
-      await loadBootstrap(true);
-    } catch (err) {
-      showToast(err.message, true);
-    }
-  });
-
-  el.querySelectorAll(".btn-open-closing").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.getElementById("closing-bet-id").value = btn.dataset.betId;
-      document.getElementById("closing-bet-desc").textContent = btn.dataset.betDesc;
-      const ownEl = document.getElementById("closing-own-odds");
-      const oppEl = document.getElementById("closing-opp-odds");
-      if (ownEl) ownEl.value = "";
-      if (oppEl) oppEl.value = "";
-      openModal("modal-closing");
-    });
-  });
-}
-
-async function saveClosingOdds() {
-  const betId = document.getElementById("closing-bet-id").value;
-  const ownVal = Number(String(document.getElementById("closing-own-odds")?.value || "").trim().replace(",", "."));
-  const oppRaw = String(document.getElementById("closing-opp-odds")?.value || "").trim().replace(",", ".");
-  if (!Number.isFinite(ownVal) || ownVal <= 1.0) {
-    showToast("Podaj poprawny kurs zamknięcia dla Twojego typu (> 1.00)", true);
-    return;
-  }
-  let oppVal = oppRaw ? Number(oppRaw) : null;
-  if (oppVal !== null && (!Number.isFinite(oppVal) || oppVal <= 1.0)) {
-    showToast("Kurs przeciwny musi być > 1.00 (lub zostaw puste dla szac. 5% marży)", true);
-    return;
-  }
-  if (oppVal === null) {
-    // Estimate opposite side assuming ~5% standard 2-way overround (1/own + 1/opp = 1.05)
-    const impOpp = Math.max(0.02, 1.05 - 1.0 / ownVal);
-    oppVal = Number((1.0 / impOpp).toFixed(3));
-  }
-  const devig = document.getElementById("closing-devig").value;
-  try {
-    const res = await apiFetch(`/api/bets/${encodeURIComponent(betId)}/closing`, {
-      method: "POST",
-      body: JSON.stringify({ closing_odds: [ownVal, oppVal], selection_index: 0, devig_method: devig }),
-    });
-    closeModal("modal-closing");
-    showToast(`CLV zapisany: ${res.entry.clv_odds_pct >= 0 ? "+" : ""}${num(res.entry.clv_odds_pct)}%`);
-    await loadBootstrap(true);
-  } catch (err) {
-    showToast(err.message, true);
-  }
 }
 
 // ── Event Binding & PWA Init ────────────────────────────────────────────────
@@ -4624,7 +3234,7 @@ function initEvents() {
     renderMatchesView();
   });
 
-  document.getElementById("accuracy-trust-strip")?.addEventListener("click", () => {
+  bindCardActivation(document.getElementById("accuracy-trust-strip"), () => {
     state.rankingSubtab = "accuracy";
     setActiveTab("ranking");
   });
@@ -4634,14 +3244,10 @@ function initEvents() {
       const nextLg = btn.dataset.league === "IT_M" ? "IT_M" : "PL_M";
       if (state.activeLeague === nextLg) return;
       state.activeLeague = nextLg;
-      try {
-        localStorage.setItem("vb_active_league", nextLg);
-      } catch {}
+      _safeStorageSet("vb_active_league", nextLg);
       state.detailMatchId = null;
       state.detailData = null;
       state.recaps = null;
-      state.ev.matchId = "";
-      state.ev.result = null;
       state.matchFilter = "all";
       state.matchSearch = "";
       state.matchesMode = "upcoming";
@@ -4667,27 +3273,49 @@ function initEvents() {
     });
   });
 
-  // Match Detail Floating Dock & Shock Sheet removed in v7.12 (guarded safely)
-  document.getElementById("btn-open-shock")?.addEventListener("click", openShockSheet);
-  document.getElementById("btn-detail-to-ev")?.addEventListener("click", () => setActiveTab("matches"));
-  document.getElementById("shock-player-search")?.addEventListener("input", handlePlayerSearchInput);
-  document.getElementById("btn-shock-clear")?.addEventListener("click", () => {
-    state.shockDraft.home = [];
-    state.shockDraft.away = [];
-    state.shockDraft.allowStack = false;
-    const chk = document.getElementById("shock-allow-stack");
-    if (chk) chk.checked = false;
-    renderShockSheetContent();
+  // Delegated CSP-safe crest fallback handler (replaces inline onerror=)
+  document.addEventListener(
+    "error",
+    (ev) => {
+      const img = ev.target;
+      if (!(img instanceof HTMLImageElement)) return;
+      const fb = img.dataset.crestFb;
+      if (!fb) return;
+      img.style.display = "none";
+      if (fb === "badge" && img.nextElementSibling instanceof HTMLElement) {
+        img.nextElementSibling.style.display = "block";
+      }
+    },
+    true
+  );
+
+  // Modal keyboard accessibility: Escape to close + Tab focus trap
+  document.addEventListener("keydown", (ev) => {
+    const openModalEl = document.querySelector(".sheet-overlay:not(.hidden)");
+    if (!openModalEl) return;
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeModal(openModalEl.id);
+      return;
+    }
+    if (ev.key === "Tab") {
+      const focusables = [...openModalEl.querySelectorAll('input:not([type="hidden"]):not([disabled]), button:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])')];
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (ev.shiftKey && document.activeElement === first) {
+        ev.preventDefault();
+        last.focus();
+      } else if (!ev.shiftKey && document.activeElement === last) {
+        ev.preventDefault();
+        first.focus();
+      }
+    }
   });
-  document.getElementById("btn-shock-apply")?.addEventListener("click", applyShockFromSheet);
 
-  // Closing Odds & Log Bet & PIN Modals
-  document.getElementById("btn-closing-save").addEventListener("click", saveClosingOdds);
-  document.getElementById("btn-logbet-confirm").addEventListener("click", confirmLogBet);
-
-  document.getElementById("btn-pin-save").addEventListener("click", async () => {
-    state.pin = document.getElementById("pin-input").value.trim();
-    localStorage.setItem("pl_app_pin", state.pin);
+  document.getElementById("btn-pin-save")?.addEventListener("click", async () => {
+    state.pin = (document.getElementById("pin-input")?.value || "").trim();
+    _safeStorageSet("pl_app_pin", state.pin);
     try {
       await apiFetch("/api/auth/verify", { method: "POST" });
       closeModal("modal-pin");
@@ -4696,9 +3324,9 @@ function initEvents() {
       showToast(err.message, true);
     }
   });
-  document.getElementById("btn-pin-clear").addEventListener("click", () => {
+  document.getElementById("btn-pin-clear")?.addEventListener("click", () => {
     state.pin = "";
-    localStorage.removeItem("pl_app_pin");
+    _safeStorageRemove("pl_app_pin");
     closeModal("modal-pin");
     showToast("Usunięto zapisany PIN");
   });
@@ -4709,12 +3337,19 @@ function initEvents() {
   });
   document.querySelectorAll(".sheet-overlay").forEach((ov) => {
     ov.addEventListener("click", (ev) => {
-      if (ev.target === ov) ov.classList.add("hidden");
+      if (ev.target === ov) closeModal(ov.id);
     });
   });
 
-  // PWA Service Worker & Install Prompt
+  // PWA Service Worker & Auto-Update Notice
   if ("serviceWorker" in navigator) {
+    let swRefreshed = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (swRefreshed) return;
+      swRefreshed = true;
+      showToast("Zainstalowano nową wersję aplikacji — odświeżam...");
+      setTimeout(() => window.location.reload(), 900);
+    });
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
   window.addEventListener("beforeinstallprompt", (ev) => {

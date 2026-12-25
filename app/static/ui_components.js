@@ -7,7 +7,7 @@
    - True 3-Modal Gaussian Density Curve (SVG + 60 FPS ClipPath O/U slider)
    ========================================================================== */
 
-export const ASSET_VERSION = "9.0";
+export const ASSET_VERSION = "10.0";
 
 export const CLUB_BRANDING = {
   pl_m_luk_lublin: {
@@ -375,7 +375,7 @@ export function renderGhostCrest(clubId, teamName = "", side = "home", variant =
   const hasLocalLogo = Boolean(meta.club_id && CLUB_BRANDING[meta.club_id]);
   if (!hasLocalLogo) return "";
   const logoSrc = `/static/logos/${meta.club_id}.png?v=${ASSET_VERSION}`;
-  return `<img class="ghost-crest ${escAttr(side)} ${escAttr(variant)}" src="${escAttr(logoSrc)}" alt="" aria-hidden="true" loading="lazy" decoding="async" onerror="this.style.display='none'" />`;
+  return `<img class="ghost-crest ${escAttr(side)} ${escAttr(variant)}" src="${escAttr(logoSrc)}" alt="" aria-hidden="true" loading="lazy" decoding="async" data-crest-fb="ghost" />`;
 }
 
 /**
@@ -406,8 +406,7 @@ export function renderClubBadge(clubId, teamName = "", size = "md") {
 
   return `
     <span class="club-medallion sz-${size}" style="--club-c:${escAttr(meta.primary)}">
-      <img src="${escAttr(logoSrc)}" alt="${escAttr(meta.short)}" loading="lazy" decoding="async"
-           onerror="this.style.display='none'; this.nextElementSibling.style.display='block';" />
+      <img src="${escAttr(logoSrc)}" alt="${escAttr(meta.short)}" loading="lazy" decoding="async" data-crest-fb="badge" />
       <span class="club-fb-wrap" style="display:none">${fallbackSvg}</span>
     </span>
   `;
@@ -665,8 +664,8 @@ export function updateOuDensityCutLine(cutLine) {
 }
 
 /**
- * 5-Axis Tactical Volleyball Radar SVG (Zero-CDN, Frosted Glass HUD).
- * Axes: Zagrywka, Atak, Blok, Psychika, Przyjęcie (clockwise from top).
+ * 5-Axis Tactical Volleyball Radar SVG (Zero-CDN, DataVolley Net Efficiencies).
+ * Axes: Zagrywka (Net Serve), Atak (Att Perf%), Blok (Blk/set), Psychika (DCO), Przyjęcie (Net Rec).
  */
 export function renderTacticalRadarSvg(m, hShort, aShort) {
   const hp = m.home_profile || {};
@@ -676,43 +675,68 @@ export function renderTacticalRadarSvg(m, hShort, aShort) {
   const s9 = m.stage9_consensus || {};
   const sp = s9.exact_specialist || {};
   const vx = s9.vortex || {};
+  const isIt = String(m.match_id || "").startsWith("IT_M_");
+
+  const hasBoxH = hb.aces_per_set != null && hb.att_perf_pct != null && hb.blk_per_set != null;
+  const hasBoxA = ab.aces_per_set != null && ab.att_perf_pct != null && ab.blk_per_set != null;
+  if (!hasBoxH && !hasBoxA && sp.home_kappa_close == null) {
+    return `<div class="muted-xs" style="padding:12px 4px; text-align:center;">Brak zweryfikowanych danych boxscore (DataVolley) dla obu zespołów — radar taktyczny wymaga aktualnych statystyk meczowych.</div>`;
+  }
 
   const clampScore = (val, lo, hi) => {
     const t = (Number(val) - lo) / Math.max(hi - lo, 1e-6);
     return Math.round(Math.max(18, Math.min(96, 18 + t * 78)));
   };
 
-  const rBaseH = clampScore(m.home_rating ?? 1500, 1280, 1780);
-  const rBaseA = clampScore(m.away_rating ?? 1500, 1280, 1780);
+  // True DataVolley Net Serve = Aces/set - 0.045 * ServeErr% (penalizes reckless errors)
+  const netServe = (b) =>
+    b.aces_per_set != null
+      ? Number(b.aces_per_set) - 0.045 * Number(b.serve_err_pct ?? 18.5)
+      : null;
+  const nsH = netServe(hb);
+  const nsA = netServe(ab);
+  const serveLo = isIt ? -0.20 : -0.10;
+  const serveHi = isIt ? 1.45 : 1.25;
+  const serveH = nsH != null ? clampScore(nsH, serveLo, serveHi) : 50;
+  const serveA = nsA != null ? clampScore(nsA, serveLo, serveHi) : 50;
 
-  const serveH = hb.aces_per_set != null ? clampScore(hb.aces_per_set, 0.55, 2.05) : rBaseH;
-  const serveA = ab.aces_per_set != null ? clampScore(ab.aces_per_set, 0.55, 2.05) : rBaseA;
+  // Attack efficiency (per-league calibrated range)
+  const attLo = isIt ? 43.5 : 44.0;
+  const attHi = isIt ? 57.5 : 56.5;
+  const attH = hb.att_perf_pct != null ? clampScore(hb.att_perf_pct, attLo, attHi) : 50;
+  const attA = ab.att_perf_pct != null ? clampScore(ab.att_perf_pct, attLo, attHi) : 50;
 
-  const attH = hb.att_perf_pct != null ? clampScore(hb.att_perf_pct, 39, 56) : rBaseH;
-  const attA = ab.att_perf_pct != null ? clampScore(ab.att_perf_pct, 39, 56) : rBaseA;
+  // Block points / set
+  const blkH = hb.blk_per_set != null ? clampScore(hb.blk_per_set, 1.55, 2.95) : 50;
+  const blkA = ab.blk_per_set != null ? clampScore(ab.blk_per_set, 1.55, 2.95) : 50;
 
-  const blkH = hb.blk_per_set != null ? clampScore(hb.blk_per_set, 1.25, 3.15) : rBaseH;
-  const blkA = ab.blk_per_set != null ? clampScore(ab.blk_per_set, 1.25, 3.15) : rBaseA;
-
+  // Set Psychology (Deuce-Collapse Oscillator)
   const psychRawH =
     (Number(sp.home_kappa_close || 0) + Number(sp.home_rho_res || 0) + Number(sp.home_tau_tb || 0)) / 3;
   const psychRawA =
     (Number(sp.away_kappa_close || 0) + Number(sp.away_rho_res || 0) + Number(sp.away_tau_tb || 0)) / 3;
-  const psychH = sp.home_kappa_close != null ? clampScore(psychRawH, -0.35, 0.35) : rBaseH;
-  const psychA = sp.away_kappa_close != null ? clampScore(psychRawA, -0.35, 0.35) : rBaseA;
+  const psychH = sp.home_kappa_close != null ? clampScore(psychRawH, -0.35, 0.35) : 50;
+  const psychA = sp.away_kappa_close != null ? clampScore(psychRawA, -0.35, 0.35) : 50;
 
+  // True DataVolley Net Reception = 0.65 * Pos% + 0.35 * (2 * Perf%)
+  const netRec = (b) =>
+    b.rec_pos_pct != null
+      ? 0.65 * Number(b.rec_pos_pct) + 0.35 * (2.0 * Number(b.rec_perf_pct ?? Number(b.rec_pos_pct) * 0.42))
+      : null;
+  const nrH = netRec(hb);
+  const nrA = netRec(ab);
   const recH =
-    hb.rec_pos_pct != null
-      ? clampScore(hb.rec_pos_pct, 41, 61)
+    nrH != null
+      ? clampScore(nrH, 34, 56)
       : vx.p_so_home != null
       ? clampScore(vx.p_so_home, 0.58, 0.72)
-      : rBaseH;
+      : 50;
   const recA =
-    ab.rec_pos_pct != null
-      ? clampScore(ab.rec_pos_pct, 41, 61)
+    nrA != null
+      ? clampScore(nrA, 34, 56)
       : vx.p_so_away != null
       ? clampScore(vx.p_so_away, 0.58, 0.72)
-      : rBaseA;
+      : 50;
 
   const axes = [
     { key: "Zagrywka", h: serveH, a: serveA },

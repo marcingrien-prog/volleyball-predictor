@@ -184,7 +184,7 @@ def run_it_m_live_update(
         cfg.glicko2,
         segment_overrides=cfg.segment_glicko_overrides,
     )
-    _, g_sched = g_engine.run_causal(played, sched)
+    g_played, g_sched = g_engine.run_causal(played, sched)
 
     # 3. Causal avg_pts_per_set_ewma on IT_M
     _, s_pps = compute_pl_m_causal_pps_ewma(played, sched)
@@ -376,4 +376,6 @@ def run_it_m_live_update(
         "audit": audit_entry,
         "upcoming": upcoming_df,
         "ratings": ratings_df,
+        "played": played,
+        "played_glicko": g_played,
     }

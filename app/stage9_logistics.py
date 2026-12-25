@@ -63,14 +63,30 @@ class PlusLigaTravelLogistics:
                     return float(hv["lat"]), float(hv["lon"])
         return float(info["lat"]), float(info["lon"])
 
-    def get_club_capacity(self, club_id: str) -> Optional[int]:
+    def get_club_capacity(self, club_id: str, venue_name: Optional[str] = None) -> Optional[int]:
         info = self.clubs.get(club_id)
-        return int(info["capacity"]) if info and info.get("capacity") is not None else None
+        if not info:
+            return None
+        if venue_name:
+            sec = info.get("secondary_arena")
+            if isinstance(sec, dict) and sec.get("arena_name") and sec.get("capacity"):
+                if str(sec["arena_name"]).lower() in str(venue_name).lower():
+                    return int(sec["capacity"])
+        return int(info["capacity"]) if info.get("capacity") is not None else None
+
+    def get_club_altitude(self, club_id: str) -> float:
+        info = self.clubs.get(club_id)
+        if not info or info.get("altitude_m") is None:
+            return 100.0
+        try:
+            return float(info["altitude_m"])
+        except (TypeError, ValueError):
+            return 100.0
 
     def domestic_travel(
         self, from_club_id: str, to_club_id: str, season: Optional[str] = None
     ) -> Dict[str, float]:
-        """Return great_circle_km, est_road_km, est_coach_hours between two PlusLiga clubs."""
+        """Return great_circle_km, est_road_km, est_travel_hours (coach or high-speed rail/flight >550km)."""
         if from_club_id == to_club_id:
             return {"great_circle_km": 0.0, "est_road_km": 0.0, "est_travel_hours": 0.0}
         c1 = self.get_club_coords(from_club_id, season=season)
@@ -79,7 +95,16 @@ class PlusLigaTravelLogistics:
             return {"great_circle_km": float("nan"), "est_road_km": float("nan"), "est_travel_hours": float("nan")}
         gc = haversine_km(c1[0], c1[1], c2[0], c2[1])
         road_km = gc * self.road_circuity
-        hours = (road_km / self.coach_speed) + self.coach_buffer_h if road_km > 5.0 else 0.25
+        if road_km <= 5.0:
+            hours = 0.25
+        else:
+            coach_h = (road_km / self.coach_speed) + self.coach_buffer_h
+            # For long domestic corridors (>550 km), Italian Frecciarossa / domestic flights cap transit time
+            if road_km > 550.0:
+                rail_h = (road_km / 145.0) + 1.25
+                hours = min(coach_h, rail_h)
+            else:
+                hours = coach_h
         return {
             "great_circle_km": round(gc, 1),
             "est_road_km": round(road_km, 1),

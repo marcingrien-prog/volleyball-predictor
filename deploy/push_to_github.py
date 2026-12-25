@@ -27,6 +27,7 @@ EXPLICIT_FILES = [
     ".gitignore",
     ".github/workflows/daily_plusliga_sync.yml",
     ".github/workflows/ai_match_intelligence.yml",
+    ".github/workflows/ci.yml",
     "requirements-prod.txt",
     "DEPLOY_ANDROID_GUIDE.md",
     "data_clean/matches_clean.parquet",
@@ -36,6 +37,11 @@ EXPLICIT_FILES = [
     "outputs/stage3/stage3_candidate_manifest.json",
     "outputs/stage3/qa_audit_stage3_results.json",
     "outputs/stage3/stage3_full_metrics.json",
+    "tests/test_stage4_app.py",
+    "tests/test_stage5_ai_analyzer.py",
+    "tests/test_stage6_modernization.py",
+    "tests/test_stage11_thinking_models.py",
+    "tests/test_stage12_v10_audit.py",
 ]
 
 EXPLICIT_DIRS = [
@@ -61,7 +67,7 @@ def collect_files() -> List[Tuple[str, Path]]:
             if "__pycache__" in p.parts or p.suffix in (".pyc", ".pyo"):
                 continue
             rel_posix = p.relative_to(PROJECT_ROOT).as_posix()
-            if rel_posix == "app/static/bundle.json":
+            if rel_posix in ("app/static/bundle.json", "app/static/bundle_it_m.json"):
                 continue
             files[rel_posix] = p
 

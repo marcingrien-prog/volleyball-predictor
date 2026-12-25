@@ -1,0 +1,48 @@
+name: CI — Pytest & Python-JS Parity
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements-prod.txt"
+
+      - name: Set up Node.js 20 (for Python <-> JS StaticEngine parity test)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Python dependencies + pytest
+        run: |
+          pip install -r requirements-prod.txt
+          pip install pytest httpx
+
+      - name: Verify JS ESM syntax (app.js, static_engine.js, ui_components.js, sw.js)
+        run: |
+          node --check app/static/static_engine.js
+          node --check app/static/ui_components.js
+          node --check app/static/app.js
+          node --check app/static/sw.js
+
+      - name: Run full Pytest suite (Stage 4-12 + Python-JS Parity)
+        run: |
+          pytest tests/test_stage4_app.py tests/test_stage5_ai_analyzer.py tests/test_stage6_modernization.py tests/test_stage11_thinking_models.py tests/test_stage12_v10_audit.py -v

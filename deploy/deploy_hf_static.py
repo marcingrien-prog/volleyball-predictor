@@ -47,16 +47,18 @@ def build_static_bundle(dst: Path) -> None:
     _, art = load_stage3_production_artifacts(svc.config.stage3_dir)
 
     # Full match detail snapshots + high-precision fields for exact client-side 1C parity
-    up_df = svc._sorted_upcoming_df().set_index("match_id")
+    # Reuse a single ratings_map & open_exposure_pct=0.0 instead of reloading disk ledger per match
+    up_df = svc._sorted_upcoming_df().set_index("match_id", drop=False)
+    ratings_map = svc._ratings_lookup()
     matches_detailed = []
     ai_insights_bundle = {}
     for m in boot["matches"]:
         mid = m["match_id"]
-        det = svc.get_match_detail(mid)
+        row = up_df.loc[mid]
+        det = svc._serialize_match(row, ratings_map, include_details=True, open_exposure_pct=0.0)
         ai_det = det.pop("ai_analysis", None)
         if ai_det:
             ai_insights_bundle[mid] = ai_det
-        row = up_df.loc[mid]
         det["core_hca_logit"] = round(float(row["core_hca_logit"]), 6)
         det["avg_pts_per_set_ewma"] = round(float(row["avg_pts_per_set_ewma"]), 4)
         det["p_home_exact"] = round(float(row["p_home"]), 8)
@@ -74,8 +76,8 @@ def build_static_bundle(dst: Path) -> None:
         "post_match_recaps": svc.get_post_match_recaps(),
         "players": players_all,
         "artifacts": {
-            "set_model_pl_m": art["final_set_models"]["PL_M"],
-            "total_points_model": art["total_points_model"],
+            "set_model_pl_m": svc._set_model.to_dict() if svc._set_model is not None else art["final_set_models"]["PL_M"],
+            "total_points_model": svc._tp_model.to_dict() if svc._tp_model is not None else art["total_points_model"],
         },
     }
 

@@ -232,6 +232,8 @@ class AiMatchInsightRecord(BaseModel):
     reasoning_passes: int = 1
     raw_delta_logit: float = 0.0
     effective_delta_logit: float = 0.0
+    shadow_delta_logit: Optional[float] = None
+    calibration_mode_used: str = "active"
     delta_hca_logit: float = 0.0
     delta_rd: float = 0.0
     home_absent_tags: List[str] = Field(default_factory=list)

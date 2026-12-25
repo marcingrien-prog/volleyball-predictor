@@ -1,7 +1,7 @@
 {
-  "name": "PlusLiga Predictor — AI & 1C",
-  "short_name": "PlusLiga 1C",
-  "description": "Mobilna analityka i prognozy PlusLigi 2026-27 (Arena Broadcast, System 1C, Analizator AI, Glicko-2, Shock, EV/Kelly 12%, CLV).",
+  "name": "PlusLiga & SuperLega — AI 1C",
+  "short_name": "Volley AI 1C",
+  "description": "Mobilna analityka i prognozy PlusLigi oraz włoskiej SuperLegi 2026-27 (6-silnikowy konsensus v10.0, System 1C, Analizator AI, DataVolley Radar, 10k Monte Carlo).",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -11,13 +11,13 @@
   "lang": "pl",
   "icons": [
     {
-      "src": "/static/icon-192.png?v=9.0",
+      "src": "/static/icon-192.png?v=10.0",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any maskable"
     },
     {
-      "src": "/static/icon-512.png?v=9.0",
+      "src": "/static/icon-512.png?v=10.0",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"

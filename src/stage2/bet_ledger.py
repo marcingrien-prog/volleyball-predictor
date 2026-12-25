@@ -150,15 +150,21 @@ def set_closing_odds(
     entry = dict(entries[bet_id])
     q_close, _ = devig_odds(closing_odds_vec, method=devig_method)
     p_close = float(q_close[int(selection_index)])
+    o_raw = float(entry.get("odds_taken") or entry["odds_eff"])
     o_eff = float(entry["odds_eff"])
     clv_prob = p_close - (1.0 / o_eff)
     clv_odds_pct = (o_eff * p_close - 1.0) * 100.0
+    # Pure market-beating CLV separated from turnover tax drag
+    clv_raw_prob = p_close - (1.0 / o_raw)
+    clv_raw_pct = (o_raw * p_close - 1.0) * 100.0
 
     entry["closing_odds"] = [round(float(x), 4) for x in closing_odds_vec]
     entry["closing_devig_method"] = str(devig_method)
     entry["p_close_devig"] = round(p_close, 5)
     entry["clv_prob"] = round(clv_prob, 5)
     entry["clv_odds_pct"] = round(clv_odds_pct, 3)
+    entry["clv_raw_prob"] = round(clv_raw_prob, 5)
+    entry["clv_raw_pct"] = round(clv_raw_pct, 3)
     _append_entry(entry, ledger_path)
     return entry
 

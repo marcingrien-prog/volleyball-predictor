@@ -315,13 +315,16 @@ def super_przewaga_probs(
     p_away: float,
     p_3_2: float,
     p_2_3: float,
+    hysteresis_2_0_share: float = 1.0 / 6.0,
 ) -> Tuple[float, float]:
     """
-    Exact 1C Superbet 'Super Przewaga 2:0' win probabilities for Bo5 volleyball:
-      P_SP(Home) = P(Home) + P(2:3)/6,  P_SP(Away) = P(Away) + P(3:2)/6.
+    Calibrated 1C Superbet 'Super Przewaga 2:0' win probabilities for Bo5 volleyball.
+    Defaults to exact 1C combinatorial share (1/6); pass `hysteresis_2_0_share=0.145`
+    for DCO/Vortex set-hysteresis discounting.
     """
-    p_sp_h = float(np.clip(float(p_home) + float(p_2_3) / 6.0, 1e-6, 0.9999))
-    p_sp_a = float(np.clip(float(p_away) + float(p_3_2) / 6.0, 1e-6, 0.9999))
+    share = float(np.clip(hysteresis_2_0_share, 0.05, 1.0 / 3.0))
+    p_sp_h = float(np.clip(float(p_home) + float(p_2_3) * share, 1e-6, 0.9999))
+    p_sp_a = float(np.clip(float(p_away) + float(p_3_2) * share, 1e-6, 0.9999))
     return p_sp_h, p_sp_a
 
 
@@ -344,6 +347,7 @@ def price_market(
     exact_tiebreak_probs: Optional[Tuple[float, float]] = None,
     favorite_trap_risk: bool = False,
     ou_density_info: Optional[Dict[str, Any]] = None,
+    has_live_boxscore: bool = False,
 ) -> Dict[str, Any]:
     """
     Evaluate EV, raw edge, devigged edge, Bayesian-shrunk EV, Super Przewaga 2:0 comparison,
@@ -385,14 +389,19 @@ def price_market(
 
     sp_active = bool(super_przewaga and mkt == "ml" and len(used_probs) == 2 and exact_tiebreak_probs is not None)
     if sp_active and exact_tiebreak_probs is not None:
-        p32, p23 = float(exact_tiebreak_probs[0]), float(exact_tiebreak_probs[1])
+        # Scale tiebreak probs consistently when Bayesian shrink shifts ML probability
+        scale_h = used_probs[0] / max(raw_probs[0], 1e-6)
+        scale_a = used_probs[1] / max(raw_probs[1], 1e-6)
+        p32 = float(np.clip(float(exact_tiebreak_probs[0]) * scale_h, 0.0, used_probs[0]))
+        p23 = float(np.clip(float(exact_tiebreak_probs[1]) * scale_a, 0.0, used_probs[1]))
         sp_h, sp_a = super_przewaga_probs(used_probs[0], used_probs[1], p32, p23)
         eval_probs = [sp_h, sp_a]
     else:
         eval_probs = list(used_probs)
 
     m_rd = rd_kelly_multiplier(rd_sum)
-    m_mode = 0.85 if model_mode == "Core_MatchOnly" else 1.00
+    # Prevent silent +17.6% Kelly stake inflation when model_mode is renamed (v9/v10) without live boxscores
+    m_mode = 0.85 if (model_mode == "Core_MatchOnly" or not has_live_boxscore) else 1.00
     m_mkt = MARKET_KELLY_MULT[mkt]
     m_shock = 0.80 if has_shock else 1.00
     min_ev = MARKET_MIN_EV[mkt]

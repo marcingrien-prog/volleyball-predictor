@@ -13,8 +13,10 @@ Upgraded in Stage 12 (`Vortex_v2_clean_phases`, +1.08pp / +39 OOS matches, LL -0
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
@@ -26,9 +28,11 @@ from .base import (
     NovelVolleyballModel,
     extract_point_share,
     extract_set_scores_list,
+    integrate_bo5_from_node_logits as _integrate_bo5_from_node_logits,
     is_neutral_match,
     logit,
     parse_match_date,
+    project_calibrated_set_probs as _project_calibrated_set_probs,
     safe_bool,
     safe_float,
     sigmoid,
@@ -36,6 +40,63 @@ from .base import (
 )
 
 _TB_LOGIT_SCALE: float = math.sqrt(15.0 / 25.0)
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_LIVE_TEAM_STATS_FILES = (
+    _PROJECT_ROOT / "data_live" / "live_team_stats_2026_27.jsonl",
+    _PROJECT_ROOT / "data_live" / "live_team_stats_it_m_2026_27.jsonl",
+)
+_LIVE_PHASE_PRIOR_CACHE: Optional[Dict[str, Tuple[int, float, float, float, float]]] = None
+
+
+def _load_strictly_causal_live_phase_priors() -> Dict[str, Tuple[int, float, float, float, float]]:
+    """
+    Build standardized 4D phase vectors `(recorded_date_ord, z_serve, z_rec, z_att, z_blk)`
+    from live 2026-27 season-to-date team boxscores. Used ONLY as a read-only floor when
+    `match_date_ord > recorded_date_ord` (strictly causal: zero leakage on played matches!).
+    """
+    global _LIVE_PHASE_PRIOR_CACHE
+    if _LIVE_PHASE_PRIOR_CACHE is not None:
+        return _LIVE_PHASE_PRIOR_CACHE
+    out: Dict[str, Tuple[int, float, float, float, float]] = {}
+    for fp in _LIVE_TEAM_STATS_FILES:
+        if not fp.exists():
+            continue
+        rows = []
+        for raw in fp.read_text(encoding="utf-8").splitlines():
+            s = raw.strip()
+            if not s:
+                continue
+            try:
+                rec = json.loads(s)
+            except json.JSONDecodeError:
+                continue
+            cid = str(rec.get("club_id") or "")
+            if not cid or int(rec.get("matches") or 0) < 3:
+                continue
+            rec_dt = parse_match_date(str(rec.get("recorded_at_utc") or "")[:10])
+            if rec_dt is None:
+                continue
+            aces = safe_float(rec.get("aces_per_set"))
+            serr = safe_float(rec.get("serve_err_pct"), 18.0) or 18.0
+            rpos = safe_float(rec.get("rec_pos_pct"))
+            rprf = safe_float(rec.get("rec_perf_pct"))
+            attp = safe_float(rec.get("att_perf_pct"))
+            blks = safe_float(rec.get("blk_per_set"))
+            if aces is None or rpos is None or attp is None or blks is None:
+                continue
+            m_srv = aces - 0.045 * serr
+            m_rec = 0.65 * rpos + 0.35 * ((rprf if rprf is not None else rpos * 0.42) * 2.0)
+            rows.append((cid, rec_dt.toordinal(), m_srv, m_rec, attp, blks))
+        if len(rows) < 6:
+            continue
+        arr = np.array([[r[2], r[3], r[4], r[5]] for r in rows], dtype=np.float64)
+        mu = arr.mean(axis=0)
+        sd = np.maximum(arr.std(axis=0), 1e-4)
+        for idx, r in enumerate(rows):
+            z = np.clip((arr[idx] - mu) / sd, -2.2, 2.2)
+            out[r[0]] = (r[1], float(z[0]), float(z[1]), float(z[2]), float(z[3]))
+    _LIVE_PHASE_PRIOR_CACHE = out
+    return out
 
 
 def _integrate_bo5_from_node_logits(
@@ -254,24 +315,46 @@ class VortexRallyEquilibrium(NovelVolleyballModel):
         mu_diff = (h.mu_slow + 0.18 * h_mf) - (a.mu_slow + 0.18 * a_mf)
 
         # Phase confidence gating (prevents stale ghosts when boxscores are missing)
+        h_sig, h_rho, h_phi, h_beta = h.sigma, h.rho, h.phi, h.beta
+        a_sig, a_rho, a_phi, a_beta = a.sigma, a.rho, a.phi, a.beta
         pc = math.sqrt(max(0.0, min(1.0, h.phase_conf) * min(1.0, a.phase_conf)))
+        live_prior_active = False
 
-        vuln_h = max(0.0, a.sigma - h.rho)
-        q_rec_h = h.rho - self.gamma_serve_vs_rec * a.sigma - self.kappa_vuln * (vuln_h * vuln_h)
-        vuln_a = max(0.0, h.sigma - a.rho)
-        q_rec_a = a.rho - self.gamma_serve_vs_rec * h.sigma - self.kappa_vuln * (vuln_a * vuln_a)
+        # Strictly causal live 2026-27 boxscore floor ONLY for future matches (d_rec < d_match)
+        if pc < 0.42 and cur_ord > 0 and str(match.get("season", "")) == "2026-27":
+            priors = _load_strictly_causal_live_phase_priors()
+            hp = priors.get(str(match["home_club_id"]))
+            ap = priors.get(str(match["away_club_id"]))
+            if hp is not None and ap is not None and cur_ord > hp[0] and cur_ord > ap[0]:
+                # Blend decaying state toward strictly prior season-to-date live boxscore Z-vector
+                blend = max(0.0, min(1.0, (0.42 - pc) / 0.42))
+                h_sig = (1.0 - blend) * h_sig + blend * hp[1]
+                h_rho = (1.0 - blend) * h_rho + blend * hp[2]
+                h_phi = (1.0 - blend) * h_phi + blend * hp[3]
+                h_beta = (1.0 - blend) * h_beta + blend * hp[4]
+                a_sig = (1.0 - blend) * a_sig + blend * ap[1]
+                a_rho = (1.0 - blend) * a_rho + blend * ap[2]
+                a_phi = (1.0 - blend) * a_phi + blend * ap[3]
+                a_beta = (1.0 - blend) * a_beta + blend * ap[4]
+                pc = 0.42
+                live_prior_active = True
+
+        vuln_h = max(0.0, a_sig - h_rho)
+        q_rec_h = h_rho - self.gamma_serve_vs_rec * a_sig - self.kappa_vuln * (vuln_h * vuln_h)
+        vuln_a = max(0.0, h_sig - a_rho)
+        q_rec_a = a_rho - self.gamma_serve_vs_rec * h_sig - self.kappa_vuln * (vuln_a * vuln_a)
 
         phase_h = pc * (
-            self.w_phi * h.phi
-            - self.w_beta * a.beta
+            self.w_phi * h_phi
+            - self.w_beta * a_beta
             + self.w_rec_q * q_rec_h
-            + self.kappa_synergy * math.tanh(q_rec_h) * h.phi
+            + self.kappa_synergy * math.tanh(q_rec_h) * h_phi
         )
         phase_a = pc * (
-            self.w_phi * a.phi
-            - self.w_beta * h.beta
+            self.w_phi * a_phi
+            - self.w_beta * h_beta
             + self.w_rec_q * q_rec_a
-            + self.kappa_synergy * math.tanh(q_rec_a) * a.phi
+            + self.kappa_synergy * math.tanh(q_rec_a) * a_phi
         )
 
         if is_neutral_match(match):
@@ -314,9 +397,10 @@ class VortexRallyEquilibrium(NovelVolleyballModel):
             "a_mf": a_mf,
             "cur_ord": cur_ord,
             "pc": pc,
+            "live_prior_active": live_prior_active,
         }
 
-    def predict(self, match: Dict[str, Any]) -> Dict[str, Any]:
+    def predict(self, match: Dict[str, Any], *, compute_set_probs: bool = True) -> Dict[str, Any]:
         self.maybe_transition_season(str(match.get("season", "")))
         dt = parse_match_date(match.get("date"))
         dk = dt.isoformat() if dt is not None else None
@@ -333,29 +417,17 @@ class VortexRallyEquilibrium(NovelVolleyballModel):
         z_raw = logit(min(max(p_raw, 1e-4), 1.0 - 1e-4), eps=1e-6)
         p_cal = min(max(sigmoid(self.beta_temp * z_raw), 1e-5), 1.0 - 1e-5)
 
-        if abs(p_cal - p_raw) < 1e-4:
+        if not compute_set_probs:
             probs_cal = phys["probs_raw"]
         else:
-            lo, hi = -3.5, 3.5
-            best = phys["probs_raw"]
-            for _ in range(13):
-                mid_s = 0.5 * (lo + hi)
-                pm, prm = _integrate_bo5_from_node_logits(
-                    phys["l25"], phys["l15"], delta_shift=mid_s, hysteresis_logit=0.045
-                )
-                best = prm
-                if pm < p_cal:
-                    lo = mid_s
-                else:
-                    hi = mid_s
-            probs_cal = best.copy()
-            hs_m = float(probs_cal[0:3].sum())
-            as_m = float(probs_cal[3:6].sum())
-            if hs_m > 1e-9 and as_m > 1e-9:
-                probs_cal[0:3] *= p_cal / hs_m
-                probs_cal[3:6] *= (1.0 - p_cal) / as_m
-            probs_cal = np.clip(probs_cal, 1e-7, 1.0)
-            probs_cal /= float(probs_cal.sum())
+            probs_cal = _project_calibrated_set_probs(
+                p_home_cal=p_cal,
+                l25_nodes=phys["l25"],
+                l15_nodes=phys["l15"],
+                probs_raw=phys["probs_raw"],
+                p_home_raw=p_raw,
+                hysteresis_logit=0.045,
+            )
 
         return {
             "p_home": float(p_cal),
@@ -369,6 +441,7 @@ class VortexRallyEquilibrium(NovelVolleyballModel):
                 "dispersion": round(phys["disp"], 4),
                 "beta_temp": round(self.beta_temp, 4),
                 "phase_conf": round(phys["pc"], 3),
+                "live_prior_active": bool(phys.get("live_prior_active", False)),
             },
         }
 

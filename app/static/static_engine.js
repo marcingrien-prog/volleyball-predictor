@@ -126,10 +126,11 @@ export function bayesianShrinkProbs(pModel, qMkt, rdSum = 102.0, vigPct = 5.0) {
   return { probs: clipped.map((v) => v / sumC), modelWeight: wM };
 }
 
-export function superPrzewagaProbs(pHome, pAway, p32, p23) {
+export function superPrzewagaProbs(pHome, pAway, p32, p23, hysteresisShare = 1.0 / 6.0) {
+  const share = clip(Number(hysteresisShare ?? 1.0 / 6.0), 0.05, 1.0 / 3.0);
   return [
-    clip(Number(pHome) + Number(p23 || 0) / 6.0, 1e-6, 0.9999),
-    clip(Number(pAway) + Number(p32 || 0) / 6.0, 1e-6, 0.9999),
+    clip(Number(pHome) + Number(p23 || 0) * share, 1e-6, 0.9999),
+    clip(Number(pAway) + Number(p32 || 0) * share, 1e-6, 0.9999),
   ];
 }
 
@@ -312,6 +313,7 @@ function predictBo5SetModel(pHome, hcaMatchLogit, rdRss, cfg) {
   const hca5Mult = cfg.hca_5_mult;
   const set4Bias = cfg.set4_bias;
   const cRd = cfg.c_rd || 0.0;
+  const sweepBias = cfg.sweep_bias || 0.0;
 
   const rdSq = Number.isFinite(rdRss) ? (rdRss / 100.0) ** 2 : RD_REF_SQ;
   const sig = Math.sqrt(Math.max(sigmaU * sigmaU + cRd * Math.max(0, rdSq - RD_REF_SQ), 0));
@@ -347,6 +349,19 @@ function predictBo5SetModel(pHome, hcaMatchLogit, rdRss, cfg) {
       const hRaw = [arr[0], arr[1] * mult, arr[2]];
       const hSum = Math.max(hRaw[0] + hRaw[1] + hRaw[2], 1e-12);
       const aRaw = [arr[3], arr[4] * mult, arr[5]];
+      const aSum = Math.max(aRaw[0] + aRaw[1] + aRaw[2], 1e-12);
+      arr = [
+        (hRaw[0] / hSum) * ph, (hRaw[1] / hSum) * ph, (hRaw[2] / hSum) * ph,
+        (aRaw[0] / aSum) * pa, (aRaw[1] / aSum) * pa, (aRaw[2] / aSum) * pa,
+      ];
+    }
+    if (Math.abs(sweepBias) > 1e-9) {
+      const smult = Math.exp(sweepBias);
+      const ph = arr[0] + arr[1] + arr[2];
+      const pa = arr[3] + arr[4] + arr[5];
+      const hRaw = [arr[0] * smult, arr[1], arr[2]];
+      const hSum = Math.max(hRaw[0] + hRaw[1] + hRaw[2], 1e-12);
+      const aRaw = [arr[3], arr[4], arr[5] * smult];
       const aSum = Math.max(aRaw[0] + aRaw[1] + aRaw[2], 1e-12);
       arr = [
         (hRaw[0] / hSum) * ph, (hRaw[1] / hSum) * ph, (hRaw[2] / hSum) * ph,
@@ -940,10 +955,17 @@ export class StaticVolleyballEngine {
       modelWeight = Number(sh.modelWeight.toFixed(3));
     }
 
-    const p32 = snap.exact_scores?.[2]?.prob ?? 0.11;
-    const p23 = snap.exact_scores?.[3]?.prob ?? 0.11;
+    const p32Raw = snap.exact_scores?.[2]?.prob ?? 0.11;
+    const p23Raw = snap.exact_scores?.[3]?.prob ?? 0.11;
     const spActive = Boolean(req.super_przewaga && mkt === "ml" && usedProbs.length === 2);
-    const evalProbs = spActive ? superPrzewagaProbs(usedProbs[0], usedProbs[1], p32, p23) : [...usedProbs];
+    let evalProbs = [...usedProbs];
+    if (spActive) {
+      const scaleH = usedProbs[0] / Math.max(rawProbs[0], 1e-6);
+      const scaleA = usedProbs[1] / Math.max(rawProbs[1], 1e-6);
+      const p32 = clip(p32Raw * scaleH, 0.0, usedProbs[0]);
+      const p23 = clip(p23Raw * scaleA, 0.0, usedProbs[1]);
+      evalProbs = superPrzewagaProbs(usedProbs[0], usedProbs[1], p32, p23);
+    }
 
     const taxRate = Number(req.tax_rate ?? 0.12);
     const kellyFrac = Number(req.kelly_frac ?? 0.25);
@@ -951,7 +973,8 @@ export class StaticVolleyballEngine {
     const priorExp = this._openExposurePct(m.match_id);
 
     const mRd = rdKellyMultiplier(rdEff);
-    const mMode = m.model_mode === "Core_MatchOnly" ? 0.85 : 1.0;
+    const hasLiveBox = Boolean(req.has_live_boxscore);
+    const mMode = m.model_mode === "Core_MatchOnly" || !hasLiveBox ? 0.85 : 1.0;
     const mMkt = MARKET_KELLY_MULT[mkt];
     const mShock = hasShock ? 0.8 : 1.0;
     const minEv = MARKET_MIN_EV[mkt];

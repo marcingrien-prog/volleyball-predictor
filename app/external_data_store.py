@@ -25,6 +25,7 @@ from app.runtime_paths import resolve_app_root
 DATA_LIVE_DIR = resolve_app_root() / "data_live"
 DEFAULT_SET_SCORES_BACKFILL_PATH = DATA_LIVE_DIR / "live_set_scores_backfill_2026_27.jsonl"
 DEFAULT_LIVE_PMS_PATH = DATA_LIVE_DIR / "live_pms_pl_m_2026_27.jsonl"
+DEFAULT_IT_LIVE_PMS_PATH = DATA_LIVE_DIR / "live_pms_it_m_2026_27.jsonl"
 DEFAULT_PREMATCH_LINEUPS_PATH = DATA_LIVE_DIR / "prematch_lineups_pl_m_2026_27.jsonl"
 DEFAULT_EXTERNAL_CUPS_PATH = DATA_LIVE_DIR / "external_cups_pl_m_2026_27.jsonl"
 DEFAULT_TEAM_STATS_PATH = DATA_LIVE_DIR / "live_team_stats_2026_27.jsonl"
@@ -243,6 +244,7 @@ def all_external_live_paths() -> List[Path]:
     return [
         DEFAULT_SET_SCORES_BACKFILL_PATH,
         DEFAULT_LIVE_PMS_PATH,
+        DEFAULT_IT_LIVE_PMS_PATH,
         DEFAULT_PREMATCH_LINEUPS_PATH,
         DEFAULT_EXTERNAL_CUPS_PATH,
         DEFAULT_IT_EXTERNAL_CUPS_PATH,

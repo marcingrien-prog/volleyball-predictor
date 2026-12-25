@@ -28,6 +28,7 @@ from app.ai_analyzer import MatchAiAnalyzer
 from app.ai_insights_store import (
     DEFAULT_AI_CALIBRATION_STATE_PATH,
     DEFAULT_AI_INSIGHTS_PATH,
+    DEFAULT_IT_AI_INSIGHTS_PATH,
     append_ai_insight,
     build_ai_badge,
     build_compact_bundle_insight,
@@ -55,6 +56,7 @@ from app.post_match_recaps import (
     read_post_match_recaps_latest,
 )
 from app.stage9_consensus import compute_stage9_consensus_for_upcoming
+from app.stage9_models.glicko2_v2 import TOTAL_POINTS_MODEL_V10
 from app.persistence import LivePersistenceSync
 from app.runtime_paths import ensure_portable_project_root
 from app.schemas import (
@@ -106,6 +108,7 @@ from src.stage2.coldstart_shock import (
     _load_prior_season_player_shock_index,
     _normalize_player_query,
 )
+from src.stage2.it_live_store import DEFAULT_IT_LIVE_RESULTS_PATH
 from src.stage2.live_store import (
     DEFAULT_LIVE_RESULTS_PATH,
     append_live_result,
@@ -121,7 +124,7 @@ from src.stage2.live_update import (
     run_pl_m_live_update,
 )
 from src.stage2.predict_upcoming import apply_shock_to_row
-from src.stage2.set_model import CoherentBo5SetModel
+from src.stage2.set_model import CoherentBo5SetModel, compute_causal_seasonal_sweep_bias
 from src.stage2.total_points_model import ThreeModalTotalPointsModel
 
 EXACT_COLS: Tuple[Tuple[str, str], ...] = (
@@ -259,8 +262,10 @@ class VolleyballAppService:
             self._startup_sync_info = self.config.persistence.pull_on_startup(
                 [
                     self.config.live_results_path,
+                    DEFAULT_IT_LIVE_RESULTS_PATH,
                     self.config.ledger_path,
                     self.config.ai_insights_path,
+                    DEFAULT_IT_AI_INSIGHTS_PATH,
                     self.config.ai_calibration_state_path,
                     *all_external_live_paths(),
                 ]
@@ -274,8 +279,7 @@ class VolleyballAppService:
             self._core_cfg = cfg
             self._cal_params = art["pre_season_2026_27_pl_m_cal"]["glicko_cal"]
             self._set_model = CoherentBo5SetModel.from_dict(art["final_set_models"]["PL_M"])
-            tp_dict = art.get("total_points_model")
-            self._tp_model = ThreeModalTotalPointsModel.from_dict(tp_dict) if isinstance(tp_dict, dict) else None
+            self._tp_model = ThreeModalTotalPointsModel.from_dict(TOTAL_POINTS_MODEL_V10)
 
             pq_path = self.config.live_output_dir / "pl_m_2026_27_live_predictions.parquet"
             rat_path = self.config.live_output_dir / "pl_m_2026_27_team_ratings.csv"
@@ -333,12 +337,14 @@ class VolleyballAppService:
         team_stats: Dict[str, Dict[str, Any]] = {}
         for cid, cname in club_map.items():
             tm = s26.loc[(s26["home_club_id"] == cid) | (s26["away_club_id"] == cid)]
-            home_w = home_l = away_w = away_l = pts = 0
+            home_w = home_l = away_w = away_l = pts = sf_tot = sa_tot = 0
             recent: List[Dict[str, Any]] = []
             for r in tm.itertuples(index=False):
                 is_h = str(r.home_club_id) == cid
                 sf = int(r.home_sets if is_h else r.away_sets)
                 sa = int(r.away_sets if is_h else r.home_sets)
+                sf_tot += sf
+                sa_tot += sa
                 won = sf > sa
                 pts += _compute_plusliga_points(sf, sa)
                 if is_h:
@@ -361,15 +367,34 @@ class VolleyballAppService:
                     }
                 )
             last5 = recent[-5:]
+            wins_tot = home_w + away_w
             team_stats[cid] = {
                 "club_id": cid,
                 "team": cname,
                 "league_points": pts,
+                "wins_s26": wins_tot,
+                "sets_for_s26": sf_tot,
+                "sets_against_s26": sa_tot,
                 "home_record": f"{home_w}-{home_l}",
                 "away_record": f"{away_w}-{away_l}",
                 "form": [m["result"] for m in last5],
                 "last5": list(reversed(last5)),
             }
+
+        # Official league table rank (points -> wins -> set_ratio with sa==0 -> inf)
+        ordered_table = sorted(
+            team_stats.values(),
+            key=lambda st: (
+                int(st["league_points"]),
+                int(st["wins_s26"]),
+                float("inf") if int(st["sets_against_s26"]) == 0 and int(st["sets_for_s26"]) > 0 else (
+                    int(st["sets_for_s26"]) / max(int(st["sets_against_s26"]), 1)
+                ),
+            ),
+            reverse=True,
+        )
+        for trk, st in enumerate(ordered_table, start=1):
+            st["table_rank"] = trk
 
         # Build all-time PlusLiga H2H index for pairs of 2026-27 clubs
         club_set = set(club_map.keys())
@@ -408,7 +433,23 @@ class VolleyballAppService:
             write_calibration_state(updated_cal_state, self.config.ai_calibration_state_path)
         self._ai_calibration_state = updated_cal_state
 
-        live_acc = self._compute_live_2026_27_accuracy(played, ai_match_tags=ai_match_tags)
+        stage9_consensus: Dict[str, Dict[str, Any]] = {}
+        s9_live_trace: Dict[str, Any] = {}
+        try:
+            if self._upcoming_df is not None and len(self._upcoming_df) > 0:
+                stage9_consensus = compute_stage9_consensus_for_upcoming(
+                    played,
+                    self._upcoming_df,
+                    live_trace_out=s9_live_trace,
+                )
+        except Exception as exc:
+            logger.warning("Stage-9 consensus skipped: %s", exc)
+
+        live_acc = self._compute_live_2026_27_accuracy(
+            played,
+            ai_match_tags=ai_match_tags,
+            v9_live_p_home=s9_live_trace.get("v9_p_home"),
+        )
         benchmarks = self._load_static_accuracy_benchmarks()
         model_accuracy = {
             "pl_m_2026_27_live": live_acc,
@@ -446,14 +487,9 @@ class VolleyballAppService:
             elif st == "played" and mid in settled_results and rec.get("set_scores"):
                 settled_results[mid]["set_scores"] = list(rec["set_scores"])
 
-        stage9_consensus: Dict[str, Dict[str, Any]] = {}
-        try:
-            if self._upcoming_df is not None and len(self._upcoming_df) > 0:
-                stage9_consensus = compute_stage9_consensus_for_upcoming(played, self._upcoming_df)
-        except Exception as exc:
-            logger.warning("Stage-9 consensus skipped: %s", exc)
-
-        # Stage-12 v9.0 Primary Forecast Unification:
+        # Update causal seasonal sweep_bias on set_model strictly from played 2026-27 matches before upcoming projection
+        if self._set_model is not None and isinstance(live_acc, dict) and live_acc.get("causal_sweep_bias") is not None:
+            self._set_model.sweep_bias = float(live_acc["causal_sweep_bias"])
         # Coherently project v9.0 Champion (`p_hybrid_home`) through CoherentBo5SetModel + TotalPointsModel
         # so primary cards, detail, Shock, EV pricing, AI overlay & static PWA share ONE coherent truth (`max_ml_err == 0.0`).
         if (
@@ -504,8 +540,13 @@ class VolleyballAppService:
         self,
         played: pd.DataFrame,
         ai_match_tags: Optional[Dict[str, str]] = None,
+        v9_live_p_home: Optional[Dict[str, float]] = None,
     ) -> Dict[str, Any]:
-        """Compute strictly causal pre-match winner & exact-score accuracy for PL_M 2026-27 (including live results)."""
+        """
+        Compute strictly causal pre-match winner & exact-score accuracy for PL_M 2026-27 (including live results).
+        Evaluates the primary production predictor (`v9_Champion_1C` when causal trace is available) while
+        retaining legacy `1C_v1` metrics in `baseline_1c_v1` for transparent apples-to-apples comparison.
+        """
         if self._core_cfg is None or self._cal_params is None or self._set_model is None:
             return {"n": 0}
         mask_26 = (played["season"] == "2026-27").to_numpy()
@@ -526,19 +567,44 @@ class VolleyballAppService:
         gh = g26["glicko_hca_logit"].to_numpy(dtype=np.float64)
         neu = p26["is_neutral_venue"].to_numpy(dtype=bool)
         cal_z, cal_h = _apply_calibrator(gd, gh, neu, self._cal_params)
-        p_raw = _sigmoid_arr(cal_z)
+        p_raw_1c = _sigmoid_arr(cal_z)
 
         hrd = g26["glicko_home_rd"].to_numpy(dtype=np.float64)
         ard = g26["glicko_away_rd"].to_numpy(dtype=np.float64)
         rd_rss = np.hypot(hrd, ard) if self._core_cfg.use_rd_set_model else None
 
-        rs = self._set_model.predict_from_match_prob(p_raw, hca_match_logit=cal_h, rd_rss=rd_rss)
+        # Legacy 1C_v1 baseline metrics (always computed for transparent comparison)
+        rs_base = self._set_model.predict_from_match_prob(p_raw_1c, hca_match_logit=cal_h, rd_rss=rd_rss)
+        p_h_base = np.clip(rs_base["p_home"], 1e-6, 1.0 - 1e-6)
+        p_ex_base = rs_base["p_exact"]
+        y_h = p26["y_home"].to_numpy(dtype=np.int64)
+        y_ex = p26["y_exact_idx"].to_numpy(dtype=np.int64)
+        base_win_hits = int(((p_h_base >= 0.5).astype(np.int64) == y_h).sum())
+        base_ll = float(-np.mean(y_h * np.log(p_h_base) + (1.0 - y_h) * np.log(1.0 - p_h_base)))
+        base_brier = float(np.mean((p_h_base - y_h) ** 2))
+        y_oh_base = np.zeros_like(p_ex_base)
+        y_oh_base[np.arange(n), y_ex] = 1.0
+        base_rps = float(
+            np.mean(np.sum((np.cumsum(p_ex_base, axis=1)[:, :-1] - np.cumsum(y_oh_base, axis=1)[:, :-1]) ** 2, axis=1) / 5.0)
+        )
+
+        # Primary production model: strictly causal v9_Champion_1C when trace covers 2026-27
+        v9_map = v9_live_p_home or {}
+        mids_26 = p26["match_id"].astype(str).tolist()
+        v9_hits_cov = sum(1 for m in mids_26 if m in v9_map)
+        if v9_hits_cov >= max(1, int(0.8 * n)):
+            p_raw = np.array([float(v9_map.get(m, p_raw_1c[i])) for i, m in enumerate(mids_26)], dtype=np.float64)
+            model_evaluated = "v9_Champion_1C"
+            rs = self._set_model.predict_from_match_prob(p_raw, hca_match_logit=cal_h, rd_rss=rd_rss)
+        else:
+            p_raw = p_raw_1c
+            model_evaluated = "1C_v1"
+            rs = rs_base
+
         p_h = np.clip(rs["p_home"], 1e-6, 1.0 - 1e-6)
         p_ex = rs["p_exact"]
         p_hm15 = rs["p_home_m15"]
 
-        y_h = p26["y_home"].to_numpy(dtype=np.int64)
-        y_ex = p26["y_exact_idx"].to_numpy(dtype=np.int64)
         pred_h = (p_h >= 0.5).astype(np.int64)
         win_hits = int((pred_h == y_h).sum())
 
@@ -578,6 +644,11 @@ class VolleyballAppService:
         p_sets = np.column_stack([p_ex[:, 0] + p_ex[:, 5], p_ex[:, 1] + p_ex[:, 4], p_ex[:, 2] + p_ex[:, 3]])
         pred_sets = np.array([3, 4, 5])[np.argmax(p_sets, axis=1)]
         sets_hits = int((pred_sets == y_sets).sum())
+        causal_sweep_bias = compute_causal_seasonal_sweep_bias(
+            (y_sets == 3).astype(np.float64),
+            p_sets[:, 0],
+            prior_n=45.0,
+        )
 
         exact_labels = [lbl for lbl, _ in EXACT_COLS]
         per_score = []
@@ -618,6 +689,9 @@ class VolleyballAppService:
                     p_sets[ou_mask, 0],
                     p_sets[ou_mask, 1],
                     p_sets[ou_mask, 2],
+                    avg_pps=pd.to_numeric(p26.loc[ou_mask].get("avg_pts_per_set_ewma"), errors="coerce").to_numpy(dtype=np.float64)
+                    if "avg_pts_per_set_ewma" in p26.columns
+                    else None,
                 )
                 y_ou = y_pts_all[ou_mask]
                 mu_ou = tp_out["tp_mean"]
@@ -687,7 +761,8 @@ class VolleyballAppService:
 
         return {
             "label": "PlusLiga 2026-27 (Live)",
-            "subtitle": f"Bieżący sezon na żywo (stan po {n} meczach)",
+            "subtitle": f"Bieżący sezon na żywo — {model_evaluated} (stan po {n} meczach)",
+            "model_evaluated": model_evaluated,
             "n": n,
             "winner_hits": win_hits,
             "winner_acc_pct": round(100.0 * win_hits / n, 1),
@@ -705,7 +780,17 @@ class VolleyballAppService:
             "brier": round(brier, 4),
             "auc": auc_val,
             "exact_rps": round(rps, 4),
+            "baseline_1c_v1": {
+                "winner_hits": base_win_hits,
+                "winner_acc_pct": round(100.0 * base_win_hits / n, 1),
+                "log_loss": round(base_ll, 4),
+                "brier": round(base_brier, 4),
+                "exact_rps": round(base_rps, 4),
+                "delta_acc_pp": round(100.0 * (win_hits - base_win_hits) / n, 2),
+                "delta_ll": round(ll - base_ll, 4),
+            },
             "tail_alpha_active": round(float(self._cal_params.get("tail_alpha", 0.0)), 4),
+            "causal_sweep_bias": round(float(causal_sweep_bias), 6),
             "ou_live_audit": ou_audit,
             "confidence_buckets": buckets,
             "per_score": per_score,
@@ -798,6 +883,7 @@ class VolleyballAppService:
             extra = self._team_stats.get(cid, {})
             out[cid] = {
                 "rank": int(r["rank"]),
+                "table_rank": int(extra.get("table_rank", int(r["rank"]))),
                 "club_id": cid,
                 "team": str(r["team"]),
                 "rating": _r(r["rating"], 2),
@@ -940,37 +1026,41 @@ class VolleyballAppService:
         fav_cev = cev_h if fav_side == "home" else cev_a
         fav_trap_risk = bool(fav_p >= 0.76 and (fav_cev.get("has_fatigue") or rd_sum > 110.0))
 
-        # Standings motivation asymmetry in late regular season (rounds 20-26 of 26)
+        # Standings motivation asymmetry in late regular season (uses ACTUAL league table rank, not Glicko rank!)
         motivation_flags: List[str] = []
         pts_sorted = sorted([int(v.get("league_points", 0)) for v in ratings_map.values()], reverse=True)
-        cut_top8 = pts_sorted[7] if len(pts_sorted) >= 8 else 0
-        cut_rel = pts_sorted[12] if len(pts_sorted) >= 13 else 0
-        h_rem = max(0, 26 - int(hr.get("played", 0)))
-        a_rem = max(0, 26 - int(ar.get("played", 0)))
-        if 1 <= min(h_rem, a_rem) <= 7 and "_PO_" not in mid:
-            h_pts = int(hr.get("league_points", 0))
-            a_pts = int(ar.get("league_points", 0))
-            h_fight = abs(h_pts - cut_top8) <= 4 or abs(h_pts - cut_rel) <= 4
-            a_fight = abs(a_pts - cut_top8) <= 4 or abs(a_pts - cut_rel) <= 4
-            h_locked = (h_pts - cut_top8 > 3 * h_rem) and (h_rank <= 2)
-            a_locked = (a_pts - cut_top8 > 3 * a_rem) and (a_rank <= 2)
-            if h_fight and a_locked:
-                motivation_flags.append("MOTIVATION_EDGE_HOME(walka vs pewny awans)")
-            elif a_fight and h_locked:
-                motivation_flags.append("MOTIVATION_EDGE_AWAY(walka vs pewny awans)")
+        n_clubs = len(pts_sorted)
+        cut_top8 = pts_sorted[7] if n_clubs >= 8 else 0
+        cut_rel = pts_sorted[n_clubs - 2] if n_clubs >= 3 else 0
+        from app.league_common import build_motivation_flags, detect_playoff_return_leg
 
-        # Play-Off return-leg 2-set clinch guard (same clubs played within 10 days in PO)
-        playoff_return_leg = False
-        if "_PO_" in mid:
-            for prev_m in h2h.get("recent", []):
-                try:
-                    d_prev = datetime.strptime(str(prev_m["date"])[:10], "%Y-%m-%d").date()
-                    d_cur = datetime.strptime(m_date_str, "%Y-%m-%d").date()
-                    if 1 <= (d_cur - d_prev).days <= 10:
-                        playoff_return_leg = True
-                        break
-                except Exception:
-                    continue
+        n_clubs = len(pts_sorted)
+        is_po_match = "_PO_" in mid
+        motivation_flags = build_motivation_flags(
+            home_profile=hr,
+            away_profile=ar,
+            home_fallback_rank=h_rank,
+            away_fallback_rank=a_rank,
+            cut_top8=cut_top8,
+            cut_rel=cut_rel,
+            n_clubs=n_clubs,
+            regular_season_games=26,
+            late_window_games=7,
+            is_playoff=is_po_match,
+        )
+
+        playoff_return_leg, clinch_telemetry = detect_playoff_return_leg(
+            is_playoff=is_po_match,
+            match_date_str=m_date_str,
+            home_club_id=hc,
+            h2h_recent=h2h.get("recent", []),
+            p_3_0=float(row["p_3_0"]),
+            p_3_1=float(row["p_3_1"]),
+            p_3_2=float(row["p_3_2"]),
+            p_2_3=float(row["p_2_3"]),
+            p_1_3=float(row["p_1_3"]),
+            p_0_3=float(row["p_0_3"]),
+        )
 
         context_guards = {
             "favorite_trap_risk": fav_trap_risk,
@@ -979,6 +1069,7 @@ class VolleyballAppService:
             "sandwich_risk": bool(cev_h.get("sandwich_rotation_risk") or cev_a.get("sandwich_rotation_risk")),
             "motivation_flags": motivation_flags,
             "playoff_return_leg_guard": playoff_return_leg,
+            "clinch_telemetry": clinch_telemetry,
         }
         payload["context_guards"] = context_guards
 

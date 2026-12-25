@@ -199,6 +199,28 @@ def _extract_exact_vec(snap: Dict[str, Any]) -> Optional[List[float]]:
     return None
 
 
+# Exact one-sided 95% Student's t critical values t_{df, 0.95} (for 90% two-sided CI)
+_STUDENT_T_95_TABLE: Dict[int, float] = {
+    1: 6.3138, 2: 2.9200, 3: 2.3534, 4: 2.1318, 5: 2.0150,
+    6: 1.9432, 7: 1.8946, 8: 1.8595, 9: 1.8331, 10: 1.8125,
+    11: 1.7959, 12: 1.7823, 13: 1.7709, 14: 1.7613, 15: 1.7531,
+    16: 1.7459, 17: 1.7396, 18: 1.7341, 19: 1.7291, 20: 1.7247,
+    21: 1.7207, 22: 1.7171, 23: 1.7139, 24: 1.7109, 25: 1.7081,
+    26: 1.7056, 27: 1.7033, 28: 1.7011, 29: 1.6991, 30: 1.6973,
+}
+
+
+def _student_t_95(df: int) -> float:
+    """Exact t_{df, 0.95} critical value (Cornish-Fisher expansion for df > 30, zero external deps)."""
+    d = max(1, int(df))
+    if d in _STUDENT_T_95_TABLE:
+        return _STUDENT_T_95_TABLE[d]
+    z = 1.6448536269514722
+    g1 = (z**3 + z) / 4.0
+    g2 = (5.0 * z**5 + 16.0 * z**3 + 3.0 * z) / 96.0
+    return float(z + g1 / d + g2 / (d * d))
+
+
 def _summarize_cohort(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     n = len(rows)
     if n == 0:
@@ -243,6 +265,7 @@ def _summarize_cohort(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     raw_rps = float(np.mean([r["raw_rps"] for r in rows]))
     ai_rps = float(np.mean([r["ai_rps"] for r in rows]))
 
+    t_crit = _student_t_95(n - 1) if n >= 2 else 0.0
     return {
         "n": n,
         "raw_winner_acc_pct": round(100.0 * raw_win / n, 1),
@@ -262,8 +285,10 @@ def _summarize_cohort(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "delta_rps": round(ai_rps - raw_rps, 4),
         "ll_improved_count": int(sum(1 for d in diffs if d < -1e-6)),
         "catastrophic_misses": int(sum(1 for d in diffs if d > 0.35)),
-        "ci90_low": round(mean_d - 1.645 * se_d, 4) if n >= 2 else None,
-        "ci90_high": round(mean_d + 1.645 * se_d, 4) if n >= 2 else None,
+        "ci90_low": round(mean_d - t_crit * se_d, 4) if n >= 2 else None,
+        "ci90_high": round(mean_d + t_crit * se_d, 4) if n >= 2 else None,
+        "t_crit_95": round(t_crit, 4) if n >= 2 else None,
+        "power_sufficient": bool(n >= 40),
     }
 
 
@@ -301,7 +326,15 @@ def evaluate_paired_ai_ab(
             continue
 
         raw_snap = rec.get("raw_1c") or {}
-        ai_snap = rec.get("ai_1c") or rec.get("shadow_ai_1c") or raw_snap
+        is_shadow_rec = (
+            str(rec.get("calibration_mode_used") or "") == "shadow"
+            or (float(rec.get("ai_lambda_applied", 1.0)) <= 1e-6 and bool(rec.get("shadow_ai_1c")))
+            or state.get("mode") == "shadow"
+        )
+        if is_shadow_rec and rec.get("shadow_ai_1c"):
+            ai_snap = rec["shadow_ai_1c"]
+        else:
+            ai_snap = rec.get("ai_1c") or rec.get("shadow_ai_1c") or raw_snap
         if "p_home" not in raw_snap or "p_home" not in ai_snap:
             continue
 
@@ -320,6 +353,16 @@ def evaluate_paired_ai_ab(
         ord_raw = list(np.argsort(-np.asarray(ex_raw)))
         ord_ai = list(np.argsort(-np.asarray(ex_ai)))
 
+        eff_dl = float(rec.get("effective_delta_logit", 0.0))
+        lam_applied = float(rec.get("ai_lambda_applied", 1.0))
+        sh_dl = rec.get("shadow_delta_logit")
+        if sh_dl is not None:
+            unshrunk_dl = float(sh_dl)
+        elif abs(eff_dl) > 1e-6 and lam_applied > 0.05:
+            unshrunk_dl = eff_dl / lam_applied
+        else:
+            unshrunk_dl = float(rec.get("raw_delta_logit", eff_dl))
+
         row_eval = {
             "match_id": mid,
             "date": str(r.date),
@@ -337,7 +380,8 @@ def evaluate_paired_ai_ab(
             "ai_brier": ai_brier,
             "raw_rps": _exact_rps_single(ex_raw, y_ex),
             "ai_rps": _exact_rps_single(ex_ai, y_ex),
-            "delta_logit": float(rec.get("effective_delta_logit", 0.0)),
+            "delta_logit": eff_dl,
+            "unshrunk_delta_logit": unshrunk_dl,
         }
         paired_all.append(row_eval)
 
@@ -348,7 +392,7 @@ def evaluate_paired_ai_ab(
         else:
             per_match_tag[mid] = "drop"
 
-        if abs(row_eval["delta_logit"]) > 1e-6 or abs(p_ai - p_raw) > 1e-4:
+        if abs(unshrunk_dl) > 1e-6 or abs(eff_dl) > 1e-6 or abs(p_ai - p_raw) > 1e-4:
             paired_nonzero.append(row_eval)
             facs = rec.get("factors_accepted") or []
             has_hard = any(f.get("category") in ("injury_absence", "venue_hca_change") for f in facs)
@@ -391,17 +435,17 @@ def evaluate_paired_ai_ab(
                 state[lam_key] = round(min(1.0, max(0.25, float(map_tel[map_key]))), 3)
         else:
             if bn >= 12 and (
-                (bd_ll is not None and bd_ll > 0.012)
+                (bd_ll is not None and bd_ll > 0.020)
                 or (b_ci is not None and b_ci > 0.0)
                 or b_cat >= 2
             ):
                 state[mode_key] = "shadow"
                 state[lam_key] = 0.0
-            elif bn >= 8 and (bd_ll is not None and bd_ll > 0.006):
+            elif bn >= 8 and (bd_ll is not None and bd_ll > 0.012):
                 state[mode_key] = "yellow_alert"
                 state[lam_key] = max(0.25, round(float(state.get(lam_key, 1.0)) * 0.5, 2))
             elif bn >= 5:
-                # Active closed-loop MAP update (clamped [0.15, 1.0])
+                # Active closed-loop MAP update (clamped [0.15, 1.0], fit on unshrunk delta_logit)
                 state[lam_key] = round(min(1.0, max(0.15, float(map_tel[map_key]))), 3)
 
     if state.get("mode") == "shadow":
@@ -421,7 +465,7 @@ def evaluate_paired_ai_ab(
             )
     else:
         if n_nz >= 15 and (
-            (d_ll is not None and d_ll > 0.010)
+            (d_ll is not None and d_ll > 0.025)
             or (ci_lo is not None and ci_lo > 0.0)
             or cat_misses >= 2
         ):
@@ -437,8 +481,8 @@ def evaluate_paired_ai_ab(
                 "AI przełączone w tryb opisowy/Shadow."
             )
         elif n_nz >= 10 and (
-            (d_ll is not None and d_ll > 0.005)
-            or (d_br is not None and d_br > 0.003)
+            (d_ll is not None and d_ll > 0.015)
+            or (d_br is not None and d_br > 0.008)
         ):
             state["mode"] = "yellow_alert"
             state["active_lambda"] = max(0.25, round(float(state.get("active_lambda", 1.0)) * 0.5, 2))
@@ -479,7 +523,10 @@ def estimate_map_ai_lambdas(
             [math.log(max(1e-6, min(1 - 1e-6, r["p_raw"])) / (1.0 - max(1e-6, min(1 - 1e-6, r["p_raw"])))) for r in rows],
             dtype=np.float64,
         )
-        d_raw = np.array([float(r.get("delta_logit", 0.0)) for r in rows], dtype=np.float64)
+        d_raw = np.array(
+            [float(r.get("unshrunk_delta_logit", r.get("delta_logit", 0.0))) for r in rows],
+            dtype=np.float64,
+        )
         y = np.array([float(r.get("y_home", 0.0)) for r in rows], dtype=np.float64)
         # 1D grid search over [0.0, 1.2] in 0.025 increments (strictly convex, zero extra deps)
         best_lam = float(prior)

@@ -58,6 +58,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_CEV_CUPS_PATH = PROJECT_ROOT / "data_live" / "external_cups_pl_m_2026_27.jsonl"
 DEFAULT_IT_CEV_CUPS_PATH = PROJECT_ROOT / "data_live" / "external_cups_it_m_2026_27.jsonl"
 DEFAULT_DOMESTIC_CUPS_PATH = STAGE9_DATA_DIR / "domestic_cups_pl_m_2026_27.jsonl"
+DEFAULT_IT_DOMESTIC_CUPS_PATH = STAGE9_DATA_DIR / "domestic_cups_it_m_2026_27.jsonl"
 DEFAULT_DETAILS_26_PATH = STAGE9_DATA_DIR / "plusliga_2026_27_match_details.jsonl"
 
 _IT_FALSE_POSITIVE_CEV_TOKENS = (
@@ -249,57 +250,89 @@ class BioLogisticHysteresis(NovelVolleyballModel):
             evs.sort(key=lambda e: e.event_date)
 
     def _load_it_cup_schedules(self) -> None:
-        """Load clean IT_M CEV cups respecting is_international and filtering false-positive rows."""
-        if not DEFAULT_IT_CEV_CUPS_PATH.exists():
-            return
-        for ln in DEFAULT_IT_CEV_CUPS_PATH.read_text(encoding="utf-8").splitlines():
-            s = ln.strip()
-            if not s:
-                continue
-            try:
-                rec = json.loads(s)
-            except json.JSONDecodeError:
-                continue
-            if rec.get("status") != "played":
-                continue
-            url_low = str(rec.get("source_url") or "").lower()
-            if any(tok in url_low for tok in _IT_FALSE_POSITIVE_CEV_TOKENS):
-                continue
-            cid = str(rec.get("club_id") or "")
-            dt = parse_match_date(rec.get("date"))
-            if not cid or dt is None:
-                continue
-            tsets = int(safe_float(rec.get("total_sets"), 4.0) or 4)
-            is_away = safe_bool(rec.get("is_away"), False)
-            is_intl = safe_bool(rec.get("is_international"), True)
-            opp_str = str(rec.get("opponent") or "")
-            opp_low = opp_str.strip().lower()
-            trav_h = 0.0
-            tz_h = 0.0
-            if is_away and self.logistics is not None:
-                if (not is_intl) and (opp_low in _IT_DOMESTIC_CEV_ALIASES):
-                    tr = self.logistics.domestic_travel(cid, _IT_DOMESTIC_CEV_ALIASES[opp_low], season="2026-27")
-                    ow_h = safe_float(tr.get("est_travel_hours"), 3.5) or 3.5
-                    trav_h = 2.0 * ow_h
-                    tz_h = 0.0
-                else:
-                    tr = self.logistics.cev_away_travel(cid, opp_str)
-                    ow_h = safe_float(tr.get("one_way_hours"), 4.5) or 4.5
-                    trav_h = 2.0 * ow_h
-                    tz_h = abs(safe_float(tr.get("tz_shift_h"), 0.0) or 0.0)
-            elif is_away:
-                trav_h = 9.0 if is_intl else 6.0
+        """Load clean IT_M CEV cups + Coppa Italia / Supercoppa Italiana domestic cups."""
+        if DEFAULT_IT_CEV_CUPS_PATH.exists():
+            for ln in DEFAULT_IT_CEV_CUPS_PATH.read_text(encoding="utf-8").splitlines():
+                s = ln.strip()
+                if not s:
+                    continue
+                try:
+                    rec = json.loads(s)
+                except json.JSONDecodeError:
+                    continue
+                if rec.get("status") != "played":
+                    continue
+                url_low = str(rec.get("source_url") or "").lower()
+                if any(tok in url_low for tok in _IT_FALSE_POSITIVE_CEV_TOKENS):
+                    continue
+                cid = str(rec.get("club_id") or "")
+                dt = parse_match_date(rec.get("date"))
+                if not cid or dt is None:
+                    continue
+                tsets = int(safe_float(rec.get("total_sets"), 4.0) or 4)
+                is_away = safe_bool(rec.get("is_away"), False)
+                is_intl = safe_bool(rec.get("is_international"), True)
+                opp_str = str(rec.get("opponent") or "")
+                opp_low = opp_str.strip().lower()
+                trav_h = 0.0
+                tz_h = 0.0
+                if is_away and self.logistics is not None:
+                    if (not is_intl) and (opp_low in _IT_DOMESTIC_CEV_ALIASES):
+                        tr = self.logistics.domestic_travel(cid, _IT_DOMESTIC_CEV_ALIASES[opp_low], season="2026-27")
+                        ow_h = safe_float(tr.get("est_travel_hours"), 3.5) or 3.5
+                        trav_h = 2.0 * ow_h
+                        tz_h = 0.0
+                    else:
+                        tr = self.logistics.cev_away_travel(cid, opp_str)
+                        ow_h = safe_float(tr.get("one_way_hours"), 4.5) or 4.5
+                        trav_h = 2.0 * ow_h
+                        tz_h = abs(safe_float(tr.get("tz_shift_h"), 0.0) or 0.0)
+                elif is_away:
+                    trav_h = 9.0 if is_intl else 6.0
 
-            self._cup_events_by_club.setdefault(cid, []).append(
-                _CupEvent(
-                    event_date=dt,
-                    club_id=cid,
-                    total_sets=tsets,
-                    travel_hours=trav_h,
-                    tz_shift_h=tz_h,
-                    is_international=is_intl,
+                self._cup_events_by_club.setdefault(cid, []).append(
+                    _CupEvent(
+                        event_date=dt,
+                        club_id=cid,
+                        total_sets=tsets,
+                        travel_hours=trav_h,
+                        tz_shift_h=tz_h,
+                        is_international=is_intl,
+                    )
                 )
-            )
+
+        # Domestic Italian cups (Coppa Italia & Supercoppa Italiana)
+        if DEFAULT_IT_DOMESTIC_CUPS_PATH.exists():
+            for ln in DEFAULT_IT_DOMESTIC_CUPS_PATH.read_text(encoding="utf-8").splitlines():
+                s = ln.strip()
+                if not s:
+                    continue
+                try:
+                    rec = json.loads(s)
+                except json.JSONDecodeError:
+                    continue
+                if rec.get("status") != "played":
+                    continue
+                dt = parse_match_date(rec.get("date"))
+                if dt is None:
+                    continue
+                hs = safe_float(rec.get("home_sets"))
+                as_ = safe_float(rec.get("away_sets"))
+                tsets = int(safe_float(rec.get("total_sets"), (hs or 2) + (as_ or 2)) or 4)
+                cids = [rec.get("club_id")] if rec.get("club_id") else [rec.get("home_club_id"), rec.get("away_club_id")]
+                for cid in cids:
+                    if not cid:
+                        continue
+                    self._cup_events_by_club.setdefault(str(cid), []).append(
+                        _CupEvent(
+                            event_date=dt,
+                            club_id=str(cid),
+                            total_sets=tsets,
+                            travel_hours=4.0,
+                            tz_shift_h=0.0,
+                            is_international=False,
+                        )
+                    )
         for evs in self._cup_events_by_club.values():
             evs.sort(key=lambda e: e.event_date)
 
@@ -398,13 +431,26 @@ class BioLogisticHysteresis(NovelVolleyballModel):
         if is_neutral_match(match):
             return 0.0
         st = self._get_club(home_club_id)
-        cap = self.logistics.get_club_capacity(home_club_id) if self.logistics is not None else 3000
+        venue_name = match.get("venue_name")
+        cap = (
+            self.logistics.get_club_capacity(home_club_id, venue_name=venue_name)
+            if self.logistics is not None
+            else 3000
+        )
         cap_f = float(cap or 3000)
         # Capacity acoustic resonance (gentle log scale centered at 3000 seats)
         cap_bonus = 0.004 * math.log(max(cap_f, 800.0) / 3000.0)
+        # Mild altitude adaptation bonus (e.g. Cuneo 534m / Perugia 400m vs coastal clubs 8m)
+        alt_bonus = 0.0
+        if self.logistics is not None and match.get("away_club_id"):
+            alt_diff = self.logistics.get_club_altitude(home_club_id) - self.logistics.get_club_altitude(
+                str(match["away_club_id"])
+            )
+            if alt_diff > 150.0:
+                alt_bonus = min(0.004, 0.0025 * ((alt_diff - 150.0) / 400.0))
         # Causal rolling crowd-fill acoustic modulation
         crowd_mod = 0.006 * (st.crowd_fill_ewma - 0.65)
-        raw_fortress = self.base_home_logit + cap_bonus + crowd_mod + st.fortress_resid
+        raw_fortress = self.base_home_logit + cap_bonus + alt_bonus + crowd_mod + st.fortress_resid
         raw_fortress = max(min(raw_fortress, 0.055), -0.015)
 
         if safe_bool(match.get("is_covid_empty_arena"), False):

@@ -27,6 +27,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.external_data_store import (
+    DEFAULT_IT_LIVE_PMS_PATH,
     DEFAULT_IT_TEAM_STATS_PATH,
     DEFAULT_LIVE_PMS_PATH,
     read_live_pms_latest,
@@ -43,6 +44,7 @@ from deploy.sync_superlega_live import (
 )
 
 LEGAVOLLEY_TEAM_STATS_URL = "https://www.legavolley.it/statistiche/?TipoStat=1.4"
+LEGAVOLLEY_PLAYER_SCORERS_URL = "https://www.legavolley.it/statistiche/?TipoStat=1.1"
 
 
 class _SimpleTableParser(HTMLParser):
@@ -314,7 +316,7 @@ def snapshot_it_m_lineups_from_legavolley(
             seen_cids = cand_cids
             break
 
-    # Fallback: scan full page so all 12 SuperLega clubs (including Milano/Prata) are captured
+    # Fallback 1: scan full classifica page so all 12 SuperLega clubs (including Milano/Prata) are captured
     if len(team_pairs) < 12:
         for m in re.finditer(r'href=["\'][^"\']*/team/(\d+)[^"\']*["\'][^>]*>([^<]+)<', html_c, re.I):
             tid, txt = m.group(1), " ".join(m.group(2).split())
@@ -324,6 +326,21 @@ def snapshot_it_m_lineups_from_legavolley(
                 seen_cids.add(cid)
             if len(team_pairs) >= 12:
                 break
+
+    # Fallback 2: query legavolley.it/squadre/ directly if any SuperLega club (e.g. Milano/Prata) was missed
+    if len(team_pairs) < 12:
+        try:
+            html_sq = _fetch_html("https://www.legavolley.it/squadre/")
+            for m in re.finditer(r'href=["\'][^"\']*/team/(\d+)[^"\']*["\'][^>]*>([^<]+)<', html_sq, re.I):
+                tid, txt = m.group(1), " ".join(m.group(2).split())
+                cid = resolve_it_m_club(txt)
+                if cid and cid != "it_m_unknown" and cid not in seen_cids:
+                    team_pairs.append((tid, cid))
+                    seen_cids.add(cid)
+                if len(team_pairs) >= 12:
+                    break
+        except Exception:
+            pass
 
     rows: List[Dict[str, Any]] = []
     for tid, cid in team_pairs:
@@ -335,16 +352,21 @@ def snapshot_it_m_lineups_from_legavolley(
         tp_t.feed(html_t)
         players: List[str] = []
         for tbl in tp_t.tables:
-            if not tbl:
+            if not tbl or len(tbl) < 5:
                 continue
             hdr = " ".join(tbl[0]).lower()
-            if "player" in hdr or "ruolo" in hdr or "giocatore" in hdr:
+            if any(k in hdr for k in ("player", "ruolo", "giocatore", "atleta", "nome", "cognome")):
                 for r in tbl[1:]:
                     if len(r) >= 4:
                         pname = _clean_legavolley_player_name(r[2], r[3])
-                        if pname and len(pname.split()) >= 2:
-                            players.append(pname)
-                break
+                    elif len(r) >= 3:
+                        pname = _clean_legavolley_player_name(r[1], r[2])
+                    else:
+                        pname = ""
+                    if pname and len(pname.split()) >= 2:
+                        players.append(pname)
+                if len(players) >= 6:
+                    break
         if len(players) >= 6:
             rows.append(
                 {
@@ -360,18 +382,108 @@ def snapshot_it_m_lineups_from_legavolley(
     return append_dated_lineup_snapshots(rows, path)
 
 
+def snapshot_it_m_live_pms_from_legavolley(
+    path: Path = DEFAULT_IT_LIVE_PMS_PATH,
+) -> int:
+    """
+    Scrape 100% FREE public SuperLega player scoring rankings (`legavolley.it/statistiche/?TipoStat=1.1`)
+    into `data_live/live_pms_it_m_2026_27.jsonl` (mirrors PL_M `live_pms_pl_m_2026_27.jsonl` schema for AI VORP shocks).
+    """
+    from app.ai_guardrails import norm_ascii
+
+    try:
+        html = _fetch_html(LEGAVOLLEY_PLAYER_SCORERS_URL, timeout=20)
+    except Exception:
+        return 0
+    tp = _SimpleTableParser()
+    tp.feed(html)
+    best_tbl: List[List[str]] = []
+    for tbl in tp.tables:
+        if len(tbl) > len(best_tbl) and len(tbl) >= 15:
+            best_tbl = tbl
+    if not best_tbl:
+        return 0
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recs: Dict[str, Dict[str, Any]] = {}
+    rank_idx = 0
+    for row in best_tbl[1:]:
+        if len(row) < 5:
+            continue
+        # Typical columns: Pos | Giocatore | Squadra | Partite | Set | Punti ...
+        name_raw = str(row[1] or "").strip()
+        club_raw = str(row[2] or "").strip()
+        if not name_raw or len(name_raw) < 3:
+            continue
+        cid = resolve_it_m_club(club_raw)
+        if not cid or cid == "it_m_unknown":
+            continue
+        rank_idx += 1
+        p_norm = norm_ascii(name_raw)
+        if not p_norm:
+            continue
+        sets_val = _parse_it_float(row[4]) if len(row) > 4 else None
+        pts_val = _parse_it_float(row[5]) if len(row) > 5 else None
+        pkey = f"{cid}::{p_norm}"
+        recs[pkey] = {
+            "player_key": pkey,
+            "club_id": cid,
+            "team": club_raw,
+            "player_name": name_raw,
+            "player_norm": p_norm,
+            "position_pl": "",
+            "score_rank": rank_idx,
+            "sets": int(round(sets_val)) if sets_val is not None else None,
+            "points": int(round(pts_val)) if pts_val is not None else None,
+            "season": "2026-27",
+            "league_id": "IT_M",
+            "source": "legavolley.it/statistiche/?TipoStat=1.1",
+            "recorded_at_utc": now_iso,
+        }
+    if not recs:
+        return 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        for r in recs.values():
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    return len(recs)
+
+
 def main() -> None:
+    import os
+
+    from app.persistence import LivePersistenceSync
+
     parser = argparse.ArgumentParser(description="0-PLN Dated Lineup & Team Stats Logger for Stage-11/12")
     parser.add_argument("--date", default=datetime.now(timezone.utc).strftime("%Y-%m-%d"))
     parser.add_argument("--skip-it-web", action="store_true", help="Skip live HTTP fetch from legavolley.it")
+    parser.add_argument("--dataset-repo", default="", help="Optional private HF Dataset repo to sync snapshots")
     args = parser.parse_args()
     n_pl = snapshot_pl_m_lineups_from_live_pms(args.date)
     print(f"[LINEUPS] PL_M snapshots added ({args.date}): {n_pl} -> {DEFAULT_LIVE_LINEUPS_PL_PATH.name}")
+    n_it_stats = 0
+    n_it_lu = 0
+    n_it_pms = 0
     if not args.skip_it_web:
         n_it_stats = snapshot_it_m_team_stats_from_legavolley()
         print(f"[STATS]   IT_M team box_stats saved: {n_it_stats} clubs -> {DEFAULT_IT_TEAM_STATS_PATH.name}")
         n_it_lu = snapshot_it_m_lineups_from_legavolley(args.date)
         print(f"[LINEUPS] IT_M snapshots added ({args.date}): {n_it_lu} -> {DEFAULT_LIVE_LINEUPS_IT_PATH.name}")
+        n_it_pms = snapshot_it_m_live_pms_from_legavolley()
+        print(f"[PMS]     IT_M live player rankings saved: {n_it_pms} players -> {DEFAULT_IT_LIVE_PMS_PATH.name}")
+
+    hf_token = (os.environ.get("HF_TOKEN") or "").strip()
+    if args.dataset_repo and hf_token:
+        sync = LivePersistenceSync(storage_backend="hf_dataset", hf_dataset_repo=args.dataset_repo, hf_token=hf_token)
+        for p_sync, cnt in (
+            (DEFAULT_LIVE_LINEUPS_PL_PATH, n_pl),
+            (DEFAULT_IT_TEAM_STATS_PATH, n_it_stats),
+            (DEFAULT_LIVE_LINEUPS_IT_PATH, n_it_lu),
+            (DEFAULT_IT_LIVE_PMS_PATH, n_it_pms),
+        ):
+            if p_sync.exists() and cnt > 0:
+                ok = sync.push_file(p_sync, f"Sync {p_sync.name} ({args.date}, +{cnt})")
+                print(f"[HF]      push {p_sync.name}: {'OK' if ok else 'FAILED'}")
 
 
 if __name__ == "__main__":

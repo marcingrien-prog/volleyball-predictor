@@ -696,7 +696,7 @@ def parse_calendario_html(
     season: str = "2026-27",
     filter_by_season_dates: bool = True,
 ) -> List[Dict[str, Any]]:
-    """
+    r"""
     Parse all SuperLega matches from `legavolley.it/calendario/` HTML.
     Uses a two-tier strategy:
       1) Structured `<tr>` table row parsing (`_RowCellParser`).
@@ -987,7 +987,7 @@ def fetch_match_boxscore(
 # Logo Downloader (`legavolley.it/classifica/` -> `/team/{tid}`)
 # ---------------------------------------------------------------------------
 def parse_classifica_team_links(html: str) -> List[Tuple[str, str]]:
-    """
+    r"""
     Extract unique `(team_id, team_label)` pairs from `legavolley.it/classifica/` HTML
     by scanning `/team/(\d+)` links.
     """
@@ -1309,6 +1309,7 @@ def sync_superlega(
         try:
             ph_html = fetch_html(phase_url, timeout=20)
             for rec in parse_calendario_html(ph_html, season=season):
+                rec["phase"] = "Regular Season"
                 all_scraped[rec["match_id"]] = rec
         except Exception as exc:
             print(f"[WARN] Could not fetch {phase_url}: {exc}")
@@ -1320,6 +1321,8 @@ def sync_superlega(
         try:
             po_html = fetch_html(po_url, timeout=20)
             for rec in parse_calendario_html(po_html, season=season):
+                rec["phase"] = "Play-Off"
+                rec["is_playoff"] = True
                 all_scraped.setdefault(rec["match_id"], rec)
         except Exception as exc:
             print(f"[WARN] Could not fetch {po_url}: {exc}")

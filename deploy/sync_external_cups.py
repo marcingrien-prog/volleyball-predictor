@@ -403,7 +403,8 @@ def sync_external_cups(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sync 100% FREE CEV & Puchar Polski schedules for deterministic fatigue")
+    parser = argparse.ArgumentParser(description="Sync 100% FREE CEV & Domestic Cup schedules (PL_M + IT_M)")
+    parser.add_argument("--league", choices=["PL_M", "IT_M", "both"], default="both")
     parser.add_argument("--dataset-repo", default=os.environ.get("HF_DATASET_REPO", ""))
     parser.add_argument("--token", default=os.environ.get("HF_TOKEN", ""))
     parser.add_argument("--dry-run", action="store_true")
@@ -416,12 +417,19 @@ def main() -> None:
         hf_token=token or None,
         enable_backups=True,
     )
+    leagues = ["PL_M", "IT_M"] if args.league == "both" else [args.league]
+    pull_paths = [
+        DEFAULT_EXTERNAL_CUPS_PATH if lg == "PL_M" else DEFAULT_IT_EXTERNAL_CUPS_PATH
+        for lg in leagues
+    ]
     if persistence.is_hf_active and not args.dry_run:
-        persistence.pull_on_startup([DEFAULT_EXTERNAL_CUPS_PATH])
+        persistence.pull_on_startup(pull_paths)
 
-    added = sync_external_cups(dry_run=args.dry_run)
-    if added > 0 and persistence.is_hf_active and DEFAULT_EXTERNAL_CUPS_PATH.exists():
-        persistence.push_file(DEFAULT_EXTERNAL_CUPS_PATH, f"Sync CEV/PP cup records ({added} updates)")
+    for lg in leagues:
+        target_path = DEFAULT_EXTERNAL_CUPS_PATH if lg == "PL_M" else DEFAULT_IT_EXTERNAL_CUPS_PATH
+        added = sync_external_cups(cups_path=target_path, dry_run=args.dry_run, league_id=lg)
+        if added > 0 and persistence.is_hf_active and target_path.exists():
+            persistence.push_file(target_path, f"Sync {lg} CEV/Cup records ({added} updates)")
 
 
 if __name__ == "__main__":

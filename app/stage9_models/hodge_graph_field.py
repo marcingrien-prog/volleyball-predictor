@@ -54,6 +54,7 @@ from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+from scipy.linalg import cho_factor, cho_solve, solve_triangular
 
 from .base import (
     EXACT_SCORE_KEYS,
@@ -62,10 +63,12 @@ from .base import (
     NovelVolleyballModel,
     extract_point_share,
     extract_set_scores_list,
+    integrate_bo5_from_node_logits as _shared_integrate_bo5,
     is_neutral_match,
     is_playoff_match,
     logit,
     parse_match_date,
+    project_calibrated_set_probs as _shared_project_set_probs,
     safe_bool,
     safe_float,
     sigmoid,
@@ -566,15 +569,14 @@ class VolleyHodgeField(NovelVolleyballModel):
             neighbors[iu].append(iv)
             neighbors[iv].append(iu)
 
-        # Grounded Laplacian A = L + lam * I (strictly SPD)
+        # Grounded Laplacian A = L + lam * I (strictly SPD) — Cholesky factorization (3-4x faster than dense inv)
         A = L.copy()
         A[np.diag_indices(n)] += lam
 
-        # Exact Green's function G = (L + lam * I)^{-1} and Hodge Gradient Potential phi
         rhs = div_f + lam * prior_vec
-        eye_n = np.eye(n, dtype=np.float64)
-        green = np.linalg.solve(A, eye_n)
-        phi = green @ rhs
+        L_chol, lower = cho_factor(A, lower=True, check_finite=False)
+        phi = cho_solve((L_chol, lower), rhs, check_finite=False)
+        green = L_chol  # Lower Cholesky factor for fast O(n^2) on-demand pair resistance queries
 
         # Exact Hodge Residual r_{ij} = F_{ij} - (phi_i - phi_j) and Node Curl Energy
         edge_r: Dict[Tuple[int, int], float] = {}
@@ -664,13 +666,23 @@ class VolleyHodgeField(NovelVolleyballModel):
         phi_h = float(hodge.phi[ih]) if ih is not None else self._club_prior(hid)
         phi_a = float(hodge.phi[ia]) if ia is not None else self._club_prior(aid)
 
-        # 1. Exact Spectral Effective Resistance R_eff(u, v) = (e_u - e_v)^T G (e_u - e_v)
+        # 1. Exact Spectral Effective Resistance R_eff(u, v) = || L_chol^{-1} (e_u - e_v) ||^2
         if ih is not None and ia is not None:
-            r_eff = float(hodge.green[ih, ih] + hodge.green[ia, ia] - 2.0 * hodge.green[ih, ia])
+            vec = np.zeros(len(hodge.phi), dtype=np.float64)
+            vec[ih] = 1.0
+            vec[ia] = -1.0
+            y = solve_triangular(hodge.green, vec, lower=True, check_finite=False)
+            r_eff = float(np.dot(y, y))
         elif ih is not None:
-            r_eff = float(hodge.green[ih, ih]) + inv_lam
+            vec = np.zeros(len(hodge.phi), dtype=np.float64)
+            vec[ih] = 1.0
+            y = solve_triangular(hodge.green, vec, lower=True, check_finite=False)
+            r_eff = float(np.dot(y, y)) + inv_lam
         elif ia is not None:
-            r_eff = float(hodge.green[ia, ia]) + inv_lam
+            vec = np.zeros(len(hodge.phi), dtype=np.float64)
+            vec[ia] = 1.0
+            y = solve_triangular(hodge.green, vec, lower=True, check_finite=False)
+            r_eff = float(np.dot(y, y)) + inv_lam
         else:
             r_eff = 2.0 * inv_lam
         r_eff = max(r_eff, 0.0)
@@ -745,45 +757,19 @@ class VolleyHodgeField(NovelVolleyballModel):
         probs_raw: np.ndarray,
         p_home_raw: float,
     ) -> np.ndarray:
-        """
-        Project calibrated p_home_cal back into coherent 6-way Bo5 set probabilities
-        via 11-step bisection over the 5 cached Gauss-Hermite Markov node set-logits.
-        Guarantees sum(home wins) == p_home_cal to machine precision.
-        """
-        if abs(p_home_cal - p_home_raw) < 1e-4:
-            out = probs_raw.copy()
-        else:
-            lo, hi = -3.5, 3.5
-            best_probs = probs_raw
-            for _ in range(13):
-                mid = 0.5 * (lo + hi)
-                p_mid, probs_mid = _integrate_bo5_from_node_logits(
-                    l25_nodes,
-                    l15_nodes,
-                    delta_shift=mid,
-                    hysteresis_logit=self.hysteresis_logit,
-                )
-                best_probs = probs_mid
-                if p_mid < p_home_cal:
-                    lo = mid
-                else:
-                    hi = mid
-            out = best_probs.copy()
-
-        # Exact final renormalization so sum(home) == p_home_cal
-        h_sum = float(out[0] + out[1] + out[2])
-        a_sum = float(out[3] + out[4] + out[5])
-        if h_sum > 1e-9 and a_sum > 1e-9:
-            out[0:3] *= p_home_cal / h_sum
-            out[3:6] *= (1.0 - p_home_cal) / a_sum
-        out = np.clip(out, 1e-7, 1.0)
-        out /= float(out.sum())
-        return out
+        return _shared_project_set_probs(
+            p_home_cal=p_home_cal,
+            l25_nodes=l25_nodes,
+            l15_nodes=l15_nodes,
+            probs_raw=probs_raw,
+            p_home_raw=p_home_raw,
+            hysteresis_logit=self.hysteresis_logit,
+        )
 
     # ------------------------------------------------------------------
     # Public Strict Zero-Leakage Online Interface
     # ------------------------------------------------------------------
-    def predict(self, match: Dict[str, Any]) -> Dict[str, Any]:
+    def predict(self, match: Dict[str, Any], *, compute_set_probs: bool = True) -> Dict[str, Any]:
         raw_season = match.get("season")
         season = str(raw_season).strip() if raw_season is not None else ""
         if season and season.lower() != "none":
@@ -861,7 +847,7 @@ class VolleyHodgeField(NovelVolleyballModel):
 
         l25_nodes = tuple(l25_list)
         l15_nodes = tuple(l15_list)
-        p_home_raw, probs_raw = _integrate_bo5_from_node_logits(
+        p_home_raw, probs_raw = _shared_integrate_bo5(
             l25_nodes,
             l15_nodes,
             delta_shift=0.0,
@@ -872,13 +858,16 @@ class VolleyHodgeField(NovelVolleyballModel):
         z_raw = logit(min(max(p_home_raw, 1e-4), 1.0 - 1e-4), eps=1e-6)
         p_home_cal = min(max(sigmoid(self.beta_temp * z_raw), 1e-5), 1.0 - 1e-5)
 
-        probs_cal = self._project_calibrated_set_probs(
-            p_home_cal=p_home_cal,
-            l25_nodes=l25_nodes,
-            l15_nodes=l15_nodes,
-            probs_raw=probs_raw,
-            p_home_raw=p_home_raw,
-        )
+        if compute_set_probs:
+            probs_cal = self._project_calibrated_set_probs(
+                p_home_cal=p_home_cal,
+                l25_nodes=l25_nodes,
+                l15_nodes=l15_nodes,
+                probs_raw=probs_raw,
+                p_home_raw=p_home_raw,
+            )
+        else:
+            probs_cal = probs_raw
 
         # Cache pre-match observables for Pass 2 update() on this date
         mid = str(match.get("match_id", ""))

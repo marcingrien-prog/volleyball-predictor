@@ -49,13 +49,47 @@ GLICKO2_V2_CALIBRATORS: Dict[str, Dict[str, Any]] = {
     },
 }
 
-# Frozen strictly causal (< 2026-27) Tier-1 IT_M CoherentBo5SetModel (excludes A2/A3 lower-tier rows)
+# Genuine Tier-1-only (`division_tier == 1`, strictly < 2026-27) IT_M SuperLega CoherentBo5SetModel
+# (eliminates multi-tier A2/A3 distortion where hca_5_mult=0.528 and sigma_u=0.664 were over-inflated)
 IT_M_TIER1_SET_MODEL_V9: Dict[str, float] = {
-    "sigma_u": 0.663743,
-    "tau_5": 0.855634,
-    "hca_5_mult": 0.528313,
-    "set4_bias": 0.045909,
-    "c_rd": 0.122506,
+    "sigma_u": 0.564888,
+    "tau_5": 0.700575,
+    "hca_5_mult": 0.227463,
+    "set4_bias": 0.117679,
+    "c_rd": 0.225796,
+}
+
+# Strictly causal (< 2026-27 PL_M + IT_M) ThreeModalTotalPointsModel with active avg_pts_per_set_ewma (coef[8] != 0)
+# Never modifies read-only outputs/stage3/production_artifacts.json; cuts PL_M Live bias -0.97 -> -0.43 pts
+# and activates team pace/deuce sensitivity across k=3,4,5 sets.
+TOTAL_POINTS_MODEL_V10: Dict[str, Any] = {
+    "ridge_alpha": 25.0,
+    "include_proxy": False,
+    "season_decay": 0.88,
+    "extra_mode": "none",
+    "models": {
+        "3": {
+            "coef": [0.0, 0.0, -0.67687304, -1.68500232, -0.21805738, -0.93534504, -0.03453006, -0.93534504, -0.12632142],
+            "intercept": 138.93702047,
+        },
+        "4": {
+            "coef": [0.0, 0.0, -0.68412025, -0.54072563, -0.46099034, -0.17938678, -0.20608167, -0.17938678, 0.44735298],
+            "intercept": 185.11966469,
+        },
+        "5": {
+            "coef": [0.0, 0.0, -1.95232225, -2.02546399, 0.24981069, 0.44920910, -0.43755072, 0.44920910, 1.10173306],
+            "intercept": 213.49119813,
+        },
+    },
+    "stds": {
+        "M_3": 7.988877,
+        "M_4": 8.599996,
+        "M_5": 9.883782,
+        "W_3": 8.1,
+        "W_4": 8.8,
+        "W_5": 9.5,
+    },
+    "proxy_offsets": {},
 }
 
 

@@ -94,17 +94,26 @@ def build_frozen_preseason_player_skills(
         pms = pd.read_parquet(
             pms_path,
             columns=[
+                "match_id",
+                "club_id",
                 "country",
                 "division_tier",
                 "gender",
                 "season",
                 "has_match_record",
                 "played_in_match",
+                "is_libero",
                 "player_name_canonical",
                 "player_name_raw",
                 "sets_played",
                 "points_total",
                 "points_balance",
+                "attack_total",
+                "attack_eff_pct",
+                "reception_total",
+                "reception_pos_pct",
+                "reception_errors",
+                "block_points",
             ],
             filters=[("gender", "==", "M"), ("division_tier", "==", 1)],
         )
@@ -123,27 +132,119 @@ def build_frozen_preseason_player_skills(
         _SKILL_CACHE[cache_key] = {}
         return {}
 
-    pms["sets_played"] = pd.to_numeric(pms["sets_played"], errors="coerce").fillna(0.0)
-    pms["points_total"] = pd.to_numeric(pms["points_total"], errors="coerce").fillna(0.0)
-    pms["points_balance"] = pd.to_numeric(pms["points_balance"], errors="coerce").fillna(0.0)
-    pms = pms.loc[pms["sets_played"] > 0.0]
+    for col in (
+        "sets_played",
+        "points_total",
+        "points_balance",
+        "attack_total",
+        "attack_eff_pct",
+        "reception_total",
+        "reception_pos_pct",
+        "reception_errors",
+        "block_points",
+    ):
+        pms[col] = pd.to_numeric(pms[col], errors="coerce").fillna(0.0)
+    pms["is_libero"] = pms["is_libero"].fillna(False).astype(float)
+    pms = pms.loc[pms["sets_played"] > 0.0].copy()
 
-    # Compute raw impact per set + cross-league translation (+0.35 IT->PL, -0.35 PL->IT)
-    pms["imp_ps"] = (pms["points_total"] + 0.5 * pms["points_balance"]) / pms["sets_played"]
-    pms["trans"] = 0.0
-    pms.loc[(pms["country"] == "IT") & (target_ctry == "PL"), "trans"] = 0.35
-    pms.loc[(pms["country"] == "PL") & (target_ctry == "IT"), "trans"] = -0.35
-    pms["adj_imp"] = (pms["imp_ps"] + pms["trans"]).clip(-4.0, 10.0)
-    pms["gap"] = (target_yr - pms["s_yr"]).clip(1, 3)
-    pms["decay"] = 0.65 ** (pms["gap"] - 1)
-    pms["w_sets"] = pms["sets_played"] * pms["decay"]
-    pms["w_imp"] = pms["adj_imp"] * pms["w_sets"]
+    # Team match-level attack efficiency (strictly < target_yr) to evaluate Setters fairly
+    att_w = pms["attack_total"].clip(lower=0.0)
+    pms["_att_num"] = pms["attack_eff_pct"] * att_w
+    team_match_att = (
+        pms.groupby(["match_id", "club_id"], sort=False)
+        .agg(att_num=("_att_num", "sum"), att_den=("attack_total", "sum"))
+        .reset_index()
+    )
+    team_match_att["team_att_eff"] = (
+        team_match_att["att_num"] / team_match_att["att_den"].clip(lower=1.0)
+    ).clip(-10.0, 75.0)
+    pms = pms.merge(team_match_att[["match_id", "club_id", "team_att_eff"]], on=["match_id", "club_id"], how="left")
+    pms["team_att_eff"] = pms["team_att_eff"].fillna(30.0)
 
     name_col = pms["player_name_canonical"].fillna(pms["player_name_raw"]).astype(str)
     pms["p_key"] = name_col.map(_norm_player_name)
-    pms = pms.loc[pms["p_key"] != ""]
+    pms = pms.loc[pms["p_key"] != ""].copy()
 
-    grp = pms.groupby("p_key", sort=False).agg(w_imp=("w_imp", "sum"), w_sets=("w_sets", "sum"))
+    pms["gap"] = (target_yr - pms["s_yr"]).clip(1, 3)
+    pms["decay"] = 0.65 ** (pms["gap"] - 1)
+    pms["w_sets"] = pms["sets_played"] * pms["decay"]
+    pms["_rec_pos_w"] = pms["reception_pos_pct"] * (pms["reception_total"] + 0.01)
+    pms["_rec_den"] = pms["reception_total"] + 0.01
+    pms["_team_att_w"] = pms["team_att_eff"] * pms["sets_played"]
+    pms["_lib_w"] = pms["is_libero"] * pms["sets_played"]
+
+    # Aggregate per (player, country, s_yr) to infer position & compute within-position Z-score
+    ps = (
+        pms.groupby(["p_key", "country", "s_yr"], sort=False)
+        .agg(
+            sets=("sets_played", "sum"),
+            w_sets=("w_sets", "sum"),
+            pts=("points_total", "sum"),
+            bal=("points_balance", "sum"),
+            att=("attack_total", "sum"),
+            rec=("reception_total", "sum"),
+            rec_err=("reception_errors", "sum"),
+            rec_pos_num=("_rec_pos_w", "sum"),
+            rec_pos_den=("_rec_den", "sum"),
+            blk=("block_points", "sum"),
+            team_att_num=("_team_att_w", "sum"),
+            lib_num=("_lib_w", "sum"),
+        )
+        .reset_index()
+    )
+    ps = ps.loc[ps["sets"] >= 3.0].copy()
+    if ps.empty:
+        _SKILL_CACHE[cache_key] = {}
+        return {}
+
+    att_ps = ps["att"] / ps["sets"]
+    rec_ps = ps["rec"] / ps["sets"]
+    blk_ps = ps["blk"] / ps["sets"]
+    lib_rate = ps["lib_num"] / ps["sets"]
+    rec_pos_avg = ps["rec_pos_num"] / ps["rec_pos_den"].clip(lower=0.01)
+    team_att_avg = ps["team_att_num"] / ps["sets"]
+
+    # Positional classification: L (Libero), S (Setter), MB (Middle), W (OH/OP Wing)
+    pos_list: List[str] = []
+    for lr, ap, rp, bp in zip(lib_rate, att_ps, rec_ps, blk_ps):
+        if lr >= 0.5 or (ap < 0.25 and rp >= 2.2):
+            pos_list.append("L")
+        elif ap < 1.3 and rp < 0.6 and bp < 0.7:
+            pos_list.append("S")
+        elif bp >= 0.42 and ap < 4.5 and rp < 1.0:
+            pos_list.append("MB")
+        else:
+            pos_list.append("W")
+    ps["pos"] = pos_list
+
+    # Position-appropriate raw quality metric (eliminates negative drag on elite Liberos & Setters!)
+    wing_raw = (ps["pts"] + 0.5 * ps["bal"]) / ps["sets"]
+    lib_raw = (rec_pos_avg / 100.0) - 0.65 * (ps["rec_err"] / ps["sets"])
+    setter_raw = 0.55 * ((ps["pts"] + 0.5 * ps["bal"]) / ps["sets"]) + 0.45 * ((team_att_avg - 30.0) / 10.0)
+    ps["raw_metric"] = wing_raw
+    ps.loc[ps["pos"] == "L", "raw_metric"] = lib_raw[ps["pos"] == "L"]
+    ps.loc[ps["pos"] == "S", "raw_metric"] = setter_raw[ps["pos"] == "S"]
+
+    # Standardize strictly within each (country, pos) group (< target_yr)
+    grp_stats = (
+        ps.loc[ps["sets"] >= 10.0]
+        .groupby(["country", "pos"], sort=False)["raw_metric"]
+        .agg(["mean", "std"])
+        .reset_index()
+    )
+    ps = ps.merge(grp_stats, on=["country", "pos"], how="left")
+    ps["mean"] = ps["mean"].fillna(0.0)
+    ps["std"] = ps["std"].fillna(1.0).clip(lower=0.05)
+    ps["z_pos"] = ((ps["raw_metric"] - ps["mean"]) / ps["std"]).clip(-2.5, 2.8)
+
+    # Cross-league translation (+0.35 IT->PL, -0.35 PL->IT) & calibrated scale
+    ps["trans"] = 0.0
+    ps.loc[(ps["country"] == "IT") & (target_ctry == "PL"), "trans"] = 0.35
+    ps.loc[(ps["country"] == "PL") & (target_ctry == "IT"), "trans"] = -0.35
+    ps["adj_imp"] = (1.15 * ps["z_pos"] + ps["trans"]).clip(-3.2, 3.6)
+    ps["w_imp"] = ps["adj_imp"] * ps["w_sets"]
+
+    grp = ps.groupby("p_key", sort=False).agg(w_imp=("w_imp", "sum"), w_sets=("w_sets", "sum"))
     out: Dict[str, Tuple[float, float]] = {}
     fl_counts: Dict[str, List[str]] = {}
     for pk, row in grp.iterrows():

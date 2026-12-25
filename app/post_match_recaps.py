@@ -510,8 +510,8 @@ def build_post_match_diagnostics(
     elif w_share is not None and w_share >= 0.53:
         lesson = {
             "key": "real_shift",
-            "text_pl": f"{w_short} był realnie lepszy na boisku — to sygnał zmiany formy. Ranking Glicko-2 "
-            "automatycznie podniósł już jego ocenę na kolejne mecze.",
+            "text_pl": f"{w_short} był realnie lepszy na boisku — to sygnał zmiany formy. Konsensus silników "
+            "(Glicko-2 + 5 modeli taktycznych) automatycznie podniósł już jego ocenę na kolejne mecze.",
         }
     else:
         lesson = {

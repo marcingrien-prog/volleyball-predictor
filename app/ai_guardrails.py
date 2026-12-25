@@ -20,16 +20,44 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
+
+
+class _EuropeWarsawFallbackTZ(tzinfo):
+    """Exact EU CET/CEST DST fallback (UTC+1 / UTC+2) when tzdata is absent on Windows."""
+
+    @staticmethod
+    def _last_sunday(year: int, month: int) -> int:
+        # Month is 3 (March, 31 days) or 10 (October, 31 days)
+        last_day = datetime(year, month, 31)
+        return 31 - ((last_day.weekday() + 1) % 7)
+
+    def dst(self, dt: Optional[datetime]) -> timedelta:
+        if dt is None:
+            return timedelta(0)
+        y = dt.year
+        start = datetime(y, 3, self._last_sunday(y, 3), 2, 0)
+        end = datetime(y, 10, self._last_sunday(y, 10), 3, 0)
+        naive = dt.replace(tzinfo=None)
+        if start <= naive < end:
+            return timedelta(hours=1)
+        return timedelta(0)
+
+    def utcoffset(self, dt: Optional[datetime]) -> timedelta:
+        return timedelta(hours=1) + self.dst(dt)
+
+    def tzname(self, dt: Optional[datetime]) -> str:
+        return "CEST" if self.dst(dt) else "CET"
+
 
 try:
     from zoneinfo import ZoneInfo
 
-    WARSAW_TZ = ZoneInfo("Europe/Warsaw")
+    WARSAW_TZ: tzinfo = ZoneInfo("Europe/Warsaw")
 except Exception:  # pragma: no cover - Windows fallback when tzdata is absent
-    WARSAW_TZ = timezone(timedelta(hours=1))
+    WARSAW_TZ = _EuropeWarsawFallbackTZ()
 
 from app.runtime_paths import ensure_portable_project_root
 from app.schemas import AiExtractedFactor, AiSourceItem
@@ -273,18 +301,25 @@ def freshness_decay(missed_recent_matches: int) -> float:
 
 
 def _rank_to_live_shock_logit(rec: Dict[str, Any]) -> float:
-    """Calibrated Bayesian fallback shock from live 2026-27 statsPlayers.html rankings."""
+    """Calibrated VORP Bayesian fallback shock from live 2026-27 player rankings."""
     pos = norm_ascii(str(rec.get("position_pl") or ""))
-    if "libero" in pos:
-        return -0.10
-    if "rozgrywajacy" in pos:
-        mvp_r = rec.get("mvp_rank")
-        if isinstance(mvp_r, int) and mvp_r <= 25:
-            return -0.22
-        return -0.175
+    mvp_r = rec.get("mvp_rank")
     sc = rec.get("score_rank")
-    mvp = rec.get("mvp_rank")
-    best_r = min([x for x in (sc, mvp) if isinstance(x, int) and x > 0], default=999)
+    sets_p = float(rec.get("sets") or 0.0)
+    if "libero" in pos:
+        # Unified Libero VORP tier: elite receiving libero (-0.085) vs regular/backup (-0.055)
+        rec_r = rec.get("rec_rank")
+        if (isinstance(rec_r, int) and rec_r <= 12) or (isinstance(mvp_r, int) and mvp_r <= 40):
+            return -0.085
+        return -0.055
+    if "rozgrywajacy" in pos or "palleggiatore" in pos:
+        # VORP starter-vs-backup setter scaling (dominant starter vs regular vs backup)
+        if isinstance(mvp_r, int) and mvp_r <= 25:
+            return -0.260
+        if sets_p >= 30.0 or (isinstance(mvp_r, int) and mvp_r <= 75):
+            return -0.200
+        return -0.095
+    best_r = min([x for x in (sc, mvp_r) if isinstance(x, int) and x > 0], default=999)
     if best_r <= 10:
         return -0.30
     if best_r <= 25:
@@ -293,16 +328,22 @@ def _rank_to_live_shock_logit(rec: Dict[str, Any]) -> float:
         return -0.18
     if best_r <= 90:
         return -0.14
-    if "srodkowy" in pos:
+    if "srodkowy" in pos or "centrale" in pos:
         return -0.125
     return -0.11
 
 
 def _lookup_live_2026_27_player(q: str) -> Optional[Dict[str, Any]]:
     try:
-        from app.external_data_store import DEFAULT_LIVE_PMS_PATH, read_live_pms_latest
+        from app.external_data_store import (
+            DEFAULT_IT_LIVE_PMS_PATH,
+            DEFAULT_LIVE_PMS_PATH,
+            read_live_pms_latest,
+        )
 
-        live_map = read_live_pms_latest(DEFAULT_LIVE_PMS_PATH)
+        live_map: Dict[str, Any] = {}
+        live_map.update(read_live_pms_latest(DEFAULT_LIVE_PMS_PATH))
+        live_map.update(read_live_pms_latest(DEFAULT_IT_LIVE_PMS_PATH))
     except Exception:
         return None
     if not live_map:

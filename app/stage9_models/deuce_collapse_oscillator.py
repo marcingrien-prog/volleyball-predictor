@@ -650,7 +650,7 @@ class DeuceCollapseOscillator(NovelVolleyballModel):
     # ------------------------------------------------------------------
     # Public Strict Zero-Leakage Online Interface
     # ------------------------------------------------------------------
-    def predict(self, match: Dict[str, Any]) -> Dict[str, Any]:
+    def predict(self, match: Dict[str, Any], *, compute_set_probs: bool = True) -> Dict[str, Any]:
         date_key = self._safe_date_key(match)
         self._flush_temp_if_new_date(date_key)
         self._safe_transition_season(match)
@@ -668,7 +668,7 @@ class DeuceCollapseOscillator(NovelVolleyballModel):
         p_home_raw = phys["p_home_raw"]
         z_raw = logit(min(max(p_home_raw, 1e-4), 1.0 - 1e-4), eps=1e-6)
         p_home_cal, _, _ = self._apply_causal_cal(z_raw)
-        probs_cal = self._project_calibrated_set_probs(p_home_cal, phys)
+        probs_cal = self._project_calibrated_set_probs(p_home_cal, phys) if compute_set_probs else phys["probs_raw"]
 
         h = self._get_club(match["home_club_id"])
         a = self._get_club(match["away_club_id"])

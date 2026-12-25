@@ -2,7 +2,7 @@ name: Daily AI Match Intelligence (0 PLN)
 
 on:
   schedule:
-    # Daily morning/midday pre-match Polish news & AI analysis (10:30 & 12:30 UTC)
+    # Daily morning/midday pre-match Polish & Italian news + AI analysis (10:30 & 12:30 UTC)
     - cron: "30 10,12 * * *"
     # 7-day CET & CEST resilient pre-whistle protocol windows (covers 14:45/17:30/20:00/20:30 local all year + playoffs, fast 5s NOOP outside T-90..T-16m)
     - cron: "45 11,12,14,15,17,18 * * *"
@@ -22,9 +22,15 @@ on:
         required: false
         default: "false"
 
+# Shared deployment lock across both crons to prevent concurrent HF Space/Dataset races
+concurrency:
+  group: hf-static-deploy
+  cancel-in-progress: false
+
 jobs:
   ai-analyze-and-publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -39,6 +45,14 @@ jobs:
       - name: Install lightweight runtime dependencies
         run: pip install -r requirements-prod.txt
 
+      - name: Restore Stage-9 pre-2026-27 checkpoint cache
+        uses: actions/cache@v4
+        with:
+          path: outputs/stage9_cache
+          key: stage9-ckpt-${{ hashFiles('app/stage9_models/*.py', 'app/stage9_consensus.py') }}
+          restore-keys: |
+            stage9-ckpt-
+
       - name: Run 100% FREE AI Match Analyzer + Pre-Whistle Protocol Diff & Publish
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -46,25 +60,33 @@ jobs:
           AI_ENABLE_DECISION_GATE: "1"
           HF_SPACE_REPO: ${{ vars.HF_SPACE_REPO || 'Stopiszon/plusliga-predictor' }}
           HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
+          INPUT_MATCH_ID: ${{ github.event.inputs.match_id }}
+          INPUT_FORCE_REFRESH: ${{ github.event.inputs.force_refresh }}
+          INPUT_FORCE_PUBLISH: ${{ github.event.inputs.force_publish }}
         run: |
-          EXTRA_FLAGS=""
-          if [ -n "${{ github.event.inputs.match_id }}" ]; then
-            EXTRA_FLAGS="$EXTRA_FLAGS --match-id ${{ github.event.inputs.match_id }}"
+          set -euo pipefail
+          ARGS=(
+            --league both
+            --horizon-days 4
+            --mode auto
+            --enable-decision-gate
+            --space-repo "$HF_SPACE_REPO"
+            --dataset-repo "$HF_DATASET_REPO"
+          )
+          if [ -n "${INPUT_MATCH_ID:-}" ]; then
+            if [[ ! "$INPUT_MATCH_ID" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::Invalid match_id format"
+              exit 1
+            fi
+            ARGS+=(--match-id "$INPUT_MATCH_ID")
           fi
-          if [ "${{ github.event.inputs.force_refresh }}" = "true" ]; then
-            EXTRA_FLAGS="$EXTRA_FLAGS --force-refresh"
+          if [ "${INPUT_FORCE_REFRESH:-false}" = "true" ]; then
+            ARGS+=(--force-refresh)
           fi
-          if [ "${{ github.event.inputs.force_publish }}" = "true" ]; then
-            EXTRA_FLAGS="$EXTRA_FLAGS --force-publish"
+          if [ "${INPUT_FORCE_PUBLISH:-false}" = "true" ]; then
+            ARGS+=(--force-publish)
           fi
-          python deploy/sync_ai_insights.py \
-            --league both \
-            --horizon-days 4 \
-            --mode auto \
-            --enable-decision-gate \
-            --space-repo "$HF_SPACE_REPO" \
-            --dataset-repo "$HF_DATASET_REPO" \
-            $EXTRA_FLAGS
+          python deploy/sync_ai_insights.py "${ARGS[@]}"
 
       - name: Send 0-PLN Push Alerts (ntfy.sh / WhatsApp / Telegram / Discord, NOOP if unconfigured)
         env:
@@ -77,5 +99,21 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
-          python deploy/notify_alerts.py --event matchday_digest --dataset-repo "$HF_DATASET_REPO" || true
-          python deploy/notify_alerts.py --event prematch --dataset-repo "$HF_DATASET_REPO" || true
+          RC_DIGEST=0
+          RC_PRE=0
+          python deploy/notify_alerts.py --event matchday_digest --dataset-repo "$HF_DATASET_REPO" || RC_DIGEST=$?
+          python deploy/notify_alerts.py --event prematch --dataset-repo "$HF_DATASET_REPO" || RC_PRE=$?
+          if [ "$RC_DIGEST" -ne 0 ]; then
+            echo "::warning::notify_alerts (matchday_digest) exited with status $RC_DIGEST"
+          fi
+          if [ "$RC_PRE" -ne 0 ]; then
+            echo "::warning::notify_alerts (prematch) exited with status $RC_PRE"
+          fi
+          {
+            echo "### AI Match Intelligence Summary"
+            echo "| Step | Exit Code |"
+            echo "|---|---|"
+            echo "| AI Sync + Publish | 0 |"
+            echo "| Alert: matchday_digest | $RC_DIGEST |"
+            echo "| Alert: prematch | $RC_PRE |"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -55,7 +55,9 @@ SHOCK_PRESETS_LOGIT: Dict[str, Dict[str, float]] = {
         "top1_dominant": -0.430,
         "top1_balanced": -0.200,
         "top2": -0.195,
+        "setter_elite": -0.260,
         "setter": -0.220,
+        "setter_backup": -0.090,
         "opposite": -0.220,
         "oh": -0.220,
         "starter": -0.150,
@@ -454,7 +456,16 @@ def _load_prior_season_player_shock_index(
             shock = SHOCK_PRESETS_LOGIT[gender]["libero"]
         elif r.att_per_set < 1.3 and r.rec_per_set < 0.6 and r.blk_per_set < 0.7:
             role = "S"
-            shock = SHOCK_PRESETS_LOGIT[gender]["setter"]
+            # VORP starter-vs-backup setter scaling based on prior-season set volume
+            if gender == "M":
+                if r.sets_sum >= 85.0:
+                    shock = -0.260
+                elif r.sets_sum >= 45.0:
+                    shock = -0.215
+                else:
+                    shock = -0.095
+            else:
+                shock = SHOCK_PRESETS_LOGIT[gender]["setter"]
         else:
             if r.rec_per_set >= 2.5:
                 role = "OH"

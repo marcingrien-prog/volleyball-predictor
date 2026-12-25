@@ -70,15 +70,19 @@ class CoherentBo5SetModel:
     hca_5_mult: float = 0.10
     set4_bias: float = 0.0
     c_rd: float = 0.0
+    sweep_bias: float = 0.0
 
     def to_dict(self) -> Dict[str, float]:
-        return {
+        out = {
             "sigma_u": round(float(self.sigma_u), 6),
             "tau_5": round(float(self.tau_5), 6),
             "hca_5_mult": round(float(self.hca_5_mult), 6),
             "set4_bias": round(float(self.set4_bias), 6),
             "c_rd": round(float(self.c_rd), 6),
         }
+        if abs(self.sweep_bias) > 1e-9:
+            out["sweep_bias"] = round(float(self.sweep_bias), 6)
+        return out
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "CoherentBo5SetModel":
@@ -88,6 +92,7 @@ class CoherentBo5SetModel:
             hca_5_mult=float(d.get("hca_5_mult", 0.10)),
             set4_bias=float(d.get("set4_bias", 0.0)),
             c_rd=float(d.get("c_rd", 0.0)),
+            sweep_bias=float(d.get("sweep_bias", 0.0)),
         )
 
     def _effective_sigma(self, n: int, rd_rss: Optional[np.ndarray]) -> np.ndarray:
@@ -150,6 +155,17 @@ class CoherentBo5SetModel:
             h_raw = np.column_stack([probs[:, 0], probs[:, 1] * mult, probs[:, 2]])
             h_raw = h_raw / np.maximum(h_raw.sum(axis=1, keepdims=True), 1e-12) * p_home[:, None]
             a_raw = np.column_stack([probs[:, 3], probs[:, 4] * mult, probs[:, 5]])
+            a_raw = a_raw / np.maximum(a_raw.sum(axis=1, keepdims=True), 1e-12) * p_away[:, None]
+            probs = np.hstack([h_raw, a_raw])
+
+        if abs(self.sweep_bias) > 1e-9:
+            # Multiplicative adjustment on 3-set sweeps (3:0 / 0:3) preserving exact p_home & p_away
+            smult = math.exp(self.sweep_bias)
+            p_home = probs[:, 0] + probs[:, 1] + probs[:, 2]
+            p_away = probs[:, 3] + probs[:, 4] + probs[:, 5]
+            h_raw = np.column_stack([probs[:, 0] * smult, probs[:, 1], probs[:, 2]])
+            h_raw = h_raw / np.maximum(h_raw.sum(axis=1, keepdims=True), 1e-12) * p_home[:, None]
+            a_raw = np.column_stack([probs[:, 3], probs[:, 4], probs[:, 5] * smult])
             a_raw = a_raw / np.maximum(a_raw.sum(axis=1, keepdims=True), 1e-12) * p_away[:, None]
             probs = np.hstack([h_raw, a_raw])
 
@@ -415,3 +431,28 @@ class CoherentBo5SetModel:
                 self.set4_bias = float(res.x[3])
                 self.c_rd = 0.0
         return self
+
+
+def compute_causal_seasonal_sweep_bias(
+    obs_3sets: np.ndarray,
+    pred_3sets: np.ndarray,
+    *,
+    prior_n: float = 45.0,
+    min_matches: int = 8,
+    max_abs: float = 0.45,
+) -> float:
+    """
+    Strictly causal Empirical-Bayes seasonal 3-set sweep-rate log-odds bias.
+    Shrinks observed in-season 3-set frequency toward model expectations (`prior_n=45`) so normal
+    seasons stay unchanged while major league-wide regime shifts (e.g. SuperLega 2026-27 56% sweeps)
+    self-correct smoothly without violating 1C coherence (`max_ml_err == 0.0`).
+    """
+    obs = np.asarray(obs_3sets, dtype=np.float64)
+    prd = np.asarray(pred_3sets, dtype=np.float64)
+    n = int(min(len(obs), len(prd)))
+    if n < min_matches:
+        return 0.0
+    p_prd = float(np.clip(np.mean(prd[:n]), 0.08, 0.92))
+    p_obs = float(np.clip((float(np.sum(obs[:n])) + prior_n * p_prd) / (n + prior_n), 0.08, 0.92))
+    delta = math.log(p_obs / (1.0 - p_obs)) - math.log(p_prd / (1.0 - p_prd))
+    return float(np.clip(delta, -max_abs, max_abs))

@@ -206,18 +206,22 @@ def _integrate_bo5_from_node_logits(
 class _CausalRunningStat:
     """Strictly causal exponentially-weighted mean & variance tracker per league & metric."""
 
-    __slots__ = ("mean", "var", "decay", "n")
+    __slots__ = ("mean", "var", "inv_std", "decay", "n")
 
     def __init__(self, prior_mean: float, prior_std: float, decay: float = 0.9985) -> None:
         self.mean = float(prior_mean)
         self.var = float(prior_std * prior_std)
+        self.inv_std = 1.0 / math.sqrt(max(self.var, 1e-6))
         self.decay = float(decay)
         self.n = 0
 
     def zscore(self, x: float) -> float:
-        std = math.sqrt(max(self.var, 1e-6))
-        z = (x - self.mean) / std
-        return max(min(z, 3.2), -3.2)
+        z = (x - self.mean) * self.inv_std
+        if z > 3.2:
+            return 3.2
+        if z < -3.2:
+            return -3.2
+        return z
 
     def update(self, x: float) -> None:
         self.n += 1
@@ -225,9 +229,10 @@ class _CausalRunningStat:
         diff = x - self.mean
         self.mean += alpha * diff
         self.var = (1.0 - alpha) * self.var + alpha * (diff * diff)
+        self.inv_std = 1.0 / math.sqrt(max(self.var, 1e-6))
 
 
-@dataclass
+@dataclass(slots=True)
 class _PlayerCareerState:
     # 4-pillar portable skill potentials (standardized in PL_M-equivalent units):
     #   rec    : Reception / Libero Stability Shield
@@ -255,7 +260,7 @@ class _PlayerCareerState:
     last_season: Optional[str] = None
 
 
-@dataclass
+@dataclass(slots=True)
 class _ClubFieldState:
     # Active causal roster map from strictly prior matches: player_key -> decayed playing-time weight
     lineup_weights: Dict[str, float] = field(default_factory=dict)
@@ -321,14 +326,20 @@ def _bhattacharyya_overlap(d1: Dict[str, float], d2: Dict[str, float]) -> float:
     return min(max(bc, 0.0), 1.0)
 
 
+_BIOMETRICS_CACHE: Dict[str, Dict[str, Tuple[Optional[int], Optional[float]]]] = {}
+
+
 def load_static_player_biometrics(
     rosters_parquet: Path = DEFAULT_ROSTERS_PARQUET,
 ) -> Dict[str, Tuple[Optional[int], Optional[float]]]:
     """
     Load STRICTLY TIME-INVARIANT physical biometrics (`birth_year`, `height_cm`)
-    keyed by canonical player name.
+    keyed by canonical player name (module-cached across PL_M & IT_M).
     NEVER reads `club_id`, `season`, or any time-varying roster assignment!
     """
+    ck = str(rosters_parquet)
+    if ck in _BIOMETRICS_CACHE:
+        return _BIOMETRICS_CACHE[ck]
     if not rosters_parquet.exists():
         return {}
     import pandas as pd
@@ -381,10 +392,12 @@ def load_static_player_biometrics(
         by_med = int(round(float(np.median(by_list)))) if by_list else None
         ht_med = float(np.median(ht_list)) if ht_list else None
         out[pk] = (by_med, ht_med)
+    _BIOMETRICS_CACHE[ck] = out
     return out
 
 
 _CROSS_LEAGUE_PMS_CACHE: Dict[Tuple[str, str, str], Tuple[Dict[str, List[_PmsTuple]], List[_ItEvent]]] = {}
+_RAW_PMS_BY_COUNTRY_CACHE: Dict[str, Dict[str, Dict[str, List[_PmsTuple]]]] = {}
 
 
 def load_cross_league_pms_data(
@@ -417,141 +430,145 @@ def load_cross_league_pms_data(
     import pandas as pd
     import pyarrow.parquet as pq
 
-    pms_schema = set(pq.read_schema(pms_parquet).names)
-    desired_cols = [
-        "match_id",
-        "club_id",
-        "country",
-        "gender",
-        "player_token_key",
-        "player_name_canonical",
-        "is_libero",
-        "played_in_match",
-        "sets_played",
-        "earned_points",
-        "points_balance",
-        "serve_total",
-        "serve_aces",
-        "serve_errors",
-        "reception_total",
-        "reception_errors",
-        "reception_pos_pct",
-        "reception_perf_pct",
-        "attack_total",
-        "attack_points",
-        "attack_errors",
-        "attack_blocked",
-        "block_points",
-        "block_touches",
-    ]
-    avail_cols = [c for c in desired_cols if c in pms_schema]
-
-    filters = []
-    if "gender" in pms_schema:
-        filters.append(("gender", "==", "M"))
-    if "country" in pms_schema:
-        filters.append(("country", "in", ["PL", "IT"]))
-
-    df = pd.read_parquet(
-        pms_parquet,
-        columns=avail_cols,
-        filters=filters if filters else None,
-    )
-
-    # Vectorized pre-filter: only players who actually stepped on court
-    if "played_in_match" in df.columns:
-        mask = df["played_in_match"].fillna(False).astype(bool)
+    pms_ck = str(pms_parquet)
+    if pms_ck in _RAW_PMS_BY_COUNTRY_CACHE:
+        by_ctry = _RAW_PMS_BY_COUNTRY_CACHE[pms_ck]
+        pl_pms_by_match = by_ctry.get(target_country, {})
+        it_pms_by_match = by_ctry.get(ext_country, {})
     else:
-        mask = pd.Series(True, index=df.index)
-    if "sets_played" in df.columns:
-        sp_s = pd.to_numeric(df["sets_played"], errors="coerce").fillna(0.0)
-        mask = mask & (sp_s > 0.0)
-    df = df.loc[mask].reset_index(drop=True)
+        pms_schema = set(pq.read_schema(pms_parquet).names)
+        desired_cols = [
+            "match_id",
+            "club_id",
+            "country",
+            "gender",
+            "player_token_key",
+            "player_name_canonical",
+            "is_libero",
+            "played_in_match",
+            "sets_played",
+            "earned_points",
+            "points_balance",
+            "serve_total",
+            "serve_aces",
+            "serve_errors",
+            "reception_total",
+            "reception_errors",
+            "reception_pos_pct",
+            "reception_perf_pct",
+            "attack_total",
+            "attack_points",
+            "attack_errors",
+            "attack_blocked",
+            "block_points",
+            "block_touches",
+        ]
+        avail_cols = [c for c in desired_cols if c in pms_schema]
 
-    n = len(df)
-    if n == 0:
-        return {}, []
+        filters = []
+        if "gender" in pms_schema:
+            filters.append(("gender", "==", "M"))
+        if "country" in pms_schema:
+            filters.append(("country", "in", ["PL", "IT"]))
 
-    def _num_arr(col: str, fill: float = 0.0) -> np.ndarray:
-        if col in df.columns:
-            return pd.to_numeric(df[col], errors="coerce").fillna(fill).to_numpy(dtype=np.float64)
-        return np.full(n, fill, dtype=np.float64)
-
-    mid_arr = df["match_id"].astype(str).to_numpy()
-    cid_arr = df["club_id"].astype(str).to_numpy()
-    ctry_arr = df["country"].astype(str).to_numpy() if "country" in df.columns else np.full(n, "PL")
-    can_arr = df["player_name_canonical"].to_numpy() if "player_name_canonical" in df.columns else np.full(n, None)
-    tok_arr = df["player_token_key"].to_numpy() if "player_token_key" in df.columns else np.full(n, None)
-    lib_arr = df["is_libero"].fillna(False).astype(bool).to_numpy() if "is_libero" in df.columns else np.zeros(n, dtype=bool)
-
-    sp_arr = _num_arr("sets_played", 1.0)
-    # Use points_balance if present, blend with earned_points if available
-    pb_arr = _num_arr("points_balance", float("nan"))
-    ep_arr = _num_arr("earned_points", float("nan"))
-    # Construct unified per-match scoring/balance metric
-    pb_valid = ~np.isnan(pb_arr)
-    ep_valid = ~np.isnan(ep_arr)
-    score_arr = np.where(
-        pb_valid & ep_valid,
-        0.65 * pb_arr + 0.35 * (ep_arr - 1.5 * sp_arr),
-        np.where(pb_valid, pb_arr, np.where(ep_valid, ep_arr - 1.5 * sp_arr, 0.0)),
-    )
-
-    srv_tot = _num_arr("serve_total", 0.0)
-    srv_ace = _num_arr("serve_aces", 0.0)
-    srv_err = _num_arr("serve_errors", 0.0)
-    rec_tot = _num_arr("reception_total", 0.0)
-    rec_err = _num_arr("reception_errors", 0.0)
-    rec_pos = _num_arr("reception_pos_pct", -1.0)
-    rec_prf = _num_arr("reception_perf_pct", -1.0)
-    att_tot = _num_arr("attack_total", 0.0)
-    att_pts = _num_arr("attack_points", 0.0)
-    att_err = _num_arr("attack_errors", 0.0)
-    att_blk = _num_arr("attack_blocked", 0.0)
-    blk_pts = _num_arr("block_points", 0.0)
-    blk_tch = _num_arr("block_touches", 0.0)
-
-    name_cache: Dict[str, str] = {}
-    pl_pms_by_match: Dict[str, List[_PmsTuple]] = {}
-    it_pms_by_match: Dict[str, List[_PmsTuple]] = {}
-
-    for i in range(n):
-        raw_can = can_arr[i]
-        pk = ""
-        if raw_can is not None and not (isinstance(raw_can, float) and math.isnan(raw_can)):
-            pk = _canonicalize_player_name(str(raw_can), name_cache)
-        if not pk:
-            raw_tok = tok_arr[i]
-            if raw_tok is not None and not (isinstance(raw_tok, float) and math.isnan(raw_tok)):
-                pk = _canonicalize_player_name(str(raw_tok), name_cache)
-        if not pk:
-            continue
-
-        rec: _PmsTuple = (
-            cid_arr[i],
-            pk,
-            bool(lib_arr[i]),
-            float(sp_arr[i]),
-            float(score_arr[i]),
-            float(srv_tot[i]),
-            float(srv_ace[i]),
-            float(srv_err[i]),
-            float(rec_tot[i]),
-            float(rec_err[i]),
-            float(rec_pos[i]),
-            float(rec_prf[i]),
-            float(att_tot[i]),
-            float(att_pts[i]),
-            float(att_err[i]),
-            float(att_blk[i]),
-            float(blk_pts[i]),
-            float(blk_tch[i]),
+        df = pd.read_parquet(
+            pms_parquet,
+            columns=avail_cols,
+            filters=filters if filters else None,
         )
-        mid = mid_arr[i]
-        if ctry_arr[i] == ext_country:
-            it_pms_by_match.setdefault(mid, []).append(rec)
-        elif ctry_arr[i] == target_country:
-            pl_pms_by_match.setdefault(mid, []).append(rec)
+
+        # Vectorized pre-filter: only players who actually stepped on court
+        if "played_in_match" in df.columns:
+            mask = df["played_in_match"].fillna(False).astype(bool)
+        else:
+            mask = pd.Series(True, index=df.index)
+        if "sets_played" in df.columns:
+            sp_s = pd.to_numeric(df["sets_played"], errors="coerce").fillna(0.0)
+            mask = mask & (sp_s > 0.0)
+        df = df.loc[mask].reset_index(drop=True)
+
+        n = len(df)
+        if n == 0:
+            return {}, []
+
+        def _num_arr(col: str, fill: float = 0.0) -> np.ndarray:
+            if col in df.columns:
+                return pd.to_numeric(df[col], errors="coerce").fillna(fill).to_numpy(dtype=np.float64)
+            return np.full(n, fill, dtype=np.float64)
+
+        mid_arr = df["match_id"].astype(str).to_numpy()
+        cid_arr = df["club_id"].astype(str).to_numpy()
+        ctry_arr = df["country"].astype(str).to_numpy() if "country" in df.columns else np.full(n, "PL")
+        can_arr = df["player_name_canonical"].to_numpy() if "player_name_canonical" in df.columns else np.full(n, None)
+        tok_arr = df["player_token_key"].to_numpy() if "player_token_key" in df.columns else np.full(n, None)
+        lib_arr = df["is_libero"].fillna(False).astype(bool).to_numpy() if "is_libero" in df.columns else np.zeros(n, dtype=bool)
+
+        sp_arr = _num_arr("sets_played", 1.0)
+        pb_arr = _num_arr("points_balance", float("nan"))
+        ep_arr = _num_arr("earned_points", float("nan"))
+        pb_valid = ~np.isnan(pb_arr)
+        ep_valid = ~np.isnan(ep_arr)
+        score_arr = np.where(
+            pb_valid & ep_valid,
+            0.65 * pb_arr + 0.35 * (ep_arr - 1.5 * sp_arr),
+            np.where(pb_valid, pb_arr, np.where(ep_valid, ep_arr - 1.5 * sp_arr, 0.0)),
+        )
+
+        srv_tot = _num_arr("serve_total", 0.0)
+        srv_ace = _num_arr("serve_aces", 0.0)
+        srv_err = _num_arr("serve_errors", 0.0)
+        rec_tot = _num_arr("reception_total", 0.0)
+        rec_err = _num_arr("reception_errors", 0.0)
+        rec_pos = _num_arr("reception_pos_pct", -1.0)
+        rec_prf = _num_arr("reception_perf_pct", -1.0)
+        att_tot = _num_arr("attack_total", 0.0)
+        att_pts = _num_arr("attack_points", 0.0)
+        att_err = _num_arr("attack_errors", 0.0)
+        att_blk = _num_arr("attack_blocked", 0.0)
+        blk_pts = _num_arr("block_points", 0.0)
+        blk_tch = _num_arr("block_touches", 0.0)
+
+        name_cache: Dict[str, str] = {}
+        by_ctry: Dict[str, Dict[str, List[_PmsTuple]]] = {"PL": {}, "IT": {}}
+
+        for i in range(n):
+            raw_can = can_arr[i]
+            pk = ""
+            if raw_can is not None and not (isinstance(raw_can, float) and math.isnan(raw_can)):
+                pk = _canonicalize_player_name(str(raw_can), name_cache)
+            if not pk:
+                raw_tok = tok_arr[i]
+                if raw_tok is not None and not (isinstance(raw_tok, float) and math.isnan(raw_tok)):
+                    pk = _canonicalize_player_name(str(raw_tok), name_cache)
+            if not pk:
+                continue
+            ct = ctry_arr[i]
+            if ct not in by_ctry:
+                continue
+            rec: _PmsTuple = (
+                cid_arr[i],
+                pk,
+                bool(lib_arr[i]),
+                float(sp_arr[i]),
+                float(score_arr[i]),
+                float(srv_tot[i]),
+                float(srv_ace[i]),
+                float(srv_err[i]),
+                float(rec_tot[i]),
+                float(rec_err[i]),
+                float(rec_pos[i]),
+                float(rec_prf[i]),
+                float(att_tot[i]),
+                float(att_pts[i]),
+                float(att_err[i]),
+                float(att_blk[i]),
+                float(blk_pts[i]),
+                float(blk_tch[i]),
+            )
+            by_ctry[ct].setdefault(mid_arr[i], []).append(rec)
+        _RAW_PMS_BY_COUNTRY_CACHE[pms_ck] = by_ctry
+        pl_pms_by_match = by_ctry.get(target_country, {})
+        it_pms_by_match = by_ctry.get(ext_country, {})
 
     # Build date-ordered external-league timeline from matches_clean.parquet
     it_timeline: List[_ItEvent] = []
@@ -1329,7 +1346,7 @@ class CrossLeagueRosterField(NovelVolleyballModel):
     # ------------------------------------------------------------------
     # Public Strict Zero-Leakage Online Interface
     # ------------------------------------------------------------------
-    def predict(self, match: Dict[str, Any]) -> Dict[str, Any]:
+    def predict(self, match: Dict[str, Any], *, compute_set_probs: bool = True) -> Dict[str, Any]:
         raw_season = match.get("season")
         season = str(raw_season).strip() if raw_season is not None else ""
         if season and season.lower() != "none":
@@ -1359,13 +1376,16 @@ class CrossLeagueRosterField(NovelVolleyballModel):
         z_raw = logit(min(max(p_home_raw, 1e-4), 1.0 - 1e-4), eps=1e-6)
         p_home_cal = min(max(sigmoid(self.beta_temp * z_raw), 1e-5), 1.0 - 1e-5)
 
-        probs_cal = self._project_calibrated_set_probs(
-            p_home_cal=p_home_cal,
-            l25_nodes=phys["l25_nodes"],
-            l15_nodes=phys["l15_nodes"],
-            probs_raw=phys["probs_raw"],
-            p_home_raw=p_home_raw,
-        )
+        if compute_set_probs:
+            probs_cal = self._project_calibrated_set_probs(
+                p_home_cal=p_home_cal,
+                l25_nodes=phys["l25_nodes"],
+                l15_nodes=phys["l15_nodes"],
+                probs_raw=phys["probs_raw"],
+                p_home_raw=p_home_raw,
+            )
+        else:
+            probs_cal = phys["probs_raw"]
 
         return {
             "p_home": float(p_home_cal),

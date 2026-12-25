@@ -1132,13 +1132,19 @@ def _build_extraction_prompts(
         for mf in (cg.get("motivation_flags") or [])[:3]:
             cg_flags.append(str(mf))
 
+    base_1c_p = (
+        float(s9["p_1c_home"])
+        if isinstance(s9, dict) and s9.get("p_1c_home") is not None
+        else float(match_detail.get("raw_1c_p_home", match_detail["p_home"]))
+    )
     prompt = (
         f"LIGA: {league_label}\n"
         f"MECZ: {match_detail['home_team']} (GOSPODARZ) vs {match_detail['away_team']} (GOŚĆ)\n"
         f"DATA: {match_detail['date']} {match_detail.get('time') or '(brak godz.)'} | ID: {match_detail['match_id']}\n\n"
-        f"SUROWA MATEMATYKA STAGE 3 (1C):\n"
-        f"- Szanse 1/2: Gospodarz {match_detail['p_home']*100:.1f}% (fair {match_detail['fair_odds_home']}) vs "
-        f"Gość {match_detail['p_away']*100:.1f}% (fair {match_detail['fair_odds_away']})\n"
+        f"PROGNOZA GŁÓWNA ({match_detail.get('model_mode', 'v9_Champion_1C')} — 100% koherentna 1C):\n"
+        f"- Szanse 1/2 (konsensus główny): Gospodarz {match_detail['p_home']*100:.1f}% (fair {match_detail['fair_odds_home']}) vs "
+        f"Gość {match_detail['p_away']*100:.1f}% (fair {match_detail['fair_odds_away']}) "
+        f"[bazowy Glicko-2 1C solo: {base_1c_p*100:.1f}% vs {(1.0-base_1c_p)*100:.1f}%]\n"
         f"- Najbardziej prawdopodobny wynik: {match_detail['top_exact_score']} ({match_detail['top_exact_prob']*100:.1f}%)\n"
         f"- Rozkład setów: 3 sety {match_detail['p_3sets']*100:.0f}% | 4 sety {match_detail['p_4sets']*100:.0f}% | 5 setów {match_detail['p_5sets']*100:.0f}%\n"
         f"- Suma punktów (mediana / IQR): {tp.get('median')} pkt ({tp.get('iqr_low')}–{tp.get('iqr_high')})\n"
@@ -1379,7 +1385,9 @@ class MatchAiAnalyzer:
             schema = AiLlmExtractionPayload.model_json_schema()
             reasoning_passes = 1
 
-            for candidate_model in (self.fast_model if want_search else self.primary_model, self.fast_model):
+            cand_order = [self.fast_model, self.primary_model] if want_search else [self.primary_model, self.fast_model]
+            candidate_models = list(dict.fromkeys(cand_order))
+            for candidate_model in candidate_models:
                 try:
                     raw_out, _ = self.llm_caller(
                         api_key=self.api_key,
@@ -1542,11 +1550,17 @@ class MatchAiAnalyzer:
                 if s9_allow.get(k_p) is not None:
                     extra_allowed_pcts.append(float(s9_allow[k_p]) * 100.0)
                     extra_allowed_pcts.append((1.0 - float(s9_allow[k_p])) * 100.0)
-            for ek in ("global_ridge", "vortex", "hodge", "biologistic", "cross_league"):
+            for ek in ("global_ridge", "vortex", "hodge", "biologistic", "cross_league", "deuce_oscillator", "exact_specialist"):
                 sub_p = (s9_allow.get(ek) or {}).get("p_home")
                 if sub_p is not None:
                     extra_allowed_pcts.append(float(sub_p) * 100.0)
                     extra_allowed_pcts.append((1.0 - float(sub_p)) * 100.0)
+                sub_t5 = (s9_allow.get(ek) or {}).get("p_5sets")
+                if sub_t5 is not None:
+                    extra_allowed_pcts.append(float(sub_t5) * 100.0)
+                sub_top = (s9_allow.get(ek) or {}).get("top_exact_prob")
+                if sub_top is not None:
+                    extra_allowed_pcts.append(float(sub_top) * 100.0)
             rp_allow = s9_allow.get("risk_profile") or {}
             for rk in ("error_risk_score", "base_error_pct", "engine_std_pp"):
                 if rp_allow.get(rk) is not None:
@@ -1607,6 +1621,8 @@ class MatchAiAnalyzer:
             reasoning_passes=int(reasoning_passes),
             raw_delta_logit=float(guard["raw_delta_logit"]),
             effective_delta_logit=eff_delta,
+            shadow_delta_logit=shadow_delta,
+            calibration_mode_used="shadow" if float(ai_lambda) <= 1e-6 else "active",
             delta_hca_logit=d_hca,
             delta_rd=d_rd,
             home_absent_tags=list(guard["home_absent_tags"]),

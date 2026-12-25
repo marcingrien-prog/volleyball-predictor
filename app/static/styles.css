@@ -23,7 +23,7 @@
   --glass-blur: blur(16px) saturate(145%);
   --text: #F8FAFC;
   --muted: #94A3B8;
-  --muted-dim: #64748B;
+  --muted-dim: #8B9CB5;
   --home: #22D3EE;
   --home-strong: #38BDF8;
   --home-bg: rgba(34, 211, 238, 0.15);
@@ -161,9 +161,27 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 
+/* ── Accessibility: Screen-Reader Only & Universal Focus-Visible ─────────── */
+.sr-only {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+:where(button, a, input, select, textarea, summary, [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--home, #22D3EE);
+  outline-offset: 2px;
+}
+
 .icon-btn {
-  width: 38px;
-  height: 38px;
+  width: 44px;
+  height: 44px;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--card);
@@ -257,7 +275,8 @@ html, body {
   color: #CBD5E1;
   font-size: 13px;
   font-weight: 600;
-  padding: 8px 14px;
+  padding: 10px 14px;
+  min-height: 44px;
   border-radius: 999px;
   cursor: pointer;
   transition: all 0.15s ease;
@@ -306,7 +325,6 @@ input[type="search"], input[type="text"], input[type="number"], input[type="pass
   padding: 10px 12px;
   font-size: 14px;
   font-family: inherit;
-  outline: none;
   transition: border-color 0.15s;
 }
 
@@ -2751,13 +2769,13 @@ input:focus, select:focus {
   margin-top: 2px;
 }
 
-/* Sticky 3-Tab Sub-Navigation in Match Details */
+/* Sticky 2-Tab Sub-Navigation in Match Details */
 .detail-subtabs {
   position: sticky;
   top: calc(60px + env(safe-area-inset-top, 0px));
   z-index: 20;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 6px;
   padding: 5px;
   border-radius: 15px;
@@ -3185,73 +3203,75 @@ html[data-theme="light"] .club-medallion img {
   filter: none;
 }
 
-/* Obsidian Anchor Island #2: Featured Hit + Match Hero */
+/* Clean Light Mode (Court Paper) Cards: Hero, Hit Featured & AI Verdict (WCAG AA/AAA) */
 html[data-theme="light"] .hit-featured-card,
 html[data-theme="light"] .card-hero-v7 {
   background:
-    radial-gradient(circle at 10% 35%, color-mix(in srgb, var(--club-h, #00E5B8) 22%, transparent), transparent 54%),
-    radial-gradient(circle at 90% 35%, color-mix(in srgb, var(--club-a, #38BDF8) 22%, transparent), transparent 54%),
-    #0E131B;
-  border-color: #1E293B;
-  color: #F8FAFC;
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.18);
+    radial-gradient(circle at 12% 32%, color-mix(in srgb, var(--club-h, #0284C7) 14%, transparent), transparent 52%),
+    radial-gradient(circle at 88% 32%, color-mix(in srgb, var(--club-a, #059669) 14%, transparent), transparent 52%),
+    rgba(255, 255, 255, 0.94);
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #0F172A;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
 }
 html[data-theme="light"] .hit-featured-card .hit-feat-name,
 html[data-theme="light"] .hit-featured-card .hit-feat-time,
 html[data-theme="light"] .card-hero-v7 .hero7-name {
-  color: #F8FAFC;
+  color: #0F172A;
 }
 html[data-theme="light"] .hit-featured-card .hit-feat-date,
 html[data-theme="light"] .card-hero-v7 .hero7-meta,
 html[data-theme="light"] .card-hero-v7 .hero7-sub,
 html[data-theme="light"] .card-hero-v7 .hero7-fair {
-  color: #94A3B8;
+  color: #475569;
 }
 html[data-theme="light"] .card-hero-v7 .hero7-top-chip {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.16);
-  color: #F8FAFC;
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0F172A;
 }
 html[data-theme="light"] .card-hero-v7 {
-  --home: #00E5B8;
-  --away: #38BDF8;
+  --home: #0369A1;
+  --home-strong: #0369A1;
+  --away: #047857;
+  --away-strong: #047857;
 }
-html[data-theme="light"] .card-hero-v7 .hero-gauge-pcts .g-home { color: #00E5B8; }
-html[data-theme="light"] .card-hero-v7 .hero-gauge-pcts .g-away { color: #38BDF8; }
+html[data-theme="light"] .card-hero-v7 .hero-gauge-pcts .g-home { color: #0369A1; }
+html[data-theme="light"] .card-hero-v7 .hero-gauge-pcts .g-away { color: #047857; }
 html[data-theme="light"] .card-hero-v7 .min-odds-pill {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.2);
-  color: #F8FAFC;
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0F172A;
 }
-html[data-theme="light"] .card-hero-v7 .gauge-inner-label { fill: #94A3B8; }
+html[data-theme="light"] .card-hero-v7 .gauge-inner-label { fill: #475569; }
 html[data-theme="light"] .card-hero-v7 .club-medallion,
 html[data-theme="light"] .hit-featured-card .club-medallion {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(15, 23, 42, 0.05);
 }
 
-/* Obsidian Anchor Island #3: AI Verdict Card */
+/* Light Mode AI Verdict Card (Court Paper high-contrast) */
 html[data-theme="light"] .card-ai {
-  background: #0E131B;
-  border-color: #1E293B;
-  color: #F8FAFC;
-  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.15);
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(3, 105, 161, 0.22);
+  color: #0F172A;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.07);
 }
-html[data-theme="light"] .card-ai .card-title { color: #00E5B8; }
-html[data-theme="light"] .card-ai .ai-narr-text { color: #F1F5F9; }
-html[data-theme="light"] .card-ai .ai-narr-text.sub { color: #CBD5E1; }
+html[data-theme="light"] .card-ai .card-title { color: #0369A1; }
+html[data-theme="light"] .card-ai .ai-narr-text { color: #0F172A; }
+html[data-theme="light"] .card-ai .ai-narr-text.sub { color: #334155; }
 html[data-theme="light"] .card-ai .ai-sources-details {
-  background: rgba(255, 255, 255, 0.05);
-  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(15, 23, 42, 0.035);
+  border-color: rgba(15, 23, 42, 0.12);
 }
-html[data-theme="light"] .card-ai .ai-sources-summary { color: #CBD5E1; }
+html[data-theme="light"] .card-ai .ai-sources-summary { color: #334155; }
 html[data-theme="light"] .card-ai .ai-source-link {
-  background: rgba(255, 255, 255, 0.06);
-  color: #F8FAFC;
+  background: rgba(15, 23, 42, 0.045);
+  color: #0F172A;
 }
 html[data-theme="light"] .card-ai .ai-consensus-badge {
-  background: rgba(0, 229, 184, 0.12);
-  color: #5EEAD4;
-  border-color: rgba(0, 229, 184, 0.3);
+  background: rgba(4, 120, 87, 0.10);
+  color: #065F46;
+  border-color: rgba(4, 120, 87, 0.28);
 }
 
 /* Inverted Obsidian Leader Tile in Light Exact Matrix (FotMob Editorial touch!) */
@@ -3871,7 +3891,7 @@ html[data-theme="light"] .recap-tag.ai { color: #7E22CE; }
 
 /* ── Audit v7.8: Light Mode (Court Paper) Contrast & Mobile UX Hardening ── */
 html[data-theme="light"] .card-title { color: var(--text); }
-html[data-theme="light"] .card-ai .card-title { color: #00E5B8; }
+html[data-theme="light"] .card-ai .card-title { color: #0369A1; }
 html[data-theme="light"] .toast {
   background: #0E131B;
   color: #F8FAFC;
@@ -4090,21 +4110,27 @@ html, body {
   background: transparent;
 }
 
-/* Frosted Glass Surface System */
+/* Elevated Surface System (60fps mobile scroll — backdrop blur kept on sticky chrome only) */
 .card,
 .match-card-v7,
 .hit-featured-card,
 .kpi-card,
 .rank-row-v7,
-.detail-subtabs,
 .accuracy-strip {
-  background: linear-gradient(155deg, rgba(22, 32, 54, 0.72), rgba(10, 15, 28, 0.62));
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid rgba(148, 163, 184, 0.17);
+  background: linear-gradient(155deg, rgba(22, 32, 54, 0.90), rgba(10, 15, 28, 0.88));
+  border: 1px solid rgba(148, 163, 184, 0.18);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 10px 28px rgba(0, 0, 0, 0.34);
+    0 10px 26px rgba(0, 0, 0, 0.32);
+}
+.detail-subtabs {
+  background: linear-gradient(155deg, rgba(22, 32, 54, 0.82), rgba(10, 15, 28, 0.78));
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 8px 22px rgba(0, 0, 0, 0.30);
 }
 
 .top-bar {
@@ -4411,13 +4437,17 @@ html[data-theme="light"] .match-card-v7,
 html[data-theme="light"] .hit-featured-card,
 html[data-theme="light"] .kpi-card,
 html[data-theme="light"] .rank-row-v7,
-html[data-theme="light"] .detail-subtabs,
 html[data-theme="light"] .accuracy-strip {
-  background: rgba(255, 255, 255, 0.84);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: rgba(255, 255, 255, 0.94);
   border-color: rgba(15, 23, 42, 0.10);
   box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+}
+html[data-theme="light"] .detail-subtabs {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-color: rgba(15, 23, 42, 0.10);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
 }
 html[data-theme="light"] .card-hero-v7 {
   background:
@@ -4503,7 +4533,7 @@ html[data-theme="light"] .psych-pill-tile { background: rgba(15, 23, 42, 0.04); 
   color: var(--away-strong);
 }
 .s9-hybrid-badge span {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 650;
   color: var(--muted);
   margin-top: 2px;
@@ -4511,7 +4541,8 @@ html[data-theme="light"] .psych-pill-tile { background: rgba(15, 23, 42, 0.04); 
 
 .s9-meter-bar {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   gap: 5px;
   margin-top: 10px;
 }
@@ -4576,7 +4607,7 @@ html[data-theme="light"] .psych-pill-tile { background: rgba(15, 23, 42, 0.04); 
 .s9-vote-tile.away .s9-vote-pct { color: #6EE7B7; }
 .s9-vote-tile.dissent .s9-vote-pct { color: #FCD34D; }
 .s9-vote-code {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 750;
   letter-spacing: 0.03em;
   color: var(--muted);
@@ -4695,7 +4726,6 @@ html, body {
     linear-gradient(90deg, rgba(148, 163, 184, 0.032) 1px, transparent 1px),
     var(--bg-oled);
   background-size: auto, auto, auto, 34px 34px, 34px 34px, auto;
-  background-attachment: fixed;
 }
 
 /* 1. Arena Court & Net Blueprint inside Hero */
@@ -4940,7 +4970,6 @@ html, body {
     linear-gradient(90deg, rgba(148, 163, 184, 0.032) 1px, transparent 1px),
     var(--bg-oled);
   background-size: auto, auto, auto, 34px 34px, 34px 34px, auto;
-  background-attachment: fixed;
 }
 
 /* Athletic Italic Display Numbers (Instant Sports Velocity!) */
@@ -5000,8 +5029,8 @@ html, body {
   100% { transform: translateX(260%) skewX(-22deg); opacity: 0; }
 }
 @keyframes energyPulse {
-  0%, 100% { opacity: 0.82; filter: brightness(1); }
-  50%      { opacity: 1; filter: brightness(1.22); }
+  0%, 100% { opacity: 0.76; }
+  50%      { opacity: 1; }
 }
 
 .hit-poster-card {
@@ -5043,6 +5072,7 @@ html, body {
 #detail-content .s9-meter-seg:nth-child(3) { animation-delay: 0.36s; }
 #detail-content .s9-meter-seg:nth-child(4) { animation-delay: 0.54s; }
 #detail-content .s9-meter-seg:nth-child(5) { animation-delay: 0.72s; }
+#detail-content .s9-meter-seg:nth-child(6) { animation-delay: 0.90s; }
 
 /* Sets Mini Bars: Cyan / Violet / Amber-Tiebreak (No Green Collision) */
 .sets-mini-card.s3 .sets-mini-bar { background: linear-gradient(180deg, #38BDF8, #0284C7); }
@@ -5061,7 +5091,10 @@ html, body {
   .hit-poster-card::after,
   .ex-bar-tile.is-leader::after,
   #detail-content .s9-meter-seg,
-  .hero7-side .club-medallion.sz-lg {
+  .hero7-side .club-medallion.sz-lg,
+  .hero-arena-pazur .club-medallion.sz-lg,
+  .hit-poster-card .club-medallion.sz-lg,
+  .icon-btn.spin svg {
     animation: none !important;
   }
 }
@@ -5484,9 +5517,9 @@ html[data-theme="light"] .acc-ring-arc.away { stroke: #7C3AED; filter: none; }
 }
 .po-row {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) 34px 48px 48px 46px;
+  grid-template-columns: 22px minmax(0, 1fr) 30px 44px 44px 44px;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   padding: 7px 4px;
   border-radius: 10px;
   font-size: 12px;
@@ -5570,7 +5603,7 @@ html[data-theme="light"] .acc-ring-arc.away { stroke: #7C3AED; filter: none; }
 .po-cutoff-line span {
   position: relative;
   top: -8px;
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 750;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -5685,7 +5718,7 @@ html[data-theme="light"] .acc-ring-arc.away { stroke: #7C3AED; filter: none; }
   gap: 5px;
 }
 .typer-chip {
-  height: 36px;
+  min-height: 44px;
   border-radius: 10px;
   border: 1px solid rgba(148, 163, 184, 0.20);
   background: rgba(255, 255, 255, 0.04);
@@ -5737,8 +5770,60 @@ html[data-theme="light"] .po-pill.po-rel { color: #BE123C; }
 html[data-theme="light"] .po-cutoff-line span { background: #F8FAFC; color: #0369A1; }
 html[data-theme="light"] .typer-side.user .typer-big-pts { color: #0284C7; text-shadow: none; }
 html[data-theme="light"] .typer-side.model .typer-big-pts { color: #7C3AED; text-shadow: none; }
-html[data-theme="light"] .typer-chip { background: rgba(15, 23, 42, 0.04); }
+html[data-theme="light"] .typer-chip { background: rgba(15, 23, 42, 0.04); color: #0F172A; }
 html[data-theme="light"] .typer-chip.active { background: rgba(2, 132, 199, 0.14); border-color: #0284C7; color: #0369A1; }
+html[data-theme="light"] .typer-hero-card {
+  background:
+    radial-gradient(circle at 18% 35%, rgba(2, 132, 199, 0.10), transparent 52%),
+    radial-gradient(circle at 82% 35%, rgba(124, 58, 237, 0.10), transparent 52%),
+    rgba(255, 255, 255, 0.94);
+}
+html[data-theme="light"] .typer-vs-hex {
+  background: #F1F5F9;
+  color: #0F172A;
+  border-color: rgba(109, 40, 217, 0.35);
+  box-shadow: none;
+}
+html[data-theme="light"] .typer-model-pill,
+html[data-theme="light"] .typer-res-pill.model { background: rgba(109, 40, 217, 0.10); color: #5B21B6; border-color: rgba(109, 40, 217, 0.28); }
+html[data-theme="light"] .typer-res-pill.exact { background: rgba(4, 120, 87, 0.12); color: #065F46; border-color: rgba(4, 120, 87, 0.32); }
+html[data-theme="light"] .typer-res-pill.win { background: rgba(3, 105, 161, 0.12); color: #0369A1; border-color: rgba(3, 105, 161, 0.32); }
+html[data-theme="light"] .typer-res-pill.miss { background: rgba(190, 18, 60, 0.10); color: #9F1239; border-color: rgba(190, 18, 60, 0.28); }
+html[data-theme="light"] .typer-lead-pill.win { background: rgba(4, 120, 87, 0.12); color: #065F46; border-color: rgba(4, 120, 87, 0.32); }
+html[data-theme="light"] .typer-lead-pill.lose { background: rgba(109, 40, 217, 0.10); color: #5B21B6; border-color: rgba(109, 40, 217, 0.28); }
+html[data-theme="light"] .typer-lead-pill.neutral { background: rgba(15, 23, 42, 0.06); color: #0F172A; }
+html[data-theme="light"] .ai-watch-note,
+html[data-theme="light"] .ai-shift-strip {
+  background: rgba(180, 83, 9, 0.09);
+  border-color: rgba(180, 83, 9, 0.28);
+  color: #78350F;
+}
+html[data-theme="light"] .po-pill.po-dim {
+  background: rgba(15, 23, 42, 0.06);
+  color: #334155;
+  border-color: rgba(15, 23, 42, 0.16);
+}
+html[data-theme="light"] .cs-count-badge {
+  background: rgba(3, 105, 161, 0.10);
+  color: #0369A1;
+  border-color: rgba(3, 105, 161, 0.28);
+}
+html[data-theme="light"] .s9-hybrid-badge { background: rgba(3, 105, 161, 0.10); border-color: rgba(3, 105, 161, 0.30); }
+html[data-theme="light"] .s9-hybrid-badge strong { color: #0369A1; }
+html[data-theme="light"] .s9-hybrid-badge.away { background: rgba(4, 120, 87, 0.10); border-color: rgba(4, 120, 87, 0.30); }
+html[data-theme="light"] .s9-hybrid-badge.away strong { color: #047857; }
+html[data-theme="light"] .hit-poster-card {
+  background:
+    radial-gradient(circle at 14% 30%, color-mix(in srgb, var(--club-h, #0284C7) 14%, transparent), transparent 52%),
+    radial-gradient(circle at 86% 30%, color-mix(in srgb, var(--club-a, #059669) 14%, transparent), transparent 52%),
+    rgba(255, 255, 255, 0.94);
+  color: #0F172A;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+html[data-theme="light"] .hit-poster-card .hit-poster-team,
+html[data-theme="light"] .hit-poster-card .hit-poster-title { color: #0F172A; }
+html[data-theme="light"] .hit-poster-card .hit-poster-sub,
+html[data-theme="light"] .hit-poster-card .hit-poster-meta { color: #475569; }
 
 /* v7.17: Multi-League Switcher Pill (🇵🇱 PL | 🇮🇹 IT) */
 .league-switch {
@@ -5754,9 +5839,10 @@ html[data-theme="light"] .typer-chip.active { background: rgba(2, 132, 199, 0.14
   border: none;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 800;
-  padding: 5px 8px;
+  min-height: 36px;
+  padding: 8px 10px;
   border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;

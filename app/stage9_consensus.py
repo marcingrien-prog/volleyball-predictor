@@ -16,9 +16,12 @@ Zero writes to `data_clean/` or `outputs/stage2/`. Safe memo cache & graceful fa
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
+import os
+import pickle
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -276,13 +279,18 @@ def _fit_online_with_causal_beta(
     prior_strength: float = 12.0,
     lr_damp: float = 0.35,
     hess_decay: float = 0.996,
-) -> float:
+    trace_season: Optional[str] = "2026-27",
+    trace_out: Optional[Dict[str, float]] = None,
+    init_beta: float = 1.0,
+    init_cum_hess: Optional[float] = None,
+) -> Tuple[float, float]:
     """
     Train an original volleyball model strictly chronologically (day-batched Pass 1 -> Pass 2)
     while jointly tracking its causal 1D thermodynamic inverse-temperature `beta_t`.
+    Returns `(beta, cum_hess)` so pre-2026-27 checkpoints resume seamlessly with zero drift.
     """
-    beta = 1.0
-    cum_hess = float(prior_strength)
+    beta = float(init_beta)
+    cum_hess = float(prior_strength if init_cum_hess is None else init_cum_hess)
     n = len(records)
     idx = 0
     while idx < n:
@@ -299,6 +307,10 @@ def _fit_online_with_causal_beta(
             p_raw = _clip_prob(float(pred["p_home"]), 1e-4)
             z = _logit(p_raw)
             p_cal = _clip_prob(_sigmoid(beta * z), 1e-5)
+            if trace_out is not None and trace_season and str(rec.get("season") or "") == trace_season:
+                mid_r = str(rec.get("match_id") or "")
+                if mid_r:
+                    trace_out[mid_r] = p_cal
             hs = rec.get("home_sets")
             as_ = rec.get("away_sets")
             if hs is not None and as_ is not None and not pd.isna(hs) and not pd.isna(as_):
@@ -314,11 +326,16 @@ def _fit_online_with_causal_beta(
         beta = float(np.clip(beta + step, 0.5, 3.5))
         idx = j
 
-    return beta
+    return beta, cum_hess
 
 
-def _fit_online_self_calibrated(model: Any, records: List[Dict[str, Any]]) -> None:
-    """Day-batched Pass 1 -> Pass 2 training for Wave-2 models with built-in causal beta_t."""
+def _fit_online_self_calibrated(
+    model: Any,
+    records: List[Dict[str, Any]],
+    trace_season: Optional[str] = "2026-27",
+    trace_out: Optional[Dict[str, float]] = None,
+) -> None:
+    """Day-batched Pass 1 -> Pass 2 training for Wave-2 models with built-in causal beta_t (skips unused set bisection)."""
     n = len(records)
     idx = 0
     while idx < n:
@@ -327,10 +344,149 @@ def _fit_online_self_calibrated(model: Any, records: List[Dict[str, Any]]) -> No
         while j < n and str(records[j].get("date") or "")[:10] == d:
             j += 1
         for k in range(idx, j):
-            model.predict(_strip_post_match(records[k]))
+            rec = records[k]
+            try:
+                pred = model.predict(_strip_post_match(rec), compute_set_probs=False)
+            except TypeError:
+                pred = model.predict(_strip_post_match(rec))
+            if trace_out is not None and trace_season and str(rec.get("season") or "") == trace_season:
+                mid_r = str(rec.get("match_id") or "")
+                if mid_r:
+                    trace_out[mid_r] = _clip_prob(float(pred["p_home"]), 1e-5)
         for k in range(idx, j):
             model.update(records[k])
         idx = j
+
+
+_STAGE9_CHECKPOINT_DIR = PROJECT_ROOT / "outputs" / "stage9_cache"
+
+
+def _compute_stage9_code_fingerprint(league_id: str, pre26_records: List[Dict[str, Any]]) -> str:
+    """Deterministic SHA-256 fingerprint keying the immutable pre-2026-27 checkpoint to code + data."""
+    h = hashlib.sha256()
+    h.update(f"s9_ckpt_v1|{league_id}|{len(pre26_records)}|".encode("utf-8"))
+    if pre26_records:
+        h.update(f"{pre26_records[0].get('match_id')}|{pre26_records[-1].get('match_id')}|{pre26_records[-1].get('date')}|".encode("utf-8"))
+    models_dir = Path(__file__).resolve().parent / "stage9_models"
+    files = sorted(models_dir.glob("*.py")) + [Path(__file__).resolve()]
+    for fp in files:
+        try:
+            h.update(fp.name.encode("utf-8"))
+            h.update(fp.read_bytes())
+        except OSError:
+            pass
+    return h.hexdigest()[:16]
+
+
+def _load_or_fit_pre26_models(
+    league_id: str,
+    pre26_records: List[Dict[str, Any]],
+) -> Tuple[Any, Any, float, float, Any, Any, Any, Optional[Any]]:
+    """
+    Level-2 Frozen Pre-2026-27 Checkpoint: restores post-2025-26 trained state of all 6 Stage-9 engines
+    in ~0.1s when code & immutable pre-2026-27 history are unchanged, or trains cleanly and saves checkpoint.
+    """
+    use_ckpt = (
+        os.environ.get("STAGE9_DISABLE_CHECKPOINT", "0") != "1"
+        and len(pre26_records) >= 500
+    )
+    ckpt_path: Optional[Path] = None
+    if use_ckpt:
+        sig = _compute_stage9_code_fingerprint(league_id, pre26_records)
+        ckpt_path = _STAGE9_CHECKPOINT_DIR / f"s9_pre26_{league_id}_{sig}.pkl"
+        if ckpt_path.exists():
+            try:
+                with open(ckpt_path, "rb") as f:
+                    payload = pickle.load(f)
+                vortex = payload["vortex"]
+                bio = payload["bio"]
+                beta_bio = float(payload["beta_bio"])
+                cum_hess_bio = float(payload["cum_hess_bio"])
+                hodge = payload["hodge"]
+                dco = payload["dco"]
+                global_ridge = payload["global_ridge"]
+                cross = payload["cross"]
+                # Re-attach fresh live CEV/domestic cups to bio and shared cached PMS/biometrics to cross
+                if hasattr(bio, "_load_external_cups"):
+                    bio._load_external_cups()
+                if cross is not None:
+                    from app.stage9_models.cross_league_roster_field import (
+                        load_cross_league_pms_data,
+                        load_static_player_biometrics,
+                    )
+                    cross._biometrics = load_static_player_biometrics()
+                    cross._pl_pms_by_match, cross._it_timeline = load_cross_league_pms_data(target_league=league_id)
+                return vortex, bio, beta_bio, cum_hess_bio, hodge, dco, global_ridge, cross
+            except Exception as exc:
+                logger.warning("Stage-9 pre-2026-27 checkpoint load failed (%s); rebuilding cleanly.", exc)
+
+    vortex = VortexRallyEquilibrium()
+    bio = BioLogisticHysteresis(league_id=league_id)
+    hodge = VolleyHodgeField()
+    dco = DeuceCollapseOscillator()
+    global_ridge = GlobalRidgeGraph()
+    cross: Optional[CrossLeagueRosterField] = None
+    try:
+        cross = CrossLeagueRosterField(target_league=league_id)
+    except Exception as exc:
+        logger.warning("CrossLeagueRosterField init skipped: %s", exc)
+
+    if pre26_records:
+        _fit_online_self_calibrated(vortex, pre26_records, trace_season=None, trace_out=None)
+        beta_bio, cum_hess_bio = _fit_online_with_causal_beta(
+            bio, pre26_records, hess_decay=0.992, trace_season=None, trace_out=None
+        )
+        _fit_online_self_calibrated(hodge, pre26_records, trace_season=None, trace_out=None)
+        _fit_online_self_calibrated(dco, pre26_records, trace_season=None, trace_out=None)
+        for rec in pre26_records:
+            global_ridge.update(rec)
+        if cross is not None:
+            _fit_online_self_calibrated(cross, pre26_records, trace_season=None, trace_out=None)
+    else:
+        beta_bio, cum_hess_bio = 1.0, 12.0
+
+    if use_ckpt and ckpt_path is not None:
+        try:
+            _STAGE9_CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+            # Strip large read-only caches from cross before pickling so checkpoint stays tiny (< 2 MB)
+            saved_refs = None
+            if cross is not None:
+                saved_refs = (cross._biometrics, cross._pl_pms_by_match, cross._it_timeline)
+                cross._biometrics = {}
+                cross._pl_pms_by_match = {}
+                cross._it_timeline = []
+            try:
+                tmp_ckpt = ckpt_path.with_suffix(".pkl.tmp")
+                with open(tmp_ckpt, "wb") as f:
+                    pickle.dump(
+                        {
+                            "vortex": vortex,
+                            "bio": bio,
+                            "beta_bio": beta_bio,
+                            "cum_hess_bio": cum_hess_bio,
+                            "hodge": hodge,
+                            "dco": dco,
+                            "global_ridge": global_ridge,
+                            "cross": cross,
+                        },
+                        f,
+                        protocol=pickle.HIGHEST_PROTOCOL,
+                    )
+                os.replace(tmp_ckpt, ckpt_path)
+            finally:
+                if cross is not None and saved_refs is not None:
+                    cross._biometrics, cross._pl_pms_by_match, cross._it_timeline = saved_refs
+            # Clean stale checkpoints for the same league
+            for old in _STAGE9_CHECKPOINT_DIR.glob(f"s9_pre26_{league_id}_*.pkl"):
+                if old.name != ckpt_path.name:
+                    try:
+                        old.unlink()
+                    except OSError:
+                        pass
+        except Exception as exc:
+            logger.debug("Could not write Stage-9 pre-2026-27 checkpoint: %s", exc)
+
+    return vortex, bio, beta_bio, cum_hess_bio, hodge, dco, global_ridge, cross
 
 
 def _build_style_note(p_so_h: float, p_so_a: float) -> str:
@@ -508,11 +664,14 @@ def compute_stage9_consensus_for_upcoming(
     upcoming_df: pd.DataFrame,
     league_id: str = "PL_M",
     glicko2_history_df: Optional[pd.DataFrame] = None,
+    live_trace_out: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """
     Fit Stage-12 v9.0 DEV-selected Glicko2-v2 + all 5 upgraded v2 original models strictly causally
     on `played_df` (using `glicko2_history_df` when multi-tier A2->A1 history is supplied for IT_M)
     and compute 6-engine calibrated consensus objects for every match in `upcoming_df`.
+    When `live_trace_out` dict is passed, populates strictly causal 2026-27 played predictions
+    (`v9_p_home`, `sub_engine_p_home`, and dynamically refreshed `live_benchmark`) from the same single pass.
     """
     if played_df is None or len(played_df) == 0 or upcoming_df is None or len(upcoming_df) == 0:
         return {}
@@ -525,57 +684,155 @@ def compute_stage9_consensus_for_upcoming(
     cache_key = f"v9|{league_id}|{len(played_df)}|{len(g2_hist)}|{last_played}|{len(upcoming_df)}|{first_up}|{p_sig}"
     cached = _STAGE9_MEMO_CACHE.get(cache_key)
     if cached is not None:
-        return {k: dict(v) for k, v in cached.items()}
+        if live_trace_out is not None and isinstance(cached.get("__live_trace__"), dict):
+            live_trace_out.update(cached["__live_trace__"])
+        return {k: dict(v) for k, v in cached.items() if k != "__live_trace__"}
 
     enriched = _attach_boxscores_and_details(played_df, league_id=league_id)
     records = enriched.to_dict(orient="records")
 
     # DEV-selected Glicko2-v2 (falls back smoothly to supplied 1C p_home on tiny synthetic test frames)
+    g2_played_map: Dict[str, Dict[str, float]] = {}
     g2_upcoming_map: Dict[str, Dict[str, float]] = {}
     if len(g2_hist) >= 30:
         try:
-            _, g2_upcoming_map = compute_glicko2_v2_for_upcoming(g2_hist, upcoming_df, league_id=league_id)
+            g2_played_map, g2_upcoming_map = compute_glicko2_v2_for_upcoming(g2_hist, upcoming_df, league_id=league_id)
         except Exception as exc:
             logger.warning("Glicko2-v2 computation failed, falling back to 1C v1: %s", exc)
 
-    vortex = VortexRallyEquilibrium()
-    bio = BioLogisticHysteresis(league_id=league_id)
-    hodge = VolleyHodgeField()
-    dco = DeuceCollapseOscillator()
-    global_ridge = GlobalRidgeGraph()
-    cross: Optional[CrossLeagueRosterField] = None
-    try:
-        cross = CrossLeagueRosterField(target_league=league_id)
-    except Exception as exc:
-        logger.warning("CrossLeagueRosterField init skipped: %s", exc)
+    # Split strictly chronologically: immutable pre-2026-27 (checkpointed!) vs live 2026-27
+    pre26_records = [r for r in records if str(r.get("season") or "") < "2026-27"]
+    live26_records = [r for r in records if str(r.get("season") or "") >= "2026-27"]
 
-    # Vortex v2 is self-calibrated internally (beta_temp cap=3.0); Bio v2 uses hess_decay=0.992
-    _fit_online_self_calibrated(vortex, records)
+    vortex, bio, beta_bio_pre, cum_hess_bio_pre, hodge, dco, global_ridge, cross = _load_or_fit_pre26_models(
+        league_id=league_id,
+        pre26_records=pre26_records,
+    )
+
+    tr_vortex: Dict[str, float] = {}
+    tr_bio: Dict[str, float] = {}
+    tr_hodge: Dict[str, float] = {}
+    tr_dco: Dict[str, float] = {}
+    tr_cross: Dict[str, float] = {}
+    tr_gr: Dict[str, float] = {}
+
+    # Replay live 2026-27 matches strictly causally (takes ~0.2s!) and capture live causal trace
+    _fit_online_self_calibrated(vortex, live26_records, trace_season="2026-27", trace_out=tr_vortex)
     beta_vortex = float(getattr(vortex, "beta_temp", 1.0))
-    beta_bio = _fit_online_with_causal_beta(bio, records, hess_decay=0.992)
-    _fit_online_self_calibrated(hodge, records)
-    _fit_online_self_calibrated(dco, records)
-    # GlobalRidgeGraph is stateless w.r.t. predict() (no online beta_t), so ingesting history directly
-    # produces bit-for-bit identical predictions on upcoming_df while running ~1,000x faster!
-    for rec in records:
-        global_ridge.update(rec)
+    beta_bio, _ = _fit_online_with_causal_beta(
+        bio,
+        live26_records,
+        hess_decay=0.992,
+        trace_season="2026-27",
+        trace_out=tr_bio,
+        init_beta=beta_bio_pre,
+        init_cum_hess=cum_hess_bio_pre,
+    )
+    _fit_online_self_calibrated(hodge, live26_records, trace_season="2026-27", trace_out=tr_hodge)
+    _fit_online_self_calibrated(dco, live26_records, trace_season="2026-27", trace_out=tr_dco)
+    n_rec = len(live26_records)
+    idx_gr = 0
+    while idx_gr < n_rec:
+        d_gr = str(live26_records[idx_gr].get("date") or "")[:10]
+        j_gr = idx_gr
+        while j_gr < n_rec and str(live26_records[j_gr].get("date") or "")[:10] == d_gr:
+            j_gr += 1
+        for k_gr in range(idx_gr, j_gr):
+            rec_gr = live26_records[k_gr]
+            if str(rec_gr.get("season") or "") == "2026-27":
+                mid_gr = str(rec_gr.get("match_id") or "")
+                if mid_gr:
+                    tr_gr[mid_gr] = _clip_prob(float(global_ridge.predict(_strip_post_match(rec_gr))["p_home"]), 1e-5)
+        for k_gr in range(idx_gr, j_gr):
+            global_ridge.update(live26_records[k_gr])
+        idx_gr = j_gr
     if cross is not None:
-        _fit_online_self_calibrated(cross, records)
+        _fit_online_self_calibrated(cross, live26_records, trace_season="2026-27", trace_out=tr_cross)
 
     # Stage-11 S7a causal cross-league roster transfer prior (strictly gated & decayed by season games)
     s7a_prior: Optional[CrossLeagueRosterTransferPrior] = None
-    season_games_cnt: Dict[Tuple[str, str], int] = {}
-    for rec in records:
-        s_val = str(rec.get("season") or "")
-        hc_r = str(rec.get("home_club_id") or "")
-        ac_r = str(rec.get("away_club_id") or "")
-        if s_val and hc_r and ac_r:
-            season_games_cnt[(s_val, hc_r)] = season_games_cnt.get((s_val, hc_r), 0) + 1
-            season_games_cnt[(s_val, ac_r)] = season_games_cnt.get((s_val, ac_r), 0) + 1
     try:
         s7a_prior = CrossLeagueRosterTransferPrior(league_id=league_id, season="2026-27")
     except Exception as exc:
         logger.debug("CrossLeagueRosterTransferPrior init skipped: %s", exc)
+
+    # Compute strictly causal 2026-27 live v9_Champion_1C trace + dynamic benchmark metrics
+    v9_live_p_home: Dict[str, float] = {}
+    season_games_cnt: Dict[Tuple[str, str], int] = {}
+    live_y_list: List[int] = []
+    live_hyb_list: List[float] = []
+    live_c1_list: List[float] = []
+    live_sub_hits: Dict[str, int] = {k: 0 for k in ("vortex", "bio", "hodge", "cross", "global_ridge", "dco", "c1")}
+    for rec in records:
+        s_val = str(rec.get("season") or "")
+        hc_r = str(rec.get("home_club_id") or "")
+        ac_r = str(rec.get("away_club_id") or "")
+        if s_val == "2026-27":
+            mid_r = str(rec.get("match_id") or "")
+            hs_r, as_r = rec.get("home_sets"), rec.get("away_sets")
+            if mid_r and mid_r in tr_vortex and mid_r in tr_bio and mid_r in tr_hodge and mid_r in tr_gr:
+                g2_r = g2_played_map.get(mid_r)
+                p1c_r = _clip_prob(float(g2_r["p_home"]), 1e-5) if g2_r is not None else tr_gr[mid_r]
+                pv_r = tr_vortex[mid_r]
+                pb_r = tr_bio[mid_r]
+                ph_r = tr_hodge[mid_r]
+                pc_r = tr_cross.get(mid_r, pv_r)
+                pg_r = tr_gr[mid_r]
+                s7a_dl = 0.0
+                if s7a_prior is not None and hc_r and ac_r:
+                    s7a_r = s7a_prior.score_match(
+                        home_club_id=hc_r,
+                        away_club_id=ac_r,
+                        match_date=str(rec.get("date") or ""),
+                        home_season_games=season_games_cnt.get((s_val, hc_r), 0),
+                        away_season_games=season_games_cnt.get((s_val, ac_r), 0),
+                    )
+                    s7a_dl = float(s7a_r.get("delta_logit", 0.0))
+                p_hyb_r, _ = stage9_hybrid_probs(p1c_r, pv_r, pb_r, ph_r, pc_r, pg_r, roster_delta_logit=s7a_dl)
+                v9_live_p_home[mid_r] = p_hyb_r
+                if hs_r is not None and as_r is not None and not pd.isna(hs_r) and not pd.isna(as_r) and int(hs_r) != int(as_r):
+                    y_r = 1 if int(hs_r) > int(as_r) else 0
+                    live_y_list.append(y_r)
+                    live_hyb_list.append(p_hyb_r)
+                    live_c1_list.append(p1c_r)
+                    for sk, sp in (
+                        ("vortex", pv_r), ("bio", pb_r), ("hodge", ph_r),
+                        ("cross", pc_r), ("global_ridge", pg_r),
+                        ("dco", tr_dco.get(mid_r, pv_r)), ("c1", p1c_r),
+                    ):
+                        if (sp >= 0.5) == bool(y_r):
+                            live_sub_hits[sk] += 1
+        if s_val and hc_r and ac_r:
+            season_games_cnt[(s_val, hc_r)] = season_games_cnt.get((s_val, hc_r), 0) + 1
+            season_games_cnt[(s_val, ac_r)] = season_games_cnt.get((s_val, ac_r), 0) + 1
+
+    dynamic_bench = dict(STAGE9_BENCHMARK_META_BY_LEAGUE.get(league_id, STAGE9_BENCHMARK_META))
+    n_live_tr = len(live_y_list)
+    if n_live_tr >= 10:
+        y_arr = np.asarray(live_y_list, dtype=np.float64)
+        hyb_arr = np.clip(np.asarray(live_hyb_list, dtype=np.float64), 1e-6, 1.0 - 1e-6)
+        c1_arr = np.clip(np.asarray(live_c1_list, dtype=np.float64), 1e-6, 1.0 - 1e-6)
+        dynamic_bench.update(
+            {
+                "live_2026_27_n": int(n_live_tr),
+                "live_2026_27_vortex_acc": round(live_sub_hits["vortex"] / n_live_tr, 4),
+                "live_2026_27_bio_acc": round(live_sub_hits["bio"] / n_live_tr, 4),
+                "live_2026_27_hodge_acc": round(live_sub_hits["hodge"] / n_live_tr, 4),
+                "live_2026_27_cross_acc": round(live_sub_hits["cross"] / n_live_tr, 4),
+                "live_2026_27_global_ridge_acc": round(live_sub_hits["global_ridge"] / n_live_tr, 4),
+                "live_2026_27_dco_acc": round(live_sub_hits["dco"] / n_live_tr, 4),
+                "live_2026_27_hybrid_acc": round(float(np.mean((hyb_arr >= 0.5) == (y_arr >= 0.5))), 4),
+                "live_2026_27_hybrid_ll": round(float(-np.mean(y_arr * np.log(hyb_arr) + (1.0 - y_arr) * np.log(1.0 - hyb_arr))), 4),
+                "live_2026_27_glicko2_v2_acc": round(live_sub_hits["c1"] / n_live_tr, 4),
+                "live_2026_27_glicko2_v2_ll": round(float(-np.mean(y_arr * np.log(c1_arr) + (1.0 - y_arr) * np.log(1.0 - c1_arr))), 4),
+            }
+        )
+    live_trace_payload = {
+        "v9_p_home": v9_live_p_home,
+        "live_benchmark": dynamic_bench,
+    }
+    if live_trace_out is not None:
+        live_trace_out.update(live_trace_payload)
 
     logistics: Optional[PlusLigaTravelLogistics] = None
     try:
@@ -764,10 +1021,12 @@ def compute_stage9_consensus_for_upcoming(
                 "ridge_note": str(g_diag.get("ridge_note") or ""),
             },
             "roster_transfer_prior": s7a_info,
-            "benchmark": STAGE9_BENCHMARK_META_BY_LEAGUE.get(league_id, STAGE9_BENCHMARK_META),
+            "benchmark": dynamic_bench,
         }
 
     if len(_STAGE9_MEMO_CACHE) > 8:
         _STAGE9_MEMO_CACHE.clear()
-    _STAGE9_MEMO_CACHE[cache_key] = {k: dict(v) for k, v in out.items()}
+    cached_entry: Dict[str, Any] = {k: dict(v) for k, v in out.items()}
+    cached_entry["__live_trace__"] = live_trace_payload
+    _STAGE9_MEMO_CACHE[cache_key] = cached_entry
     return out

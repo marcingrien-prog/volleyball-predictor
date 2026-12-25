@@ -29,7 +29,12 @@ ensure_portable_project_root()
 from app.ai_analyzer import DEFAULT_FAST_MODEL, DEFAULT_PRIMARY_MODEL, PolishVolleyballNewsCollector
 from app.ai_guardrails import parse_iso_utc
 from app.ai_insights_store import DEFAULT_AI_CALIBRATION_STATE_PATH, DEFAULT_AI_INSIGHTS_PATH
-from app.external_data_store import DEFAULT_POST_MATCH_RECAPS_PATH, all_external_live_paths
+from app.external_data_store import (
+    DEFAULT_IT_POST_MATCH_RECAPS_PATH,
+    DEFAULT_POST_MATCH_RECAPS_PATH,
+    all_external_live_paths,
+)
+from app.it_service import build_it_m_post_match_recaps
 from app.persistence import LivePersistenceSync
 from app.post_match_recaps import (
     append_post_match_recap,
@@ -70,7 +75,8 @@ def _post_match_sources(collector: PolishVolleyballNewsCollector, diag: Dict[str
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Post-match AI recaps (0 PLN)")
+    ap = argparse.ArgumentParser(description="Post-match AI recaps (0 PLN, PL_M + IT_M)")
+    ap.add_argument("--league", choices=["PL_M", "IT_M", "both"], default="both")
     ap.add_argument("--days", type=int, default=10, help="Enrich matches finished in the last N days")
     ap.add_argument("--max-llm", type=int, default=8, help="Max Gemini calls per run (free-tier budget)")
     ap.add_argument("--match-id", default="")
@@ -95,27 +101,44 @@ def main() -> None:
         )
         print(f"[SYNC-PULL] {info}")
 
-    svc = VolleyballAppService(config=AppConfig(persistence=LivePersistenceSync(storage_backend="local", enable_backups=True)))
-    svc.initialize()
-    recaps = svc.get_post_match_recaps()
-    stored = read_post_match_recaps_latest(DEFAULT_POST_MATCH_RECAPS_PATH)
-    print(f"[RECAPS] Deterministyczne podsumowania: {len(recaps)} meczow 2026-27")
-
+    leagues = ["PL_M", "IT_M"] if args.league == "both" else [args.league]
     cutoff = (datetime.now(timezone.utc) - timedelta(days=args.days)).date().isoformat()
-    todo = []
-    for mid, r in recaps.items():
-        if args.match_id and mid != args.match_id:
-            continue
-        if not args.match_id and r["date"] < cutoff:
-            continue
-        old = stored.get(mid)
-        if old and old.get("score") == r["actual"]["score"] and old.get("narrative", {}).get("mode") == "gemini" and not args.force_refresh:
-            continue
-        todo.append(r)
+    todo: List[tuple[str, Path, Dict[str, Any]]] = []
+
+    if "PL_M" in leagues:
+        svc = VolleyballAppService(config=AppConfig(persistence=LivePersistenceSync(storage_backend="local", enable_backups=True)))
+        svc.initialize()
+        recaps_pl = svc.get_post_match_recaps()
+        stored_pl = read_post_match_recaps_latest(DEFAULT_POST_MATCH_RECAPS_PATH)
+        print(f"[RECAPS PL_M] Deterministyczne podsumowania: {len(recaps_pl)} meczow 2026-27")
+        for mid, r in recaps_pl.items():
+            if args.match_id and mid != args.match_id:
+                continue
+            if not args.match_id and r["date"] < cutoff:
+                continue
+            old = stored_pl.get(mid)
+            if old and old.get("score") == r["actual"]["score"] and old.get("narrative", {}).get("mode") == "gemini" and not args.force_refresh:
+                continue
+            todo.append(("PL_M", DEFAULT_POST_MATCH_RECAPS_PATH, r))
+
+    if "IT_M" in leagues:
+        recaps_it = build_it_m_post_match_recaps(force_refresh=True)
+        stored_it = read_post_match_recaps_latest(DEFAULT_IT_POST_MATCH_RECAPS_PATH)
+        print(f"[RECAPS IT_M] Deterministyczne podsumowania: {len(recaps_it)} meczow 2026-27")
+        for mid, r in recaps_it.items():
+            if args.match_id and mid != args.match_id:
+                continue
+            if not args.match_id and r["date"] < cutoff:
+                continue
+            old = stored_it.get(mid)
+            if old and old.get("score") == r["actual"]["score"] and old.get("narrative", {}).get("mode") == "gemini" and not args.force_refresh:
+                continue
+            todo.append(("IT_M", DEFAULT_IT_POST_MATCH_RECAPS_PATH, r))
+
     print(f"[RECAPS] Do wzbogacenia: {len(todo)} (limit LLM: {args.max_llm})")
     if args.dry_run:
-        for r in todo:
-            print(f"  -> {r['match_id']} {r['date']} {r['actual']['score']} [{r['verdict']['label_pl']}]")
+        for lg, _, r in todo:
+            print(f"  -> [{lg}] {r['match_id']} {r['date']} {r['actual']['score']} [{r['verdict']['label_pl']}]")
         return
 
     api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
@@ -124,8 +147,9 @@ def main() -> None:
         os.environ.get("GEMINI_FAST_MODEL") or DEFAULT_FAST_MODEL,
     ]
     collector = PolishVolleyballNewsCollector()
+    done_by_path: Dict[Path, int] = {}
     done = 0
-    for r in todo:
+    for lg, out_path, r in todo:
         if not api_key or done >= args.max_llm:
             break
         try:
@@ -150,16 +174,19 @@ def main() -> None:
             "model": model,
             "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        persistence.backup_file(DEFAULT_POST_MATCH_RECAPS_PATH)
-        append_post_match_recap(rec, DEFAULT_POST_MATCH_RECAPS_PATH)
+        persistence.backup_file(out_path)
+        append_post_match_recap(rec, out_path)
         done += 1
-        print(f"  [OK] {r['match_id']} ({model}) factors={len(res['key_factors'])} sources={len(sources)} warns={warns[:2]}")
+        done_by_path[out_path] = done_by_path.get(out_path, 0) + 1
+        print(f"  [OK] [{lg}] {r['match_id']} ({model}) factors={len(res['key_factors'])} sources={len(sources)} warns={warns[:2]}")
 
     if not api_key:
         print("[RECAPS] Brak GEMINI_API_KEY — tryb deterministyczny (0 zl, bez halucynacji).")
 
-    if persistence.is_hf_active and done > 0 and DEFAULT_POST_MATCH_RECAPS_PATH.exists():
-        persistence.push_file(DEFAULT_POST_MATCH_RECAPS_PATH, f"Post-match recaps ({done} new)")
+    if persistence.is_hf_active:
+        for out_path, cnt in done_by_path.items():
+            if cnt > 0 and out_path.exists():
+                persistence.push_file(out_path, f"Post-match recaps {out_path.name} ({cnt} new)")
 
     if args.space_repo and token and (done > 0 or args.force_publish):
         from huggingface_hub import HfApi  # type: ignore

@@ -19,6 +19,7 @@ from app.ai_insights_store import (
     DEFAULT_IT_AI_INSIGHTS_PATH,
     build_ai_badge,
     build_compact_bundle_insight,
+    evaluate_paired_ai_ab,
     read_ai_insights_latest,
 )
 from app.coherent_overlay import project_1c_to_target_prob
@@ -36,7 +37,7 @@ from app.post_match_recaps import (
     read_post_match_recaps_latest,
 )
 from app.stage9_consensus import compute_stage9_consensus_for_upcoming
-from app.stage9_models.glicko2_v2 import IT_M_TIER1_SET_MODEL_V9
+from app.stage9_models.glicko2_v2 import IT_M_TIER1_SET_MODEL_V9, TOTAL_POINTS_MODEL_V10
 from src.stage2.betting_math import (
     DEFAULT_EV_ANOMALY_THRESHOLD,
     DEFAULT_KELLY_FRAC,
@@ -45,6 +46,8 @@ from src.stage2.betting_math import (
     MARKET_KELLY_MULT,
     MARKET_MAX_BET_PCT,
     MARKET_MIN_EV,
+    ou_line_density,
+    price_market,
 )
 from src.stage2.coldstart_shock import SHOCK_PRESETS_LOGIT, _load_prior_season_player_shock_index
 from src.stage2.core_models import (
@@ -55,7 +58,7 @@ from src.stage2.core_models import (
 )
 from src.stage2.it_live_store import DEFAULT_IT_LIVE_RESULTS_PATH, load_it_m_with_live_overlay
 from src.stage2.it_live_update import compute_it_m_preseason_calibrator, run_it_m_live_update
-from src.stage2.set_model import CoherentBo5SetModel
+from src.stage2.set_model import CoherentBo5SetModel, compute_causal_seasonal_sweep_bias
 from src.stage2.total_points_model import ThreeModalTotalPointsModel
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -175,6 +178,20 @@ def _build_team_profiles(
         st["form"] = st["form"][-5:]
         st["last5"] = list(reversed(st["last5"][-5:]))
         st["box_stats"] = box_map.get(cid)
+
+    ordered_table = sorted(
+        stats.values(),
+        key=lambda st: (
+            int(st["league_points"]),
+            int(st["wins"]),
+            float("inf") if int(st["sets_against"]) == 0 and int(st["sets_for"]) > 0 else (
+                int(st["sets_for"]) / max(int(st["sets_against"]), 1)
+            ),
+        ),
+        reverse=True,
+    )
+    for trk, st in enumerate(ordered_table, start=1):
+        st["table_rank"] = trk
     return stats
 
 
@@ -182,35 +199,172 @@ def _compute_it_live_accuracy(
     played_all: pd.DataFrame,
     cal_params: Dict[str, Any],
     set_model: CoherentBo5SetModel,
+    *,
+    v9_live_p_home: Optional[Dict[str, float]] = None,
+    tp_model: Optional[ThreeModalTotalPointsModel] = None,
+    ai_insights_it: Optional[Dict[str, Dict[str, Any]]] = None,
+    it_external_cups: Optional[Dict[str, Dict[str, Any]]] = None,
+    ai_match_tags: Optional[Dict[str, str]] = None,
+    precomputed_glicko_played: Optional[pd.DataFrame] = None,
 ) -> Dict[str, Any]:
-    """Compute strictly causal walk-forward accuracy on 2026-27 played SuperLega matches."""
+    """
+    Compute strictly causal walk-forward accuracy on 2026-27 played SuperLega matches.
+    Evaluates primary `v9_Champion_1C` (retaining `baseline_1c_v1`), full O/U audit, AUC, Top-3,
+    and enriched post-match recaps matching PL_M schema parity.
+    """
     played_26 = played_all.loc[played_all["season"].astype(str) == "2026-27"].copy()
     if played_26.empty:
         return {"n": 0, "winner_acc_pct": 0.0, "exact_top1_pct": 0.0, "exact_top2_pct": 0.0, "recent_checked": []}
 
-    core_cfg = json.loads(CORE_CONFIG_PATH.read_text(encoding="utf-8"))
-    gcfg = Glicko2Config(**(core_cfg.get("glicko2") or core_cfg.get("glicko2_config") or {}))
-    g = Glicko2ContinuousMargin(gcfg)
-    raw_df, _ = g.run_causal(played_all, None)
+    if precomputed_glicko_played is not None and len(precomputed_glicko_played) == len(played_all):
+        raw_df = precomputed_glicko_played
+    else:
+        core_cfg = json.loads(CORE_CONFIG_PATH.read_text(encoding="utf-8"))
+        gcfg = Glicko2Config(**(core_cfg.get("glicko2") or core_cfg.get("glicko2_config") or {}))
+        g = Glicko2ContinuousMargin(gcfg)
+        raw_df, _ = g.run_causal(played_all, None)
 
     mask_26 = played_all["season"].astype(str).to_numpy() == "2026-27"
     p26 = played_all.loc[mask_26].reset_index(drop=True)
     r26 = raw_df.loc[mask_26].reset_index(drop=True)
+    n = len(p26)
 
     diff_logit = r26["glicko_diff_logit"].to_numpy(dtype=float)
     hca_logit_arr = r26["glicko_hca_logit"].to_numpy(dtype=float)
-    is_neu = p26["is_neutral_venue"].fillna(False).to_numpy(dtype=bool) if "is_neutral_venue" in p26.columns else np.zeros(len(p26), dtype=bool)
+    is_neu = p26["is_neutral_venue"].fillna(False).to_numpy(dtype=bool) if "is_neutral_venue" in p26.columns else np.zeros(n, dtype=bool)
     cal_logits, cal_hca_arr = _apply_calibrator(diff_logit, hca_logit_arr, is_neu, cal_params)
-    p_home_arr = _sigmoid_arr(cal_logits)
+    p_home_base = np.clip(_sigmoid_arr(cal_logits), 1e-6, 1.0 - 1e-6)
 
     hca_col = np.asarray(cal_hca_arr, dtype=float)
     rd_rss_arr = np.sqrt(r26["glicko_home_rd"].to_numpy(float) ** 2 + r26["glicko_away_rd"].to_numpy(float) ** 2)
 
+    # Legacy 1C_v1 baseline metrics for transparent comparison
+    set_pred_base = set_model.predict_from_match_prob(p_home_base, hca_match_logit=hca_col, rd_rss=rd_rss_arr)
+    probs6_base = np.asarray(set_pred_base["p_exact"], dtype=float)
+    y_h_arr = (p26["home_sets"].to_numpy(dtype=int) > p26["away_sets"].to_numpy(dtype=int)).astype(np.int64)
+    y_ex_arr = np.array(
+        [EXACT_LABELS.index(f"{int(hs)}:{int(as_)}") if f"{int(hs)}:{int(as_)}" in EXACT_LABELS else 0 for hs, as_ in zip(p26["home_sets"], p26["away_sets"])],
+        dtype=np.int64,
+    )
+    base_win_hits = int(((p_home_base >= 0.5).astype(np.int64) == y_h_arr).sum())
+    base_ll = float(-np.mean(y_h_arr * np.log(p_home_base) + (1.0 - y_h_arr) * np.log(1.0 - p_home_base)))
+    base_brier = float(np.mean((p_home_base - y_h_arr) ** 2))
+    y_oh_b = np.zeros_like(probs6_base)
+    y_oh_b[np.arange(n), y_ex_arr] = 1.0
+    base_rps = float(
+        np.mean(np.sum((np.cumsum(probs6_base, axis=1)[:, :-1] - np.cumsum(y_oh_b, axis=1)[:, :-1]) ** 2, axis=1) / 5.0)
+    )
+
+    # Primary production model: strictly causal v9_Champion_1C when trace covers 2026-27
+    v9_map = v9_live_p_home or {}
+    mids_26 = p26["match_id"].astype(str).tolist()
+    v9_cov = sum(1 for m in mids_26 if m in v9_map)
+    if v9_cov >= max(1, int(0.8 * n)):
+        p_home_clipped = np.clip(
+            np.array([float(v9_map.get(m, p_home_base[i])) for i, m in enumerate(mids_26)], dtype=float),
+            1e-6,
+            1.0 - 1e-6,
+        )
+        model_evaluated = "v9_Champion_1C"
+        set_pred_all = set_model.predict_from_match_prob(p_home_clipped, hca_match_logit=hca_col, rd_rss=rd_rss_arr)
+        probs6_all = np.asarray(set_pred_all["p_exact"], dtype=float)
+    else:
+        p_home_clipped = p_home_base
+        model_evaluated = "1C_v1"
+        probs6_all = probs6_base
+
+    # Live O/U Total Points Audit on real SuperLega set_scores + causal seasonal sweep_bias
+    p_sets_all = np.column_stack([
+        probs6_all[:, 0] + probs6_all[:, 5],
+        probs6_all[:, 1] + probs6_all[:, 4],
+        probs6_all[:, 2] + probs6_all[:, 3],
+    ])
+    y_sets_it = (p26["home_sets"].to_numpy(dtype=int) + p26["away_sets"].to_numpy(dtype=int))
+    causal_sweep_bias = compute_causal_seasonal_sweep_bias(
+        (y_sets_it == 3).astype(np.float64),
+        p_sets_all[:, 0],
+        prior_n=35.0,
+    )
+    ou_audit: Dict[str, Any] = {"n": 0}
+    tp_mean_by_idx: Dict[int, float] = {}
+    if tp_model is not None and "set_scores_valid" in p26.columns:
+        ou_mask = p26["set_scores_valid"].fillna(False).astype(bool).to_numpy(copy=True)
+        y_pts_all = pd.to_numeric(p26.get("total_points_true"), errors="coerce").to_numpy(dtype=np.float64)
+        ou_mask = ou_mask & np.isfinite(y_pts_all) & (y_pts_all >= 75.0)
+        n_ou = int(ou_mask.sum())
+        if n_ou > 0:
+            # Apply day-batched strictly causal seasonal sweep adaptation on live IT_M O/U audit
+            p_sets_eff = p_sets_all.copy()
+            obs3_hist: List[float] = []
+            prd3_hist: List[float] = []
+            idx_s = 0
+            while idx_s < n:
+                cd_s = str(p26.iloc[idx_s]["date"])[:10]
+                j_s = idx_s + 1
+                while j_s < n and str(p26.iloc[j_s]["date"])[:10] == cd_s:
+                    j_s += 1
+                sw_b = compute_causal_seasonal_sweep_bias(
+                    np.asarray(obs3_hist, dtype=np.float64),
+                    np.asarray(prd3_hist, dtype=np.float64),
+                    prior_n=35.0,
+                )
+                if abs(sw_b) > 1e-6:
+                    sm_m = float(np.exp(sw_b))
+                    for ii_s in range(idx_s, j_s):
+                        row_p = probs6_all[ii_s]
+                        phs = row_p[0] + row_p[1] + row_p[2]
+                        pas = row_p[3] + row_p[4] + row_p[5]
+                        hv = np.array([row_p[0] * sm_m, row_p[1], row_p[2]])
+                        hv = hv / max(float(hv.sum()), 1e-12) * phs
+                        av = np.array([row_p[3], row_p[4], row_p[5] * sm_m])
+                        av = av / max(float(av.sum()), 1e-12) * pas
+                        p_sets_eff[ii_s, 0] = hv[0] + av[2]
+                        p_sets_eff[ii_s, 1] = hv[1] + av[1]
+                        p_sets_eff[ii_s, 2] = hv[2] + av[0]
+                for ii_s in range(idx_s, j_s):
+                    obs3_hist.append(1.0 if y_sets_it[ii_s] == 3 else 0.0)
+                    prd3_hist.append(float(p_sets_all[ii_s, 0]))
+                idx_s = j_s
+
+            tp_out = tp_model.predict_params(
+                p26.loc[ou_mask],
+                p_home_clipped[ou_mask],
+                p_sets_eff[ou_mask, 0],
+                p_sets_eff[ou_mask, 1],
+                p_sets_eff[ou_mask, 2],
+                avg_pps=pd.to_numeric(p26.loc[ou_mask].get("avg_pts_per_set_ewma"), errors="coerce").to_numpy(dtype=np.float64)
+                if "avg_pts_per_set_ewma" in p26.columns
+                else None,
+            )
+            y_ou = y_pts_all[ou_mask]
+            mu_ou = tp_out["tp_mean"]
+            p_o180 = tp_out["p_over_180_5"]
+            y_o180 = (y_ou > 180.5).astype(np.int64)
+            ou_audit = {
+                "n": n_ou,
+                "mae_pts": round(float(np.mean(np.abs(y_ou - mu_ou))), 2),
+                "bias_pts": round(float(np.mean(mu_ou - y_ou)), 2),
+                "ou_180_5_acc_pct": round(100.0 * float(np.mean((p_o180 >= 0.5).astype(np.int64) == y_o180)), 1),
+                "ou_180_5_brier": round(float(np.mean((p_o180 - y_o180) ** 2)), 4),
+            }
+            for k_ou, ii in enumerate(np.flatnonzero(ou_mask)):
+                tp_mean_by_idx[int(ii)] = float(mu_ou[k_ou])
+
+    # Exact ROC AUC
+    auc_val: Optional[float] = None
+    pos = int(y_h_arr.sum())
+    neg = n - pos
+    if pos > 0 and neg > 0:
+        ranks = pd.Series(p_home_clipped).rank(method="average").to_numpy()
+        auc_val = round(float((ranks[y_h_arr == 1].sum() - pos * (pos + 1) / 2.0) / (pos * neg)), 4)
+
     w_hits = 0
     ex1_hits = 0
     ex2_hits = 0
+    ex3_hits = 0
     hcp_hits = 0
     sets_hits = 0
+    top1_prob_sum = 0.0
     ll_list: List[float] = []
     brier_list: List[float] = []
     rps_list: List[float] = []
@@ -222,14 +376,14 @@ def _compute_it_live_accuracy(
         "80_plus": {"key": "80_plus", "label": "80%+", "n": 0, "hits": 0, "exp_sum": 0.0},
     }
 
-    p_home_clipped = np.clip(p_home_arr, 1e-4, 1.0 - 1e-4)
-    set_pred_all = set_model.predict_from_match_prob(p_home_clipped, hca_match_logit=hca_col, rd_rss=rd_rss_arr)
-    probs6_all = np.asarray(set_pred_all["p_exact"], dtype=float)
     stored_recaps = read_post_match_recaps_latest(DEFAULT_IT_POST_MATCH_RECAPS_PATH)
     post_match_recaps: Dict[str, Dict[str, Any]] = {}
+    ai_map = ai_insights_it or {}
+    cups_map = it_external_cups or {}
 
-    for i in range(len(p26)):
+    for i in range(n):
         row = p26.iloc[i]
+        mid_i = str(row["match_id"])
         ph = float(p_home_clipped[i])
         hs, as_ = int(row["home_sets"]), int(row["away_sets"])
         actual_sc = f"{hs}:{as_}"
@@ -242,9 +396,12 @@ def _compute_it_live_accuracy(
         order = np.argsort(-probs6)
         pred_ex1 = EXACT_LABELS[int(order[0])]
         pred_ex2 = EXACT_LABELS[int(order[1])]
+        pred_ex3 = EXACT_LABELS[int(order[2])]
+        top1_prob_sum += float(probs6[int(order[0])])
         w_hit = (ph >= 0.5) == (y_home == 1)
         ex1_hit = pred_ex1 == actual_sc
         ex2_hit = ex1_hit or (pred_ex2 == actual_sc)
+        ex3_hit = ex2_hit or (pred_ex3 == actual_sc)
 
         p_h_m15 = float(probs6[0] + probs6[1])
         hcp_hit = (p_h_m15 >= 0.5) == (hs - as_ >= 2)
@@ -257,6 +414,7 @@ def _compute_it_live_accuracy(
         w_hits += int(w_hit)
         ex1_hits += int(ex1_hit)
         ex2_hits += int(ex2_hit)
+        ex3_hits += int(ex3_hit)
         hcp_hits += int(hcp_hit)
         sets_hits += int(sets_hit)
 
@@ -288,26 +446,33 @@ def _compute_it_live_accuracy(
                 elif isinstance(it, str):
                     ss_strs.append(it)
         try:
+            d_str = str(row["date"])[:10]
+            hc_i = str(row["home_club_id"])
+            ac_i = str(row["away_club_id"])
+            fat_h = compute_deterministic_cup_fatigue(club_id=hc_i, match_date=d_str, cups_by_key=cups_map) if cups_map else None
+            fat_a = compute_deterministic_cup_fatigue(club_id=ac_i, match_date=d_str, cups_by_key=cups_map) if cups_map else None
             diag = build_post_match_diagnostics(
-                match_id=str(row["match_id"]),
+                match_id=mid_i,
                 date=str(row["date"]),
                 home_team=str(row["home_team"]),
                 away_team=str(row["away_team"]),
-                home_club_id=str(row["home_club_id"]),
-                away_club_id=str(row["away_club_id"]),
+                home_club_id=hc_i,
+                away_club_id=ac_i,
                 home_sets=hs,
                 away_sets=as_,
                 set_scores=ss_strs,
                 p_home=ph,
                 p_exact=[float(x) for x in probs6],
+                tp_mean=tp_mean_by_idx.get(i),
+                ai_snapshot=ai_map.get(mid_i),
+                fatigue_home=fat_h,
+                fatigue_away=fat_a,
             )
-            post_match_recaps[str(row["match_id"])] = merge_recap(
-                diag, stored_recaps.get(str(row["match_id"]))
-            )
+            post_match_recaps[mid_i] = merge_recap(diag, stored_recaps.get(mid_i))
         except Exception:
             pass
         recent_checked.append({
-            "match_id": str(row["match_id"]),
+            "match_id": mid_i,
             "date": str(row["date"]),
             "home_team": str(row["home_team"]),
             "away_team": str(row["away_team"]),
@@ -315,12 +480,14 @@ def _compute_it_live_accuracy(
             "pred_winner_team": str(row["home_team"]) if ph >= 0.5 else str(row["away_team"]),
             "pred_winner_prob": round(fav_p, 4),
             "pred_exact": pred_ex1,
+            "pred_exact_prob": round(float(probs6[int(order[0])]), 4),
+            "pred_top2": [pred_ex1, pred_ex2],
             "winner_hit": bool(w_hit),
             "exact_top1_hit": bool(ex1_hit),
             "exact_top2_hit": bool(ex2_hit),
+            "ai_ab_tag": (ai_match_tags or {}).get(mid_i),
         })
 
-    n = len(p26)
     conf_buckets = []
     for bk in ("50_65", "65_80", "80_plus"):
         b = buckets[bk]
@@ -340,21 +507,42 @@ def _compute_it_live_accuracy(
         ps["precision_pct"] = round(100.0 * ps["hits"] / ps["predicted"], 1) if ps["predicted"] > 0 else None
         per_score_out.append(ps)
 
+    ll_mean = float(np.mean(ll_list))
+    brier_mean = float(np.mean(brier_list))
+    rps_mean = float(np.mean(rps_list))
+
     return {
         "label": "SuperLega 2026-27 (Live)",
+        "model_evaluated": model_evaluated,
         "n": n,
-        "subtitle": f"SuperLega 2026-27 na żywo (stan po {n} meczach)",
+        "subtitle": f"SuperLega 2026-27 na żywo — {model_evaluated} (stan po {n} meczach)",
         "winner_hits": w_hits,
         "winner_acc_pct": round(100.0 * w_hits / n, 1),
         "exact_top1_hits": ex1_hits,
         "exact_top1_pct": round(100.0 * ex1_hits / n, 1),
+        "exact_top1_expected_pct": round(100.0 * top1_prob_sum / n, 1),
+        "exact_top2_hits": ex2_hits,
         "exact_top2_pct": round(100.0 * ex2_hits / n, 1),
+        "exact_top3_pct": round(100.0 * ex3_hits / n, 1),
         "hcp_m15_hits": hcp_hits,
         "hcp_m15_acc_pct": round(100.0 * hcp_hits / n, 1),
+        "sets_hits": sets_hits,
         "sets_acc_pct": round(100.0 * sets_hits / n, 1),
-        "log_loss": round(float(np.mean(ll_list)), 4),
-        "brier": round(float(np.mean(brier_list)), 4),
-        "exact_rps": round(float(np.mean(rps_list)), 4),
+        "log_loss": round(ll_mean, 4),
+        "brier": round(brier_mean, 4),
+        "auc": auc_val,
+        "exact_rps": round(rps_mean, 4),
+        "baseline_1c_v1": {
+            "winner_hits": base_win_hits,
+            "winner_acc_pct": round(100.0 * base_win_hits / n, 1),
+            "log_loss": round(base_ll, 4),
+            "brier": round(base_brier, 4),
+            "exact_rps": round(base_rps, 4),
+            "delta_acc_pp": round(100.0 * (w_hits - base_win_hits) / n, 2),
+            "delta_ll": round(ll_mean - base_ll, 4),
+        },
+        "causal_sweep_bias": round(float(causal_sweep_bias), 6),
+        "ou_live_audit": ou_audit,
         "confidence_buckets": conf_buckets,
         "per_score": per_score_out,
         "recent_checked": list(reversed(recent_checked[-20:])),
@@ -416,29 +604,29 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
             return _IT_CACHE["payload"]
 
     res = run_it_m_live_update(live_path=DEFAULT_IT_LIVE_RESULTS_PATH)
-    played_all, _, overlay_info = load_it_m_with_live_overlay(DEFAULT_IT_LIVE_RESULTS_PATH)
+    played_all = res.get("played")
+    if played_all is None:
+        played_all, _, _ = load_it_m_with_live_overlay(DEFAULT_IT_LIVE_RESULTS_PATH)
+    played_glicko_pre = res.get("played_glicko")
     upcoming_df: pd.DataFrame = res["upcoming"]
     ratings_df: pd.DataFrame = res["ratings"]
     audit = res["audit"]
 
-    art = json.loads(ARTIFACTS_PATH.read_text(encoding="utf-8"))
-    # Stage-12 v9.0 Tier-1 SuperLega CoherentBo5SetModel (eliminates A2/A3 lower-tier set-length distortion!)
-    set_model_dict = dict(IT_M_TIER1_SET_MODEL_V9)
-    set_model = CoherentBo5SetModel.from_dict(set_model_dict)
-    tp_dict_art = art.get("total_points_model")
-    tp_model = ThreeModalTotalPointsModel.from_dict(tp_dict_art) if isinstance(tp_dict_art, dict) else None
+    # Stage-12 v10.0 True Tier-1 SuperLega CoherentBo5SetModel + Active avg_pps ThreeModalTotalPointsModel
+    set_model_base = CoherentBo5SetModel.from_dict(dict(IT_M_TIER1_SET_MODEL_V9))
+    tp_model = ThreeModalTotalPointsModel.from_dict(TOTAL_POINTS_MODEL_V10)
     cal_params = compute_it_m_preseason_calibrator(played_all)
 
     team_box_stats = read_team_stats_latest(DEFAULT_IT_TEAM_STATS_PATH)
     it_external_cups = read_external_cups_latest(DEFAULT_IT_EXTERNAL_CUPS_PATH)
+    ai_insights_it = read_ai_insights_latest(DEFAULT_IT_AI_INSIGHTS_PATH)
 
     played_26 = played_all.loc[played_all["season"].astype(str) == "2026-27"].copy()
     profiles = _build_team_profiles(played_26, team_box_stats=team_box_stats)
 
-    # Compute Stage-12 v9.0 Consensus for IT_M upcoming fixtures:
-    # - Tier-1 >=2014-15 for sub-engines
-    # - Full multi-tier `played_all` for Glicko2-v2 (so A2->A1 promoted clubs like Prata get exact A2 history!)
+    # Compute Stage-12 Consensus + live 2026-27 causal trace FIRST so seasonal sweep_bias is strictly causal
     s9_map: Dict[str, Dict[str, Any]] = {}
+    s9_live_trace: Dict[str, Any] = {}
     if not upcoming_df.empty:
         played_s9 = played_all.loc[
             (played_all["division_tier"] == 1) & (played_all["season"].astype(str) >= "2014-15")
@@ -448,7 +636,27 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
             upcoming_df,
             league_id="IT_M",
             glicko2_history_df=played_all,
+            live_trace_out=s9_live_trace,
         )
+
+    it_ai_ab_report, _, it_ai_tags = evaluate_paired_ai_ab(played_all, ai_insights_it)
+    live_acc = _compute_it_live_accuracy(
+        played_all,
+        cal_params,
+        set_model_base,
+        v9_live_p_home=s9_live_trace.get("v9_p_home"),
+        tp_model=tp_model,
+        ai_insights_it=ai_insights_it,
+        it_external_cups=it_external_cups,
+        ai_match_tags=it_ai_tags,
+        precomputed_glicko_played=played_glicko_pre,
+    )
+    it_recaps = live_acc.pop("post_match_recaps", {}) if isinstance(live_acc, dict) else {}
+
+    # Apply strictly causal seasonal sweep_bias from played 2026-27 matches to upcoming IT_M projection
+    set_model = CoherentBo5SetModel.from_dict(set_model_base.to_dict())
+    set_model.sweep_bias = float(live_acc.get("causal_sweep_bias") or 0.0)
+    set_model_dict = set_model.to_dict()
 
     # Stage-12 v9.0 Primary Forecast Unification through Tier-1 IT_M CoherentBo5SetModel (`max_ml_err == 0.0`)
     if not upcoming_df.empty:
@@ -496,6 +704,7 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
                 prof["rd"] = round(rd, 1)
             ratings_list.append({
                 "rank": rk,
+                "table_rank": int(prof.get("table_rank", rk)),
                 "club_id": cid,
                 "team": str(r.get("team") or prof.get("team") or cid),
                 "rating": round(rt, 1),
@@ -529,7 +738,6 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
             "winner_club_id": hc if hs > as_ else ac,
         })
 
-    ai_insights_it = read_ai_insights_latest(DEFAULT_IT_AI_INSIGHTS_PATH)
     ai_insights_compact = {mid: build_compact_bundle_insight(rec) for mid, rec in ai_insights_it.items()}
 
     # Pre-compute standings cutoffs for 12-team SuperLega (22 regular-season rounds, TOP 8 play-off, 12th relegation)
@@ -621,22 +829,37 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
         fav_cev = cev_h if fav_side == "home" else cev_a
         fav_trap_risk = bool(fav_p >= 0.76 and (fav_cev.get("has_fatigue") or rd_val > 110.0))
 
-        motivation_flags: List[str] = []
+        from app.league_common import build_motivation_flags, detect_playoff_return_leg
+
         h_prof = profiles.get(hc, {})
         a_prof = profiles.get(ac, {})
-        h_rem = max(0, 22 - int(h_prof.get("played", 0)))
-        a_rem = max(0, 22 - int(a_prof.get("played", 0)))
-        if 1 <= min(h_rem, a_rem) <= 6 and "_PO_" not in mid:
-            h_pts = int(h_prof.get("league_points", 0))
-            a_pts = int(a_prof.get("league_points", 0))
-            h_fight = abs(h_pts - cut_top8) <= 4 or abs(h_pts - cut_rel) <= 4
-            a_fight = abs(a_pts - cut_top8) <= 4 or abs(a_pts - cut_rel) <= 4
-            h_locked = (h_pts - cut_top8 > 3 * h_rem) and (hrk <= 2)
-            a_locked = (a_pts - cut_top8 > 3 * a_rem) and (ark <= 2)
-            if h_fight and a_locked:
-                motivation_flags.append("MOTIVATION_EDGE_HOME(walka vs pewny awans)")
-            elif a_fight and h_locked:
-                motivation_flags.append("MOTIVATION_EDGE_AWAY(walka vs pewny awans)")
+        n_clubs_it = len(pts_sorted)
+        is_po_match = bool("_PO_" in mid or str(r.get("phase") or "").lower().startswith("play"))
+        motivation_flags = build_motivation_flags(
+            home_profile=h_prof,
+            away_profile=a_prof,
+            home_fallback_rank=hrk,
+            away_fallback_rank=ark,
+            cut_top8=cut_top8,
+            cut_rel=cut_rel,
+            n_clubs=n_clubs_it,
+            regular_season_games=22,
+            late_window_games=6,
+            is_playoff=is_po_match,
+        )
+
+        playoff_return_leg, clinch_telemetry = detect_playoff_return_leg(
+            is_playoff=is_po_match,
+            match_date_str=m_date_str,
+            home_club_id=hc,
+            h2h_recent=list(reversed(h2h_all[-6:])),
+            p_3_0=float(r["p_3_0"]),
+            p_3_1=float(r["p_3_1"]),
+            p_3_2=float(r["p_3_2"]),
+            p_2_3=float(r["p_2_3"]),
+            p_1_3=float(r["p_1_3"]),
+            p_0_3=float(r["p_0_3"]),
+        )
 
         context_guards = {
             "favorite_trap_risk": fav_trap_risk,
@@ -644,7 +867,8 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
             "cev_away": cev_a.get("summary_pl") if cev_a.get("has_fatigue") else None,
             "sandwich_risk": bool(cev_h.get("sandwich_rotation_risk") or cev_a.get("sandwich_rotation_risk")),
             "motivation_flags": motivation_flags,
-            "playoff_return_leg_guard": False,
+            "playoff_return_leg_guard": playoff_return_leg,
+            "clinch_telemetry": clinch_telemetry,
         }
 
         item = {
@@ -718,8 +942,6 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
             "winner": "home" if hs > as_ else "away",
         }
 
-    live_acc = _compute_it_live_accuracy(played_all, cal_params, set_model)
-    it_recaps = live_acc.pop("post_match_recaps", {}) if isinstance(live_acc, dict) else {}
     it_players = _build_it_players_catalog(active_cids_26)
     shared_bench = _load_shared_benchmarks()
     it_m_oos_bench = {
@@ -785,6 +1007,7 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
             "pl_m_oos": it_m_oos_bench,
             "it_m_2026_27_live": live_acc,
             "it_m_oos": it_m_oos_bench,
+            "ai_ab_comparison": it_ai_ab_report,
             "all_oos": shared_bench.get("all_oos"),
             "holdout": shared_bench.get("holdout"),
         },
@@ -794,7 +1017,7 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
             "country": "IT",
             "set_model": set_model_dict,
             "set_model_pl_m": set_model_dict,
-            "total_points_model": art["total_points_model"],
+            "total_points_model": tp_model.to_dict(),
             "calibrator": cal_params,
         },
     }
@@ -802,3 +1025,223 @@ def build_it_m_bootstrap(force_refresh: bool = False) -> Dict[str, Any]:
     with _IT_CACHE_LOCK:
         _IT_CACHE["payload"] = payload
     return payload
+
+
+def _it_detail_to_row(det: Dict[str, Any]) -> pd.Series:
+    ex_map = {str(x["score"]): float(x["prob"]) for x in (det.get("exact_scores") or [])}
+    tp = det.get("tp") or {}
+    return pd.Series(
+        {
+            "match_id": det["match_id"],
+            "date": det["date"],
+            "home_club_id": det["home_club_id"],
+            "away_club_id": det["away_club_id"],
+            "home_team": det["home_team"],
+            "away_team": det["away_team"],
+            "country": "IT",
+            "gender": "M",
+            "division_tier": 1,
+            "is_post_covid": 1,
+            "p_home": float(det.get("p_home_exact", det["p_home"])),
+            "p_away": 1.0 - float(det.get("p_home_exact", det["p_home"])),
+            "p_home_m15": float(det.get("p_home_m15", 0.5)),
+            "p_away_m15": float(det.get("p_away_m15", 0.5)),
+            "p_3_0": ex_map.get("3:0", 0.20),
+            "p_3_1": ex_map.get("3:1", 0.18),
+            "p_3_2": ex_map.get("3:2", 0.12),
+            "p_2_3": ex_map.get("2:3", 0.12),
+            "p_1_3": ex_map.get("1:3", 0.18),
+            "p_0_3": ex_map.get("0:3", 0.20),
+            "tp_w3": float(tp.get("w3", det.get("p_3sets", 0.40))),
+            "tp_w4": float(tp.get("w4", det.get("p_4sets", 0.36))),
+            "tp_w5": float(tp.get("w5", det.get("p_5sets", 0.24))),
+            "tp_mu3": float(tp.get("mu3", 138.0)),
+            "tp_mu4": float(tp.get("mu4", 183.0)),
+            "tp_mu5": float(tp.get("mu5", 211.0)),
+            "tp_sd3": float(tp.get("sd3", 8.0)),
+            "tp_sd4": float(tp.get("sd4", 8.9)),
+            "tp_sd5": float(tp.get("sd5", 9.9)),
+            "tp_mean": float(tp.get("mean", 178.0)),
+            "tp_median": float(tp.get("median", 180.0)),
+            "tp_iqr_low": float(tp.get("iqr_low", 145.0)),
+            "tp_iqr_high": float(tp.get("iqr_high", 198.0)),
+            "p_over_175_5": float(tp.get("p_over_175_5", 0.55)),
+            "p_over_180_5": float(tp.get("p_over_180_5", 0.48)),
+            "p_over_185_5": float(tp.get("p_over_185_5", 0.40)),
+            "core_hca_logit": float(det.get("core_hca_logit", 0.0)),
+            "uncertainty_rd_sum": float(det.get("rd_rss_exact", det.get("rd_sum", 100.0))),
+            "avg_pts_per_set_ewma": float(det.get("avg_pts_per_set_ewma", 45.2)),
+            "model_mode": str(det.get("model_mode", "v9_Champion_1C")),
+        }
+    )
+
+
+def compute_it_shock(req: Any) -> Dict[str, Any]:
+    """Coherent 1C shock & AI overlay recalculation for IT_M SuperLega matches."""
+    from app.coherent_overlay import compute_coherent_overlay, serialize_compact_1c_snapshot
+
+    boot = build_it_m_bootstrap()
+    det = (boot.get("match_details") or {}).get(req.match_id)
+    if not det:
+        raise KeyError(f"Nie znaleziono meczu SuperLegi {req.match_id!r}.")
+    art = boot.get("artifacts") or {}
+    set_model = CoherentBo5SetModel.from_dict(art["set_model"])
+    tp_model = ThreeModalTotalPointsModel.from_dict(art["total_points_model"])
+    row = _it_detail_to_row(det)
+    ai_rec = (boot.get("ai_insights") or {}).get(req.match_id)
+    snap, meta = compute_coherent_overlay(
+        row=row,
+        set_model=set_model,
+        tp_model=tp_model,
+        home_absent=list(req.home_absent),
+        away_absent=list(req.away_absent),
+        ai_insight=ai_rec,
+        ai_mode=str(req.ai_mode),
+        allow_top1_opposite_stack=bool(req.allow_top1_opposite_stack),
+    )
+    out = serialize_compact_1c_snapshot(snap, base_p_home=float(row["p_home"]))
+    out["match_id"] = req.match_id
+    out["league_id"] = "IT_M"
+    out["has_shock"] = bool(meta.get("has_manual_shock"))
+    out["ai_applied"] = bool(meta.get("has_ai_adjustment"))
+    out["delta_shock_logit"] = float(meta.get("delta_shock_logit", 0.0))
+    out["delta_ai_logit"] = float(meta.get("delta_ai_logit", 0.0))
+    out["delta_total_logit"] = float(meta.get("delta_total_logit", 0.0))
+    out["prob_source"] = str(meta.get("prob_source", "raw_1c"))
+    out["warnings"] = list(snap.get("warnings") or [])
+    out["resolved_tags"] = list(snap.get("resolved_tags") or [])
+    out["rd_sum"] = float(out.get("rd_sum_eff", det.get("rd_sum", 100.0)))
+    return out
+
+
+def compute_it_ou(req: Any) -> Dict[str, Any]:
+    """Coherent 3-modal Over/Under evaluation for any custom line on IT_M SuperLega matches."""
+    from app.schemas import ShockRequest
+    from src.stage2.metrics import gaussian_mixture_cdf
+
+    sh = compute_it_shock(
+        ShockRequest(
+            match_id=req.match_id,
+            home_absent=req.home_absent,
+            away_absent=req.away_absent,
+            allow_top1_opposite_stack=req.allow_top1_opposite_stack,
+            ou_line=req.line,
+            ai_mode=req.ai_mode,
+        )
+    )
+    tp = sh["tp"]
+    w = np.array([[tp["w3"], tp["w4"], tp["w5"]]], dtype=np.float64)
+    mu = np.array([[tp["mu3"], tp["mu4"], tp["mu5"]]], dtype=np.float64)
+    sd = np.array([[tp["sd3"], tp["sd4"], tp["sd5"]]], dtype=np.float64)
+    p_under = float(gaussian_mixture_cdf(np.array([float(req.line)]), w, mu, sd)[0])
+    p_over = float(np.clip(1.0 - p_under, 1e-6, 1.0 - 1e-6))
+    p_under = float(np.clip(1.0 - p_over, 1e-6, 1.0 - 1e-6))
+    return {
+        "match_id": req.match_id,
+        "line": float(req.line),
+        "p_over": round(p_over, 4),
+        "p_under": round(p_under, 4),
+        "fair_odds_over": round(1.0 / p_over, 2),
+        "fair_odds_under": round(1.0 / p_under, 2),
+        "density": ou_line_density(
+            tp["w3"], tp["w4"], tp["w5"],
+            tp["mu3"], tp["mu4"], tp["mu5"],
+            tp["sd3"], tp["sd4"], tp["sd5"],
+            float(req.line),
+        ),
+        "tp": tp,
+    }
+
+
+def compute_it_price(req: Any) -> Dict[str, Any]:
+    """Coherent 1C EV, devig, Bayesian shrink, and RD-aware Kelly pricing for IT_M SuperLega matches."""
+    from app.schemas import ShockRequest
+
+    boot = build_it_m_bootstrap()
+    det = (boot.get("match_details") or {}).get(req.match_id)
+    if not det:
+        raise KeyError(f"Nie znaleziono meczu SuperLegi {req.match_id!r}.")
+    sh = compute_it_shock(
+        ShockRequest(
+            match_id=req.match_id,
+            home_absent=req.home_absent,
+            away_absent=req.away_absent,
+            allow_top1_opposite_stack=req.allow_top1_opposite_stack,
+            ou_line=float(req.line or 180.5),
+            ai_mode=req.ai_mode,
+        )
+    )
+    mkt = str(req.market).lower()
+    if mkt == "ml":
+        probs = [sh["p_home"], sh["p_away"]]
+        labels = ["home", "away"]
+    elif mkt == "hcp_m15":
+        if req.side == "away":
+            probs = [sh["p_away_m15"], sh["p_home_p15"]]
+            labels = ["away_m15", "home_p15"]
+        else:
+            probs = [sh["p_home_m15"], sh["p_away_p15"]]
+            labels = ["home_m15", "away_p15"]
+    elif mkt == "exact":
+        probs = [float(x["prob"]) for x in sh["exact_scores"]]
+        labels = [str(x["score"]) for x in sh["exact_scores"]]
+    elif mkt == "ou":
+        ou = compute_it_ou(
+            type("OuReq", (), {
+                "match_id": req.match_id,
+                "line": float(req.line or 180.5),
+                "home_absent": req.home_absent,
+                "away_absent": req.away_absent,
+                "allow_top1_opposite_stack": req.allow_top1_opposite_stack,
+                "ai_mode": req.ai_mode,
+            })()
+        )
+        probs = [ou["p_over"], ou["p_under"]]
+        labels = [f"over_{float(req.line or 180.5)}", f"under_{float(req.line or 180.5)}"]
+    else:
+        p_ex = [float(x["prob"]) for x in sh["exact_scores"]]
+        if mkt == "hcp_m25":
+            probs = [p_ex[0], 1.0 - p_ex[0]] if req.side == "home" else [p_ex[5], 1.0 - p_ex[5]]
+            labels = ["home_m25", "away_p25"] if req.side == "home" else ["away_m25", "home_p25"]
+        elif mkt == "sets_ou_35":
+            p3 = sh["p_3sets"]
+            probs = [1.0 - p3, p3]
+            labels = ["over_3.5", "under_3.5"]
+        elif mkt == "sets_ou_45":
+            p5 = sh["p_5sets"]
+            probs = [p5, 1.0 - p5]
+            labels = ["over_4.5", "under_4.5"]
+        else:
+            probs = [sh["p_3sets"], sh["p_4sets"], sh["p_5sets"]]
+            labels = ["3_sets", "4_sets", "5_sets"]
+
+    p32 = float(sh["exact_scores"][2]["prob"])
+    p23 = float(sh["exact_scores"][3]["prob"])
+    priced = price_market(
+        probs=probs,
+        odds=req.odds,
+        labels=labels,
+        market=mkt,
+        rd_sum=float(sh.get("rd_sum", det.get("rd_sum", 100.0))),
+        model_mode=str(det.get("model_mode", "v9_Champion_1C")),
+        has_shock=bool(req.home_absent or req.away_absent),
+        devig_method=req.devig,
+        tax_rate=float(req.tax_rate),
+        kelly_frac=float(req.kelly_frac),
+        bankroll=float(req.bankroll),
+        shrink_mode=str(req.shrink_mode),
+        super_przewaga=bool(req.super_przewaga),
+        exact_tiebreak_probs=(p32, p23),
+        favorite_trap_risk=bool((det.get("context_guards") or {}).get("favorite_trap_risk")),
+        ou_density_info=ou_line_density(
+            sh["tp"]["w3"], sh["tp"]["w4"], sh["tp"]["w5"],
+            sh["tp"]["mu3"], sh["tp"]["mu4"], sh["tp"]["mu5"],
+            sh["tp"]["sd3"], sh["tp"]["sd4"], sh["tp"]["sd5"],
+            float(req.line or 180.5),
+        ) if mkt == "ou" else None,
+        has_live_boxscore=False,
+    )
+    priced["match_id"] = req.match_id
+    priced["league_id"] = "IT_M"
+    priced["ai_applied"] = bool(sh.get("ai_applied", False))
+    return priced
