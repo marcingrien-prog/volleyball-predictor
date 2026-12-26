@@ -92,19 +92,32 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
 
     @app.get("/api/bootstrap")
     def api_bootstrap(league: str = Query(default="PL_M")):
-        if league.upper() == "IT_M":
+        lg = league.upper()
+        if lg == "IT_M":
             from app.it_service import build_it_m_bootstrap
             return build_it_m_bootstrap()
+        if lg in ("IT_W", "PL_W"):
+            from app.women_service import build_women_bootstrap
+            return build_women_bootstrap(lg)
         return service.get_bootstrap()
 
     @app.get("/api/match/{match_id}")
     def api_match_detail(match_id: str, league: str = Query(default="")):
-        if league.upper() == "IT_M" or match_id.startswith("IT_M_"):
+        lg = league.upper()
+        if lg == "IT_M" or match_id.startswith("IT_M_"):
             from app.it_service import build_it_m_bootstrap
             boot = build_it_m_bootstrap()
             det = (boot.get("match_details") or {}).get(match_id)
             if not det:
                 raise HTTPException(status_code=404, detail=f"Match {match_id} not found in IT_M")
+            return det
+        if lg in ("IT_W", "PL_W") or match_id.startswith(("IT_W_", "PL_W_")):
+            from app.women_service import build_women_bootstrap
+            w_lg = lg if lg in ("IT_W", "PL_W") else ("IT_W" if match_id.startswith("IT_W_") else "PL_W")
+            boot = build_women_bootstrap(w_lg)
+            det = (boot.get("match_details") or {}).get(match_id)
+            if not det:
+                raise HTTPException(status_code=404, detail=f"Match {match_id} not found in {w_lg}")
             return det
         try:
             return service.get_match_detail(match_id)
@@ -145,26 +158,37 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
 
     @app.get("/api/audit")
     def api_audit(league: str = Query(default="PL_M")):
-        if league.upper() == "IT_M":
+        lg = league.upper()
+        if lg == "IT_M":
             from app.it_service import build_it_m_bootstrap
             boot = build_it_m_bootstrap()
             return {"league_id": "IT_M", "audit_log": boot.get("audit_log") or [], "health": boot.get("health") or {}}
+        if lg in ("IT_W", "PL_W"):
+            from app.women_service import build_women_bootstrap
+            boot = build_women_bootstrap(lg)
+            return {"league_id": lg, "audit_log": boot.get("audit_log") or [], "health": boot.get("health") or {}}
         return service.get_audit_and_qa()
 
     @app.get("/api/recaps")
     def api_recaps(league: str = Query(default="PL_M")):
-        if league.upper() == "IT_M":
+        lg = league.upper()
+        if lg == "IT_M":
             from app.it_service import build_it_m_bootstrap
-
             return {"recaps": build_it_m_bootstrap().get("post_match_recaps") or {}}
+        if lg in ("IT_W", "PL_W"):
+            from app.women_service import build_women_bootstrap
+            return {"recaps": build_women_bootstrap(lg).get("post_match_recaps") or {}}
         return {"recaps": service.get_post_match_recaps()}
 
     @app.get("/api/accuracy")
     def api_accuracy(league: str = Query(default="PL_M")):
-        if league.upper() == "IT_M":
+        lg = league.upper()
+        if lg == "IT_M":
             from app.it_service import build_it_m_bootstrap
-
             return build_it_m_bootstrap().get("model_accuracy") or {}
+        if lg in ("IT_W", "PL_W"):
+            from app.women_service import build_women_bootstrap
+            return build_women_bootstrap(lg).get("model_accuracy") or {}
         return service.get_model_accuracy()
 
     @app.get("/api/ai/status")
@@ -254,6 +278,9 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
             if req.match_id.startswith("IT_M_"):
                 from app.it_service import compute_it_shock
                 return compute_it_shock(req)
+            if req.match_id.startswith(("IT_W_", "PL_W_")):
+                from app.women_service import compute_women_shock
+                return compute_women_shock(req)
             return service.compute_shock(req)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -266,6 +293,9 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
             if req.match_id.startswith("IT_M_"):
                 from app.it_service import compute_it_ou
                 return compute_it_ou(req)
+            if req.match_id.startswith(("IT_W_", "PL_W_")):
+                from app.women_service import compute_women_ou
+                return compute_women_ou(req)
             return service.compute_ou(req)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -278,6 +308,9 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
             if req.match_id.startswith("IT_M_"):
                 from app.it_service import compute_it_price
                 return compute_it_price(req)
+            if req.match_id.startswith(("IT_W_", "PL_W_")):
+                from app.women_service import compute_women_price
+                return compute_women_price(req)
             return service.compute_price(req)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

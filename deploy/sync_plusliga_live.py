@@ -56,6 +56,7 @@ from app.runtime_paths import ensure_portable_project_root
 ensure_portable_project_root()
 
 from deploy.deploy_hf_static import build_static_bundle
+from src.stage2.it_live_store import DEFAULT_IT_LIVE_RESULTS_PATH
 from src.stage2.live_store import (
     DEFAULT_LIVE_RESULTS_PATH,
     _norm_ascii,
@@ -64,6 +65,7 @@ from src.stage2.live_store import (
     parse_and_validate_bo5_sets,
     resolve_pl_m_club,
 )
+from src.stage2.women_live_store import DEFAULT_IT_W_LIVE_RESULTS_PATH, DEFAULT_PL_W_LIVE_RESULTS_PATH
 from src.stage2.live_update import LIVE_OUTPUT_DIR, STAGE3_DIR, run_pl_m_live_update
 
 TOUR_URLS = (
@@ -1068,6 +1070,9 @@ def main() -> None:
 
     all_sync_files = [
         live_path,
+        DEFAULT_IT_LIVE_RESULTS_PATH,
+        DEFAULT_IT_W_LIVE_RESULTS_PATH,
+        DEFAULT_PL_W_LIVE_RESULTS_PATH,
         DEFAULT_AI_INSIGHTS_PATH,
         DEFAULT_AI_CALIBRATION_STATE_PATH,
         *all_external_live_paths(),

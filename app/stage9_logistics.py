@@ -17,6 +17,15 @@ from typing import Any, Dict, Optional, Tuple
 
 MATRIX_PATH = Path(__file__).resolve().parent / "data" / "arena_travel_matrix.json"
 MATRIX_PATH_IT = Path(__file__).resolve().parent / "data" / "arena_travel_matrix_it.json"
+MATRIX_PATH_IT_W = Path(__file__).resolve().parent / "data" / "arena_travel_matrix_it_w.json"
+MATRIX_PATH_PL_W = Path(__file__).resolve().parent / "data" / "arena_travel_matrix_pl_w.json"
+
+_MATRIX_BY_LEAGUE = {
+    "PL_M": MATRIX_PATH,
+    "IT_M": MATRIX_PATH_IT,
+    "IT_W": MATRIX_PATH_IT_W,
+    "PL_W": MATRIX_PATH_PL_W,
+}
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -32,7 +41,7 @@ class PlusLigaTravelLogistics:
     def __init__(self, matrix_path: Optional[Path] = None, league_id: str = "PL_M") -> None:
         self.league_id = str(league_id)
         if matrix_path is None:
-            resolved_path = MATRIX_PATH_IT if self.league_id == "IT_M" else MATRIX_PATH
+            resolved_path = _MATRIX_BY_LEAGUE.get(self.league_id, MATRIX_PATH)
         else:
             resolved_path = Path(matrix_path)
 

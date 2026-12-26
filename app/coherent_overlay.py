@@ -161,11 +161,11 @@ def project_1c_from_delta(
 
     if tp_model is not None:
         row_df = pd.DataFrame([row.to_dict()])
-        if "gender" not in row_df.columns:
-            row_df["gender"] = "M"
+        mid_str = str(row.get("match_id") or "")
+        if "gender" not in row_df.columns or pd.isna(row_df["gender"].iloc[0]):
+            row_df["gender"] = "W" if "_W_" in mid_str else "M"
         if "country" not in row_df.columns or pd.isna(row_df["country"].iloc[0]):
-            mid_str = str(row.get("match_id") or "")
-            row_df["country"] = "IT" if mid_str.startswith("IT_M_") else "PL"
+            row_df["country"] = "IT" if mid_str.startswith(("IT_M_", "IT_W_")) else "PL"
         if "division_tier" not in row_df.columns:
             row_df["division_tier"] = 1
         if "is_post_covid" not in row_df.columns:

@@ -47,6 +47,20 @@ GLICKO2_V2_CALIBRATORS: Dict[str, Dict[str, Any]] = {
         "tail_param": 0.0,
         "tail_thr": 1.3862943611198906,
     },
+    "IT_W": {
+        "a": 1.804832,
+        "c": 1.462644,
+        "tail_method": "log_mono",
+        "tail_param": 0.0,
+        "tail_thr": 1.3862943611198906,
+    },
+    "PL_W": {
+        "a": 1.677477,
+        "c": 1.223723,
+        "tail_method": "log_mono",
+        "tail_param": 0.0,
+        "tail_thr": 1.3862943611198906,
+    },
 }
 
 # Genuine Tier-1-only (`division_tier == 1`, strictly < 2026-27) IT_M SuperLega CoherentBo5SetModel

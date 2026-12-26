@@ -39,6 +39,12 @@ from app.it_service import (
     compute_it_shock,
 )
 from app.league_common import build_motivation_flags, compute_table_ranks, detect_playoff_return_leg
+from app.women_service import (
+    build_women_bootstrap,
+    compute_women_ou,
+    compute_women_price,
+    compute_women_shock,
+)
 from app.main import app as fastapi_app
 from app.schemas import OuRequest, PriceRequest, ShockRequest
 from app.stage9_logistics import PlusLigaTravelLogistics
@@ -365,18 +371,23 @@ def test_pwa_v10_6file_integrity_and_csp_safety():
     mcw_txt = mcw.read_text(encoding="utf-8")
 
     assert mcw.exists()
-    assert "?v=11.0" in idx
-    assert 'CACHE_NAME = "plusliga-oled-v11.0"' in sw
-    assert "/static/mc_worker.js?v=11.0" in sw
+    assert "?v=12.0" in idx
+    assert 'CACHE_NAME = "plusliga-oled-v12.0"' in sw
+    assert "/static/mc_worker.js?v=12.0" in sw
     assert "icon-512.png" not in sw  # Stripped 396KB icon from initial SW precache!
-    assert 'BUNDLE_VERSION = "11.0"' in appjs
-    assert 'ASSET_VERSION = "11.0"' in uijs
-    assert "?v=11.0" in man
+    assert 'BUNDLE_VERSION = "12.0"' in appjs
+    assert 'ASSET_VERSION = "12.0"' in uijs
+    assert "?v=12.0" in man
 
-    # v11.0 Visual Overhaul integrity checks
+    # v11.0 Visual Overhaul + v12.0 4-League integrity checks
     assert "theme-icon-carbon" in idx
     assert 'data-theme="carbon"' in css
     assert 'data-league="IT_M"' in css
+    assert 'data-league="IT_W"' in css
+    assert 'data-league="PL_W"' in css
+    assert 'data-league="IT_W"' in idx and 'data-league="PL_W"' in idx
+    assert "bundle_it_w.json" in appjs and "bundle_pl_w.json" in appjs
+    assert "bundle_it_w.json" in sw and "bundle_pl_w.json" in sw
     assert "background-attachment: fixed" not in css
     assert "renderEngineSpectrumSvg" in uijs and "renderEngineSpectrumSvg" in appjs
     assert "renderFormSparklineSvg" in uijs and "renderFormSparklineSvg" in appjs
@@ -396,7 +407,7 @@ def test_pwa_v10_6file_integrity_and_csp_safety():
     assert "btn-logbet-confirm" not in appjs
     assert "modal-closing" not in idx
     assert "modal-log-bet" not in idx
-    # All 12 active SuperLega logos precached
+    # All 12 active SuperLega + 14 IT_W + 12 PL_W logos precached & present on disk
     for club_logo in (
         "it_m_sir_safety_perugia.png",
         "it_m_itas_trentino.png",
@@ -410,8 +421,85 @@ def test_pwa_v10_6file_integrity_and_csp_safety():
         "it_m_top_volley_latina_cisterna_volley.png",
         "it_m_cuneo_volley.png",
         "it_m_tinet_prata_di_pordenone.png",
+        "it_w_imoco_volley_conegliano.png",
+        "it_w_vero_volley_monza_milano.png",
+        "it_w_savino_del_bene_scandicci.png",
+        "it_w_igor_gorgonzola_novara.png",
+        "it_w_chieri_76_volleyball.png",
+        "it_w_megabox_vallefoglia.png",
+        "it_w_volley_bergamo.png",
+        "it_w_uyba_volley_busto_arsizio.png",
+        "it_w_il_bisonte_firenze.png",
+        "it_w_cuneo_granda_volley.png",
+        "it_w_omag_mt_san_giovanni_in_marignano.png",
+        "it_w_cda_volley_talmassons.png",
+        "it_w_helvia_recina_macerata.png",
+        "it_w_millenium_brescia.png",
+        "pl_w_developres_rzeszow.png",
+        "pl_w_lks_lodz.png",
+        "pl_w_budowlani_lodz.png",
+        "pl_w_bks_bielsko_biala.png",
+        "pl_w_chemik_police.png",
+        "pl_w_radomka_radom.png",
+        "pl_w_uni_opole.png",
+        "pl_w_mks_kalisz.png",
+        "pl_w_palac_bydgoszcz.png",
+        "pl_w_volley_wroclaw.png",
+        "pl_w_stal_mielec.png",
+        "pl_w_sokol_mogilno.png",
     ):
-        assert f"/static/logos/{club_logo}?v=11.0" in sw
+        assert f"/static/logos/{club_logo}?v=12.0" in sw
+        assert (PROJECT_ROOT / "app" / "static" / "logos" / club_logo).exists()
+
+
+def test_v12_women_leagues_it_w_and_pl_w_e2e():
+    from src.stage2.women_live_store import DEFAULT_IT_W_LIVE_RESULTS_PATH, DEFAULT_PL_W_LIVE_RESULTS_PATH
+
+    live_paths = {"IT_W": DEFAULT_IT_W_LIVE_RESULTS_PATH, "PL_W": DEFAULT_PL_W_LIVE_RESULTS_PATH}
+    for lg, min_played, min_acc in (("IT_W", 100, 75.0), ("PL_W", 65, 60.0)):
+        boot = build_women_bootstrap(lg, force_refresh=True)
+        assert boot["league_id"] == lg
+        assert len(boot["ratings"]) >= 12
+        assert boot["audit_log"][0]["max_ml_err"] == 0.0
+        if not live_paths[lg].exists():
+            continue
+        assert len(boot["matches"]) > 0
+        live_acc = boot["model_accuracy"]["pl_m_2026_27_live"]
+        assert live_acc["model_evaluated"] == "v9_Champion_1C"
+        assert live_acc["n"] >= min_played
+        assert live_acc["winner_acc_pct"] >= min_acc
+        assert live_acc["ou_live_audit"]["n"] >= min_played
+        assert abs(live_acc["ou_live_audit"]["bias_pts"]) < 4.0
+        assert len(boot["post_match_recaps"]) >= min_played
+        # DataVolley box_stats & momentum trends populated for every active club
+        for r in boot["ratings"]:
+            assert r.get("box_stats") is not None
+            tr = r.get("rating_trend")
+            assert isinstance(tr, list) and len(tr) >= 2
+            assert abs(float(tr[-1]) - float(r["rating"])) <= 0.6
+
+        mid = boot["matches"][0]["match_id"]
+        assert boot["matches"][0]["stage9_consensus"]["total_engines"] == 6
+        shk = compute_women_shock(ShockRequest(match_id=mid, home_absent=["setter"]))
+        assert shk["match_id"] == mid and shk["delta_shock_logit"] < 0.0
+        ou = compute_women_ou(OuRequest(match_id=mid, line=175.5))
+        assert abs(ou["p_over"] + ou["p_under"] - 1.0) < 1e-5
+        prc = compute_women_price(PriceRequest(match_id=mid, market="ml", odds=[1.85, 2.05], tax_rate=0.0))
+        assert prc["match_id"] == mid and len(prc["selections"]) == 2
+
+    with TestClient(fastapi_app) as client:
+        for lg in ("IT_W", "PL_W"):
+            r_boot = client.get(f"/api/bootstrap?league={lg}")
+            assert r_boot.status_code == 200
+            body = r_boot.json()
+            assert body["league_id"] == lg
+            assert client.get(f"/api/audit?league={lg}").status_code == 200
+            assert client.get(f"/api/recaps?league={lg}").status_code == 200
+            if body["matches"]:
+                mid = body["matches"][0]["match_id"]
+                assert client.get(f"/api/match/{mid}").status_code == 200
+                assert client.post("/api/ou", json={"match_id": mid, "line": 175.5}).status_code == 200
+                assert client.post("/api/shock", json={"match_id": mid, "home_absent": ["setter"], "away_absent": []}).status_code == 200
 
 
 def test_v11_club_rating_trend_telemetry_pl_and_it():

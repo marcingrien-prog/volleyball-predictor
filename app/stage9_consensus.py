@@ -121,6 +121,28 @@ STAGE9_BENCHMARK_META_BY_LEAGUE: Dict[str, Dict[str, Any]] = {
         "hist_oos_hybrid_auc": 0.8204,
         "hist_oos_base_1c_acc": 0.7473,
     },
+    "IT_W": {
+        "version": "stage12_v120_it_w",
+        "league_id": "IT_W",
+        "live_2026_27_n": 0,
+        "live_2026_27_hybrid_acc": 0.7696,
+        "live_2026_27_base_1c_acc": 0.7696,
+        "hist_oos_n": 1710,
+        "hist_oos_hybrid_acc": 0.7696,
+        "hist_oos_hybrid_auc": 0.8506,
+        "hist_oos_base_1c_acc": 0.7696,
+    },
+    "PL_W": {
+        "version": "stage12_v120_pl_w",
+        "league_id": "PL_W",
+        "live_2026_27_n": 0,
+        "live_2026_27_hybrid_acc": 0.7447,
+        "live_2026_27_base_1c_acc": 0.7447,
+        "hist_oos_n": 611,
+        "hist_oos_hybrid_acc": 0.7447,
+        "hist_oos_hybrid_auc": 0.8306,
+        "hist_oos_base_1c_acc": 0.7447,
+    },
 }
 STAGE9_BENCHMARK_META: Dict[str, Any] = STAGE9_BENCHMARK_META_BY_LEAGUE["PL_M"]
 
@@ -215,7 +237,8 @@ def _attach_boxscores_and_details(played_df: pd.DataFrame, league_id: str = "PL_
     """Attach strictly post-match boxscores, set_scores, and attendance for model.update()."""
     df = played_df.sort_values(["date", "match_id"], kind="mergesort").reset_index(drop=True).copy()
     pq_path = PROJECT_ROOT / "data_clean" / "matches_clean.parquet"
-    country = "PL" if league_id == "PL_M" else "IT"
+    country = "PL" if league_id.startswith("PL_") else "IT"
+    gender = "W" if league_id.endswith("_W") else "M"
     hs_map: Dict[str, Any] = {}
     as_map: Dict[str, Any] = {}
     ss_map: Dict[str, Any] = {}
@@ -226,7 +249,7 @@ def _attach_boxscores_and_details(played_df: pd.DataFrame, league_id: str = "PL_
             extra = pd.read_parquet(
                 pq_path,
                 columns=["match_id", "home_stats", "away_stats", "set_scores", "attendance"],
-                filters=[("country", "==", country), ("gender", "==", "M")],
+                filters=[("country", "==", country), ("gender", "==", gender)],
             ).drop_duplicates(subset=["match_id"], keep="last")
             hs_map = dict(zip(extra["match_id"].astype(str), extra["home_stats"]))
             as_map = dict(zip(extra["match_id"].astype(str), extra["away_stats"]))
@@ -649,7 +672,13 @@ def _build_roster_note(
 ) -> str:
     parts: List[str] = []
     if it_h + it_a > 0:
-        ext_label = "PlusLigi" if league_id == "IT_M" else "Serie A"
+        ext_map = {
+            "IT_M": "PlusLigi",
+            "PL_M": "Serie A",
+            "IT_W": "TAURON Ligi",
+            "PL_W": "Serie A1 K",
+        }
+        ext_label = ext_map.get(league_id, "Serie A")
         parts.append(f"doświadczenie {ext_label}: {it_h} vs {it_a} graczy")
     if max(churn_h, churn_a) >= 0.45:
         side = "gospodarza" if churn_h >= churn_a else "gościa"

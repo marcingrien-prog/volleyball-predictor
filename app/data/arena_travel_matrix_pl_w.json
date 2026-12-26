@@ -1,0 +1,33 @@
+{
+  "metadata": {
+    "league": "PL_W",
+    "distance_model": {
+      "domestic_road_circuity_factor": 1.24,
+      "domestic_coach_avg_speed_kmh": 74.0,
+      "domestic_boarding_buffer_h": 0.5,
+      "international_flight_threshold_km": 650.0,
+      "flight_cruise_speed_kmh": 750.0,
+      "flight_airport_overhead_h": 3.25
+    }
+  },
+  "clubs": {
+    "pl_w_developres_rzeszow": { "city": "Rzeszów", "arena_name": "Hala Podpromie", "lat": 50.0329, "lon": 22.0044, "capacity": 4304, "altitude_m": 205 },
+    "pl_w_lks_lodz": { "city": "Łódź", "arena_name": "Łódź Sport Arena", "lat": 51.7575, "lon": 19.4258, "capacity": 3017, "altitude_m": 215 },
+    "pl_w_budowlani_lodz": { "city": "Łódź", "arena_name": "Łódź Sport Arena", "lat": 51.7575, "lon": 19.4258, "capacity": 3017, "altitude_m": 215 },
+    "pl_w_bks_bielsko_biala": { "city": "Bielsko-Biała", "arena_name": "Hala pod Dębowcem", "lat": 49.7825, "lon": 19.0191, "capacity": 3053, "altitude_m": 385 },
+    "pl_w_chemik_police": { "city": "Szczecin / Police", "arena_name": "Netto Arena / Hala Police", "lat": 53.4577, "lon": 14.4961, "capacity": 5055, "altitude_m": 25 },
+    "pl_w_radomka_radom": { "city": "Radom", "arena_name": "Hala RCS Radom", "lat": 51.4027, "lon": 21.1471, "capacity": 5000, "altitude_m": 168 },
+    "pl_w_uni_opole": { "city": "Opole", "arena_name": "Stegu Arena", "lat": 50.6751, "lon": 17.9213, "capacity": 3378, "altitude_m": 176 },
+    "pl_w_mks_kalisz": { "city": "Kalisz", "arena_name": "Arena Kalisz", "lat": 51.7495, "lon": 18.0672, "capacity": 3164, "altitude_m": 135 },
+    "pl_w_palac_bydgoszcz": { "city": "Bydgoszcz", "arena_name": "Immobile Łuczniczka", "lat": 53.1235, "lon": 18.0185, "capacity": 6082, "altitude_m": 45 },
+    "pl_w_volley_wroclaw": { "city": "Wrocław", "arena_name": "Hala Orbita", "lat": 51.1277, "lon": 16.9936, "capacity": 3000, "altitude_m": 118 },
+    "pl_w_stal_mielec": { "city": "Mielec", "arena_name": "Hala MOSiR Mielec", "lat": 50.2871, "lon": 21.4239, "capacity": 3000, "altitude_m": 175 },
+    "pl_w_sokol_mogilno": { "city": "Mogilno", "arena_name": "Hala Widowiskowo-Sportowa Mogilno", "lat": 52.6584, "lon": 17.9504, "capacity": 1200, "altitude_m": 110 },
+    "pl_w_roleski_tarnow": { "city": "Tarnów", "arena_name": "Arena Jaskółka", "lat": 50.0080, "lon": 20.9325, "capacity": 4317, "altitude_m": 209 },
+    "pl_w_legionovia_legionowo": { "city": "Legionowo", "arena_name": "Arena Legionowo", "lat": 52.4005, "lon": 20.9277, "capacity": 1988, "altitude_m": 82 },
+    "pl_w_joker_swiecie": { "city": "Świecie", "arena_name": "Hala Widowiskowo-Sportowa Świecie", "lat": 53.4095, "lon": 18.4472, "capacity": 1200, "altitude_m": 60 },
+    "pl_w_los_nowy_dwor_mazowiecki": { "city": "Nowy Dwór Mazowiecki", "arena_name": "Hala NOSiR", "lat": 52.4316, "lon": 20.7158, "capacity": 1000, "altitude_m": 78 }
+  },
+  "cev_venues_2026_27": {},
+  "neutral_venues": {}
+}

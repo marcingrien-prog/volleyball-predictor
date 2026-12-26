@@ -67,7 +67,12 @@ def collect_files() -> List[Tuple[str, Path]]:
             if "__pycache__" in p.parts or p.suffix in (".pyc", ".pyo"):
                 continue
             rel_posix = p.relative_to(PROJECT_ROOT).as_posix()
-            if rel_posix in ("app/static/bundle.json", "app/static/bundle_it_m.json"):
+            if rel_posix in (
+                "app/static/bundle.json",
+                "app/static/bundle_it_m.json",
+                "app/static/bundle_it_w.json",
+                "app/static/bundle_pl_w.json",
+            ):
                 continue
             files[rel_posix] = p
 
@@ -187,7 +192,7 @@ def main() -> None:
         r_new_commit = client.post(
             f"/repos/{repo_full}/git/commits",
             json={
-                "message": "Setup PlusLiga 2026-27 automated daily GitHub Actions sync (0 PLN)",
+                "message": "Deploy Volley AI v12.0 — 4-League PWA (PL_M, IT_M, IT_W, PL_W · 0 PLN)",
                 "tree": r_tree.json()["sha"],
                 "parents": [parent_sha],
             },

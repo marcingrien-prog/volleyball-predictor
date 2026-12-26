@@ -1,4 +1,4 @@
-name: Daily PlusLiga & SuperLega Auto-Sync (0 PLN)
+name: Daily 4-League Auto-Sync (PL_M, IT_M, IT_W, PL_W · 0 PLN)
 
 on:
   schedule:
@@ -70,6 +70,32 @@ jobs:
           echo "rc=$RC" >> "$GITHUB_OUTPUT"
           if [ "$RC" -ne 0 ]; then
             echo "::warning::sync_superlega_live exited with code $RC"
+          fi
+
+      - name: Sync Italian Serie A1 Femminile (IT_W 2026-27) from legavolleyfemminile.it (0 PLN)
+        id: it_w
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
+        run: |
+          RC=0
+          python deploy/sync_it_w_live.py --dataset-repo "$HF_DATASET_REPO" --max-boxscores 40 || RC=$?
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          if [ "$RC" -ne 0 ]; then
+            echo "::warning::sync_it_w_live exited with code $RC"
+          fi
+
+      - name: Sync Polish TAURON Liga Kobiet (PL_W 2026-27) from tauronligakobiet.pl (0 PLN)
+        id: pl_w
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
+        run: |
+          RC=0
+          python deploy/sync_pl_w_live.py --dataset-repo "$HF_DATASET_REPO" --max-boxscores 40 || RC=$?
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          if [ "$RC" -ne 0 ]; then
+            echo "::warning::sync_pl_w_live exited with code $RC"
           fi
 
       - name: Sync live lineups & IT_M team/player stats (0 PLN)
@@ -148,13 +174,15 @@ jobs:
         if: always()
         run: |
           {
-            echo "### Daily PlusLiga & SuperLega Sync Summary"
+            echo "### Daily 4-League Sync Summary (PL_M · IT_M · IT_W · PL_W)"
             echo "| Step | Exit Code |"
             echo "|---|---|"
             echo "| External Cups (PL+IT) | ${{ steps.cups.outputs.rc || 'n/a' }} |"
             echo "| SuperLega Sync (IT_M) | ${{ steps.superlega.outputs.rc || 'n/a' }} |"
+            echo "| Serie A1 Femminile Sync (IT_W) | ${{ steps.it_w.outputs.rc || 'n/a' }} |"
+            echo "| TAURON Liga Kobiet Sync (PL_W) | ${{ steps.pl_w.outputs.rc || 'n/a' }} |"
             echo "| Live Lineups & Team Stats | ${{ steps.lineups.outputs.rc || 'n/a' }} |"
-            echo "| PlusLiga Sync & Space Publish | 0 |"
+            echo "| PlusLiga Sync & 4-League Space Publish | 0 |"
             echo "| Post-Match Recaps (PL+IT) | ${{ steps.recaps.outputs.rc || 'n/a' }} |"
             echo "| Push Alerts | ${{ steps.alerts.outputs.rc || 'n/a' }} |"
           } >> "$GITHUB_STEP_SUMMARY"

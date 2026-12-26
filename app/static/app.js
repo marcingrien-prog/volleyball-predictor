@@ -6,7 +6,7 @@
 import {
   StaticVolleyballEngine,
   ouLineDensity,
-} from "./static_engine.js?v=11.0";
+} from "./static_engine.js?v=12.0";
 import {
   getClubMeta,
   shortClubName,
@@ -30,12 +30,72 @@ import {
   renderMiniSparklineSvg,
   renderTacticalAdvantageZones,
   renderPlayoffBracketSvg,
-} from "./ui_components.js?v=11.0";
-import { runCorrelatedMonteCarlo } from "./mc_worker.js?v=11.0";
+} from "./ui_components.js?v=12.0";
+import { runCorrelatedMonteCarlo } from "./mc_worker.js?v=12.0";
 
-const BUNDLE_VERSION = "11.0";
+const BUNDLE_VERSION = "12.0";
+const VALID_LEAGUES = ["PL_M", "IT_M", "IT_W", "PL_W"];
+const LEAGUE_META = {
+  PL_M: {
+    label: "PlusLiga",
+    genitive: "PlusLigi",
+    genitiveLong: "męskiej PlusLigi",
+    bundle: "bundle.json",
+    oosTag: "PL OOS",
+    typerKey: "pl_typer_picks_v1",
+    exportPrefix: "plusliga",
+    crossOppLabel: "Serie A",
+    searchPlaceholder: "Szukaj drużyny (np. Lublin, ZAKSA, Zawiercie)...",
+    toastName: "🇵🇱 PlusLiga (Polska M)",
+  },
+  IT_M: {
+    label: "SuperLega",
+    genitive: "SuperLegi",
+    genitiveLong: "włoskiej SuperLegi",
+    bundle: "bundle_it_m.json",
+    oosTag: "IT OOS",
+    typerKey: "it_typer_picks_v1",
+    exportPrefix: "superlega",
+    crossOppLabel: "PlusLiga",
+    searchPlaceholder: "Szukaj klubu (np. Perugia, Trentino, Lube, Milano)...",
+    toastName: "🇮🇹 SuperLega (Włochy M)",
+  },
+  IT_W: {
+    label: "Serie A1 K",
+    genitive: "Serie A1 K",
+    genitiveLong: "włoskiej Serie A1 Femminile",
+    bundle: "bundle_it_w.json",
+    oosTag: "IT K OOS",
+    typerKey: "it_w_typer_picks_v1",
+    exportPrefix: "serie_a1_k",
+    crossOppLabel: "TAURON Liga",
+    searchPlaceholder: "Szukaj klubu (np. Conegliano, Milano, Scandicci, Novara)...",
+    toastName: "🇮🇹 Serie A1 Femminile (Włochy K)",
+  },
+  PL_W: {
+    label: "TAURON Liga",
+    genitive: "TAURON Ligi",
+    genitiveLong: "polskiej TAURON Ligi Kobiet",
+    bundle: "bundle_pl_w.json",
+    oosTag: "PL K OOS",
+    typerKey: "pl_w_typer_picks_v1",
+    exportPrefix: "tauron_liga",
+    crossOppLabel: "Serie A1 K",
+    searchPlaceholder: "Szukaj klubu (np. DevelopRes, ŁKS, Budowlani, BKS)...",
+    toastName: "🇵🇱 TAURON Liga Kobiet (Polska K)",
+  },
+};
+
+function normalizeLeague(lg) {
+  return VALID_LEAGUES.includes(lg) ? lg : "PL_M";
+}
+
+function getLeagueMeta(lg = state.activeLeague) {
+  return LEAGUE_META[normalizeLeague(lg)] || LEAGUE_META.PL_M;
+}
+
 let staticEngine = null;
-const staticEnginesByLeague = { PL_M: null, IT_M: null };
+const staticEnginesByLeague = { PL_M: null, IT_M: null, IT_W: null, PL_W: null };
 
 function _safeStorageGet(key, fallback = "") {
   try {
@@ -60,7 +120,7 @@ function _safeStorageRemove(key) {
 
 const state = {
   bootstrap: null,
-  activeLeague: _safeStorageGet("vb_active_league", "PL_M") === "IT_M" ? "IT_M" : "PL_M",
+  activeLeague: normalizeLeague(_safeStorageGet("vb_active_league", "PL_M")),
   theme: _safeStorageGet("pl_theme", "dark") || "dark", // dark (Arena Broadcast) | light (Court Paper Editorial)
   activeTab: "matches", // matches | ranking | ledger
   detailMatchId: null,
@@ -138,7 +198,24 @@ function shortTeam(name) {
     .replace("MA Acqua S.Bernardo ", "")
     .replace("Acqua Sant'Anna ", "")
     .replace("Yuasa Battery ", "")
-    .replace("Tinet ", "");
+    .replace("Tinet ", "")
+    .replace("Prosecco Doc A.Carraro ", "")
+    .replace("Reale Mutua Fenera ", "")
+    .replace("Savino Del Bene ", "")
+    .replace("Igor Gorgonzola ", "")
+    .replace("Megabox Ond. Savio ", "")
+    .replace("ChorusLife ", "")
+    .replace("Banca Valsabbina ", "")
+    .replace("Cbf Balducci Hr ", "")
+    .replace("Laica Cioccolato ", "")
+    .replace("BKS BOSTIK ZGO ", "")
+    .replace("BKS ZGO ", "")
+    .replace("ŁKS Commercecon ", "")
+    .replace("PGE Grot ", "")
+    .replace("LOTTO ", "")
+    .replace("MOYA ", "")
+    .replace("Metalkas ", "")
+    .replace("ITA TOOLS ", "");
 }
 
 const WEEKDAYS_PL = ["Nd", "Pn", "Wt", "Śr", "Cz", "Pt", "Sb"];
@@ -219,17 +296,17 @@ function applyTheme(theme) {
 }
 
 function applyLeagueIdentity(lg) {
-  document.documentElement.dataset.league = lg === "IT_M" ? "IT_M" : "PL_M";
+  document.documentElement.dataset.league = normalizeLeague(lg);
 }
 
 async function ensureStaticEngine(forceReload = false, league = state.activeLeague) {
-  const lg = league === "IT_M" ? "IT_M" : "PL_M";
+  const lg = normalizeLeague(league);
   if (staticEnginesByLeague[lg] && !forceReload) {
     staticEngine = staticEnginesByLeague[lg];
     return staticEngine;
   }
   const bust = forceReload ? `&t=${Date.now()}` : "";
-  const file = lg === "IT_M" ? "bundle_it_m.json" : "bundle.json";
+  const file = getLeagueMeta(lg).bundle;
   const res = await fetch(`/static/${file}?v=${BUNDLE_VERSION}${bust}`, {
     cache: forceReload ? "no-store" : "no-cache",
   });
@@ -367,7 +444,7 @@ async function loadBootstrap(silent = false, forceReload = false) {
     }
     renderAll();
     if (!silent) {
-      const lgName = state.activeLeague === "IT_M" ? "SuperLegi" : "PlusLigi";
+      const lgName = getLeagueMeta().genitive;
       showToast(forceReload ? `Pobrano świeżą paczkę danych ${lgName}` : `Dane ${lgName} odświeżone`);
     }
   } catch (err) {
@@ -455,8 +532,9 @@ function updateViewVisibility() {
     topSub.textContent = `${formatDatePL(m.date, m.time)}${venue ? ` · ${venue}` : ""}`;
     topSub.classList.remove("hidden");
     metaPill.classList.add("hidden");
+    document.getElementById("league-switcher")?.classList.add("hidden");
   } else {
-    const leagueLabel = state.activeLeague === "IT_M" ? "SuperLega" : "PlusLiga";
+    const leagueLabel = getLeagueMeta().label;
     const titles = {
       matches: `${leagueLabel} <span class="title-dot">·</span> <span class="title-stage">Analiza</span>`,
       ranking: `Ranking <span class="title-dot">·</span> <span class="title-stage">${leagueLabel}</span>`,
@@ -1013,7 +1091,7 @@ function renderStage9ConsensusCard(m, hShort, aShort, cH = "#22D3EE", cA = "#A78
         </div>
         <div class="s9-diag-tile">
           <span class="s9-diag-lbl">Transfery IT↔PL &amp; Rotacja</span>
-          <span class="s9-diag-val">${m.league_id === "IT_M" ? "PlusLiga" : "Serie A"}: ${Number(s9.cross_league.it_exp_home || 0)} vs ${Number(s9.cross_league.it_exp_away || 0)} · Churn ${Math.round((s9.cross_league.churn_home || 0) * 100)}%/${Math.round((s9.cross_league.churn_away || 0) * 100)}%</span>
+          <span class="s9-diag-val">${esc(getLeagueMeta(m.league_id || state.activeLeague).crossOppLabel)}: ${Number(s9.cross_league.it_exp_home || 0)} vs ${Number(s9.cross_league.it_exp_away || 0)} · Churn ${Math.round((s9.cross_league.churn_home || 0) * 100)}%/${Math.round((s9.cross_league.churn_away || 0) * 100)}%</span>
           <span class="s9-diag-note">${esc(s9.cross_league.roster_note || "")}</span>
         </div>
         ${
@@ -1679,10 +1757,10 @@ function renderDetailView() {
 
   const ou = computeDynamicOuClient(tp, state.detailOuLine);
 
-  // Contextual historical accuracy (league-aware PL OOS vs IT OOS)
-  const isItLg = state.activeLeague === "IT_M";
-  const lgOosTag = isItLg ? "IT OOS" : "PL OOS";
-  const lgGenName = isItLg ? "SuperLegi" : "PlusLigi";
+  // Contextual historical accuracy (4-league aware: PL OOS / IT OOS / IT K OOS / PL K OOS)
+  const lgMeta = getLeagueMeta();
+  const lgOosTag = lgMeta.oosTag;
+  const lgGenName = lgMeta.genitive;
   const favProb = Math.max(cur.p_home || 0.5, cur.p_away || 0.5);
   const bucketKey = favProb >= 0.8 ? "80_plus" : favProb >= 0.65 ? "65_80" : "50_65";
   const plOos = state.bootstrap?.model_accuracy?.pl_m_oos;
@@ -2443,16 +2521,15 @@ function renderAddResultPanel() {
   const isStatic = Boolean(state.bootstrap.health?.static_mode);
   const el = document.getElementById("ranking-result-panel");
   if (isStatic) {
-    const lgSyncName = state.activeLeague === "IT_M" ? "SuperLegi i PlusLigi" : "PlusLigi i SuperLegi";
     el.innerHTML = `
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">Tryb Chmurowy Static PWA v11.0 (0 zł, 24/7)</h2>
-          <span class="bet-status won">ONLINE / OFFLINE</span>
+          <h2 class="card-title">Tryb Chmurowy Static PWA v12.0 (0 zł, 24/7)</h2>
+          <span class="bet-status won">4 LIGI · LIVE</span>
         </div>
         <div class="summary-strip">
-          <div>Wszystkie analizy <strong>6-silnikowego konsensusu v11.0</strong>, <strong>Drabinka Play-Off (10 000 symulacji)</strong>, <strong>Spektrum Silników &amp; Trend Formy</strong>, <strong>Radar DataVolley</strong>, <strong>Suwak O/U</strong> oraz Twój prywatny <strong>Typer</strong> działają bezpośrednio na telefonie — bez opłat i bez włączonego PC.</div>
-          <div style="margin-top:8px;">Wyniki ${esc(lgSyncName)} oraz analizy AI synchronizują się automatycznie w chmurze (0 zł, 24/7).</div>
+          <div>Wszystkie analizy <strong>6-silnikowego konsensusu v12.0</strong> dla <strong>4 topowych lig</strong> (PlusLiga, SuperLega, włoska Serie A1 Femminile i TAURON Liga Kobiet), <strong>Drabinka Play-Off (10 000 symulacji)</strong>, <strong>Spektrum Silników &amp; Trend Formy</strong>, <strong>Radar DataVolley</strong> oraz Twój prywatny <strong>Typer</strong> działają na telefonie bez opłat i bez PC.</div>
+          <div style="margin-top:8px;">Wyniki wszystkich 4 lig oraz statystyki DataVolley synchronizują się automatycznie w chmurze (0 zł, 24/7).</div>
         </div>
       </div>
     `;
@@ -2647,9 +2724,9 @@ function renderAddResultPanel() {
 function renderAccuracyPanel() {
   const el = document.getElementById("ranking-accuracy-panel");
   const accMap = state.bootstrap.model_accuracy || {};
-  const isIt = state.activeLeague === "IT_M";
-  const lgShort = isIt ? "SuperLega" : "PlusLiga";
-  const lgGen = isIt ? "włoskiej SuperLegi" : "męskiej PlusLigi";
+  const lgM = getLeagueMeta();
+  const lgShort = lgM.label;
+  const lgGen = lgM.genitiveLong;
   const scopes = [
     {
       key: "pl_m_2026_27_live",
@@ -2994,7 +3071,7 @@ function renderAccuracyPanel() {
 // ── Ty vs Model AI (1-Tap Typer persisted in localStorage) ──────────────────
 
 function getTyperStorageKey() {
-  return state.activeLeague === "IT_M" ? "it_typer_picks_v1" : "pl_typer_picks_v1";
+  return getLeagueMeta().typerKey;
 }
 
 function loadTyperPicks() {
@@ -3239,7 +3316,7 @@ function renderLedgerView() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    const prefix = state.activeLeague === "IT_M" ? "superlega" : "plusliga";
+    const prefix = getLeagueMeta().exportPrefix;
     a.download = `${prefix}_typer_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
@@ -3342,6 +3419,8 @@ function initEvents() {
   });
   applyTheme(state.theme);
   applyLeagueIdentity(state.activeLeague);
+  const initSearch = document.getElementById("match-search");
+  if (initSearch) initSearch.placeholder = getLeagueMeta().searchPlaceholder;
   document.getElementById("btn-pin").addEventListener("click", () => {
     document.getElementById("pin-input").value = state.pin;
     openModal("modal-pin");
@@ -3359,7 +3438,7 @@ function initEvents() {
 
   document.querySelectorAll("#league-switcher [data-league]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const nextLg = btn.dataset.league === "IT_M" ? "IT_M" : "PL_M";
+      const nextLg = normalizeLeague(btn.dataset.league);
       if (state.activeLeague === nextLg) return;
       state.activeLeague = nextLg;
       applyLeagueIdentity(nextLg);
@@ -3371,17 +3450,15 @@ function initEvents() {
       state.matchSearch = "";
       state.matchesMode = "upcoming";
       _playoffSimCache = null;
+      const meta = getLeagueMeta(nextLg);
       const inp = document.getElementById("match-search");
       if (inp) {
         inp.value = "";
-        inp.placeholder =
-          nextLg === "IT_M"
-            ? "Szukaj klubu (np. Perugia, Trentino, Lube, Milano)..."
-            : "Szukaj drużyny (np. Lublin, ZAKSA, Zawiercie)...";
+        inp.placeholder = meta.searchPlaceholder;
       }
       if (window.location.hash) history.replaceState(null, "", window.location.pathname);
       await loadBootstrap(true);
-      showToast(nextLg === "IT_M" ? "Przełączono na 🇮🇹 SuperLega (Włochy)" : "Przełączono na 🇵🇱 PlusLiga (Polska)");
+      showToast(`Przełączono na ${meta.toastName}`);
     });
   });
 

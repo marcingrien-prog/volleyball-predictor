@@ -128,7 +128,8 @@ def test_stage11_unnormalized_logit_pool_and_js_parity():
     js_txt = (PROJECT_ROOT / "app" / "static" / "static_engine.js").read_text(encoding="utf-8")
     for k, val in STAGE11_LOGIT_WEIGHTS.items():
         assert f"{k}: {val}" in js_txt
-    assert 'league_id || "PL_M") === "PL_M" ? 1 : 0' in js_txt
+    assert 'startsWith("PL_") ? 1 : 0' in js_txt
+    assert 'endsWith("_M") ? 1 : 0' in js_txt
     assert "baseErr + 15.0 * stdP" in js_txt
 
 

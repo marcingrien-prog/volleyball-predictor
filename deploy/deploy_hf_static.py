@@ -28,15 +28,15 @@ from app.service import VolleyballAppService
 from src.stage2.live_update import load_stage3_production_artifacts
 
 STATIC_SPACE_README = """---
-title: PlusLiga 2026-27 Predictor
+title: Volley AI 1C · 4 Ligi (PL + IT)
 emoji: 🏐
 colorFrom: blue
-colorTo: green
+colorTo: pink
 sdk: static
 pinned: false
 ---
 
-# PlusLiga 2026-27 — Prognozy 1C & Skuteczność (Stage 3 Engine)
+# Volley AI 1C (v12.0) — PlusLiga, SuperLega, Serie A1 Femminile & TAURON Liga Kobiet (2026-27)
 """
 
 
@@ -84,7 +84,7 @@ def build_static_bundle(dst: Path) -> None:
     # Layout identical to FastAPI paths: root has index.html, manifest.webmanifest, sw.js; /static/ has CSS/JS/icons/bundle.json
     static_src = PROJECT_ROOT / "app" / "static"
     static_dst = dst / "static"
-    shutil.copytree(static_src, static_dst, ignore=shutil.ignore_patterns("bundle.json"))
+    shutil.copytree(static_src, static_dst, ignore=shutil.ignore_patterns("bundle*.json"))
 
     for root_file in ("index.html", "manifest.webmanifest", "sw.js"):
         shutil.copy2(static_src / root_file, dst / root_file)
@@ -116,6 +116,30 @@ def build_static_bundle(dst: Path) -> None:
     except Exception as exc:
         print(f"[WARN] Could not build bundle_it_m.json: {exc}")
 
+    # Also build lazy-loaded Women's Top Leagues bundles (IT_W Serie A1 Femminile & PL_W TAURON Liga, 0 PLN!)
+    for w_lg in ("IT_W", "PL_W"):
+        fname = f"bundle_{w_lg.lower()}.json"
+        try:
+            from app.women_service import build_women_bootstrap
+            w_boot = build_women_bootstrap(w_lg)
+            w_boot["health"]["static_mode"] = True
+            w_boot["health"]["storage_backend"] = "browser_localStorage"
+            w_bundle = {
+                "league_id": w_lg,
+                "bootstrap": w_boot,
+                "matches_detailed": list((w_boot.get("match_details") or {}).values()),
+                "ai_insights": w_boot.get("ai_insights") or {},
+                "post_match_recaps": w_boot.get("post_match_recaps") or {},
+                "players": w_boot.get("players") or [],
+                "artifacts": w_boot.get("artifacts") or {},
+            }
+            (static_dst / fname).write_text(
+                json.dumps(w_bundle, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8",
+            )
+        except Exception as exc:
+            print(f"[WARN] Could not build {fname}: {exc}")
+
     (dst / "README.md").write_text(STATIC_SPACE_README, encoding="utf-8")
 
 
@@ -130,8 +154,12 @@ def main() -> None:
         stage_dir = Path(tmp)
         build_static_bundle(stage_dir)
         total_kb = sum(p.stat().st_size for p in stage_dir.rglob("*") if p.is_file()) / 1024.0
-        bundle_kb = (stage_dir / "static" / "bundle.json").stat().st_size / 1024.0
-        print(f"[STAGE] Gotowy darmowy pakiet Static PWA: {total_kb:.1f} KB (bundle.json: {bundle_kb:.1f} KB)")
+        b_sizes = {
+            f: round((stage_dir / "static" / f).stat().st_size / 1024.0, 1)
+            for f in ("bundle.json", "bundle_it_m.json", "bundle_it_w.json", "bundle_pl_w.json")
+            if (stage_dir / "static" / f).exists()
+        }
+        print(f"[STAGE] Gotowy darmowy pakiet Static PWA v12.0: {total_kb:.1f} KB (bundles KB={b_sizes})")
         if args.dry_run:
             print("[DRY-RUN] Pominieto wysylke do Hugging Face.")
             return

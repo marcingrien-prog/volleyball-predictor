@@ -7,7 +7,7 @@
    - True 3-Modal Gaussian Density Curve (SVG + 60 FPS ClipPath O/U slider)
    ========================================================================== */
 
-export const ASSET_VERSION = "11.0";
+export const ASSET_VERSION = "12.0";
 
 export const CLUB_BRANDING = {
   pl_m_luk_lublin: {
@@ -226,6 +226,216 @@ export const CLUB_BRANDING = {
     accent: "#F8FAFC",
     arena: "PalaSavelli · Porto San Giorgio",
     keywords: ["grottazzolina", "yuasa"],
+  },
+  // ── Italian Serie A1 Femminile (IT_W 2026-27) ──
+  it_w_imoco_volley_conegliano: {
+    short: "Imoco Conegliano",
+    code: "CON",
+    primary: "#FACC15",
+    accent: "#1D4ED8",
+    arena: "PalaVerde · Villorba",
+    keywords: ["conegliano", "imoco", "prosecco"],
+  },
+  it_w_vero_volley_monza_milano: {
+    short: "Vero Volley Milano",
+    code: "VVM",
+    primary: "#EC4899",
+    accent: "#3B82F6",
+    arena: "Allianz Cloud · Mediolan",
+    keywords: ["numia", "vero volley milano"],
+  },
+  it_w_savino_del_bene_scandicci: {
+    short: "Scandicci",
+    code: "SCA",
+    primary: "#2563EB",
+    accent: "#F8FAFC",
+    arena: "Palazzo Wanny · Florencja",
+    keywords: ["scandicci", "savino"],
+  },
+  it_w_igor_gorgonzola_novara: {
+    short: "Igor Novara",
+    code: "NOV",
+    primary: "#38BDF8",
+    accent: "#1E293B",
+    arena: "Pala Igor · Novara",
+    keywords: ["novara", "igor", "gorgonzola"],
+  },
+  it_w_chieri_76_volleyball: {
+    short: "Chieri '76",
+    code: "CHI",
+    primary: "#2563EB",
+    accent: "#FACC15",
+    arena: "PalaFenera · Chieri",
+    keywords: ["chieri", "fenera", "reale mutua"],
+  },
+  it_w_megabox_vallefoglia: {
+    short: "Vallefoglia",
+    code: "VAL",
+    primary: "#10B981",
+    accent: "#F8FAFC",
+    arena: "PalaMegabox · Pesaro",
+    keywords: ["vallefoglia", "megabox"],
+  },
+  it_w_volley_bergamo: {
+    short: "Volley Bergamo",
+    code: "BER",
+    primary: "#E11D48",
+    accent: "#38BDF8",
+    arena: "PalaFacchetti · Treviglio",
+    keywords: ["bergamo", "choruslife"],
+  },
+  it_w_uyba_volley_busto_arsizio: {
+    short: "UYBA Busto",
+    code: "UYB",
+    primary: "#EF4444",
+    accent: "#F8FAFC",
+    arena: "e-work Arena · Busto Arsizio",
+    keywords: ["uyba", "busto", "arsizio", "laica"],
+  },
+  it_w_il_bisonte_firenze: {
+    short: "Bisonte Firenze",
+    code: "FIR",
+    primary: "#0EA5E9",
+    accent: "#E2E8F0",
+    arena: "Palazzo Wanny · Florencja",
+    keywords: ["firenze", "bisonte"],
+  },
+  it_w_cuneo_granda_volley: {
+    short: "Cuneo Granda",
+    code: "CUN",
+    primary: "#E11D48",
+    accent: "#F8FAFC",
+    arena: "Pala Cuneo",
+    keywords: ["granda volley", "cuneo granda"],
+  },
+  it_w_omag_mt_san_giovanni_in_marignano: {
+    short: "San Giovanni",
+    code: "SGM",
+    primary: "#F59E0B",
+    accent: "#1E293B",
+    arena: "PalaMarignano",
+    keywords: ["marignano", "omag", "consolini", "san giovanni"],
+  },
+  it_w_cda_volley_talmassons: {
+    short: "Talmassons",
+    code: "TAL",
+    primary: "#EC4899",
+    accent: "#38BDF8",
+    arena: "Palasport · Latisana",
+    keywords: ["talmassons", "cda volley"],
+  },
+  it_w_helvia_recina_macerata: {
+    short: "Macerata",
+    code: "MAC",
+    primary: "#F97316",
+    accent: "#1E293B",
+    arena: "Banca Macerata Forum",
+    keywords: ["macerata", "balducci", "helvia"],
+  },
+  it_w_millenium_brescia: {
+    short: "Brescia",
+    code: "BRE",
+    primary: "#FACC15",
+    accent: "#1E293B",
+    arena: "PalaGeorge · Montichiari",
+    keywords: ["brescia", "millenium", "valsabbina"],
+  },
+  // ── Polish TAURON Liga Kobiet (PL_W 2026-27) ──
+  pl_w_developres_rzeszow: {
+    short: "DevelopRes",
+    code: "DEV",
+    primary: "#F97316",
+    accent: "#2563EB",
+    arena: "Podpromie · Rzeszów",
+    keywords: ["developres"],
+  },
+  pl_w_lks_lodz: {
+    short: "ŁKS Łódź",
+    code: "LKS",
+    primary: "#E11D48",
+    accent: "#F8FAFC",
+    arena: "Sport Arena · Łódź",
+    keywords: ["lks", "commercecon"],
+  },
+  pl_w_budowlani_lodz: {
+    short: "Budowlani Łódź",
+    code: "BUD",
+    primary: "#3B82F6",
+    accent: "#F8FAFC",
+    arena: "Sport Arena · Łódź",
+    keywords: ["budowlani", "grot"],
+  },
+  pl_w_bks_bielsko_biala: {
+    short: "BKS Bielsko",
+    code: "BKS",
+    primary: "#E11D48",
+    accent: "#FACC15",
+    arena: "Hala pod Dębowcem · Bielsko",
+    keywords: ["bks", "bielsko", "bostik"],
+  },
+  pl_w_chemik_police: {
+    short: "Chemik Police",
+    code: "CHE",
+    primary: "#2563EB",
+    accent: "#FACC15",
+    arena: "Netto Arena · Szczecin",
+    keywords: ["chemik", "police"],
+  },
+  pl_w_radomka_radom: {
+    short: "Radomka",
+    code: "RAD",
+    primary: "#E11D48",
+    accent: "#F8FAFC",
+    arena: "RCS · Radom",
+    keywords: ["radomka", "moya", "radom"],
+  },
+  pl_w_uni_opole: {
+    short: "UNI Opole",
+    code: "OPO",
+    primary: "#06B6D4",
+    accent: "#1E293B",
+    arena: "Stegu Arena · Opole",
+    keywords: ["opole", "uni opole"],
+  },
+  pl_w_mks_kalisz: {
+    short: "MKS Kalisz",
+    code: "KAL",
+    primary: "#22C55E",
+    accent: "#F8FAFC",
+    arena: "Arena Kalisz",
+    keywords: ["kalisz", "mks kalisz"],
+  },
+  pl_w_palac_bydgoszcz: {
+    short: "Pałac Bydgoszcz",
+    code: "BYD",
+    primary: "#38BDF8",
+    accent: "#FACC15",
+    arena: "Łuczniczka · Bydgoszcz",
+    keywords: ["bydgoszcz", "palac", "metalkas"],
+  },
+  pl_w_volley_wroclaw: {
+    short: "Volley Wrocław",
+    code: "WRO",
+    primary: "#22C55E",
+    accent: "#FACC15",
+    arena: "Orbita · Wrocław",
+    keywords: ["wroclaw", "volley wroclaw"],
+  },
+  pl_w_stal_mielec: {
+    short: "Stal Mielec",
+    code: "MIE",
+    primary: "#3B82F6",
+    accent: "#F8FAFC",
+    arena: "MOSiR · Mielec",
+    keywords: ["mielec", "stal mielec", "ita tools"],
+  },
+  pl_w_sokol_mogilno: {
+    short: "Sokół Mogilno",
+    code: "MOG",
+    primary: "#10B981",
+    accent: "#F8FAFC",
+    arena: "Hala Widowiskowa · Mogilno",
+    keywords: ["mogilno", "sokol"],
   },
 };
 
@@ -759,7 +969,9 @@ function _computeTacticalAxes(m) {
   const s9 = m.stage9_consensus || {};
   const sp = s9.exact_specialist || {};
   const vx = s9.vortex || {};
-  const isIt = String(m.match_id || "").startsWith("IT_M_");
+  const midStr = String(m.match_id || "");
+  const isIt = midStr.startsWith("IT_M_");
+  const isW = midStr.includes("_W_");
 
   const hasBoxH = hb.aces_per_set != null && hb.att_perf_pct != null && hb.blk_per_set != null;
   const hasBoxA = ab.aces_per_set != null && ab.att_perf_pct != null && ab.blk_per_set != null;
@@ -774,22 +986,23 @@ function _computeTacticalAxes(m) {
 
   const netServe = (b) =>
     b.aces_per_set != null
-      ? Number(b.aces_per_set) - 0.045 * Number(b.serve_err_pct ?? 18.5)
+      ? Number(b.aces_per_set) - 0.045 * Number(b.serve_err_pct ?? (isW ? 12.5 : 18.5))
       : null;
   const nsH = netServe(hb);
   const nsA = netServe(ab);
-  const serveLo = isIt ? -0.2 : -0.1;
-  const serveHi = isIt ? 1.45 : 1.25;
+  const serveLo = isW ? -0.05 : isIt ? -0.2 : -0.1;
+  const serveHi = isW ? 1.15 : isIt ? 1.45 : 1.25;
   const serveH = nsH != null ? clampScore(nsH, serveLo, serveHi) : 50;
   const serveA = nsA != null ? clampScore(nsA, serveLo, serveHi) : 50;
 
-  const attLo = isIt ? 43.5 : 44.0;
-  const attHi = isIt ? 57.5 : 56.5;
+  const attLo = isW ? 34.0 : isIt ? 43.5 : 44.0;
+  const attHi = isW ? 46.5 : isIt ? 57.5 : 56.5;
   const attH = hb.att_perf_pct != null ? clampScore(hb.att_perf_pct, attLo, attHi) : 50;
   const attA = ab.att_perf_pct != null ? clampScore(ab.att_perf_pct, attLo, attHi) : 50;
 
-  const blkH = hb.blk_per_set != null ? clampScore(hb.blk_per_set, 1.55, 2.95) : 50;
-  const blkA = ab.blk_per_set != null ? clampScore(ab.blk_per_set, 1.55, 2.95) : 50;
+  const blkHi = isW ? 3.15 : 2.95;
+  const blkH = hb.blk_per_set != null ? clampScore(hb.blk_per_set, 1.55, blkHi) : 50;
+  const blkA = ab.blk_per_set != null ? clampScore(ab.blk_per_set, 1.55, blkHi) : 50;
 
   const psychRawH =
     (Number(sp.home_kappa_close || 0) + Number(sp.home_rho_res || 0) + Number(sp.home_tau_tb || 0)) / 3;
@@ -1243,7 +1456,13 @@ export function renderPlayoffBracketSvg(bracket, activeLeague = "PL_M") {
   if (!bracket || !bracket.qfPairs || bracket.qfPairs.length < 4) return "";
   const { qfPairs, sfPairs, finalPair, champion } = bracket;
   const champMeta = getClubMeta(champion.club_id, champion.team);
-  const leagueTitle = activeLeague === "IT_M" ? "Scudetto · SuperLega" : "Mistrzostwo · PlusLiga";
+  const LEAGUE_TITLES = {
+    PL_M: "Mistrzostwo · PlusLiga",
+    IT_M: "Scudetto · SuperLega",
+    IT_W: "Scudetto · Serie A1 K",
+    PL_W: "Mistrzostwo · TAURON Liga",
+  };
+  const leagueTitle = LEAGUE_TITLES[activeLeague] || "Mistrzostwo · PlusLiga";
 
   const drawBox = (x, y, w, h, teamA, teamB, metric, isFinal = false) => {
     const mA = getClubMeta(teamA.club_id, teamA.team);

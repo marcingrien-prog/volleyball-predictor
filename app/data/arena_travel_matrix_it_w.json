@@ -1,0 +1,35 @@
+{
+  "metadata": {
+    "league": "IT_W",
+    "distance_model": {
+      "domestic_road_circuity_factor": 1.24,
+      "domestic_coach_avg_speed_kmh": 76.0,
+      "domestic_boarding_buffer_h": 0.5,
+      "international_flight_threshold_km": 650.0,
+      "flight_cruise_speed_kmh": 750.0,
+      "flight_airport_overhead_h": 3.25
+    }
+  },
+  "clubs": {
+    "it_w_imoco_volley_conegliano": { "city": "Villorba / Conegliano", "arena_name": "PalaVerde", "lat": 45.7361, "lon": 12.2614, "capacity": 5344, "altitude_m": 26 },
+    "it_w_vero_volley_monza_milano": { "city": "Milano / Monza", "arena_name": "Allianz Cloud / Opiquad Arena", "lat": 45.4792, "lon": 9.1466, "capacity": 5347, "altitude_m": 122 },
+    "it_w_savino_del_bene_scandicci": { "city": "Firenze / Scandicci", "arena_name": "Palazzo Wanny", "lat": 43.7769, "lon": 11.2016, "capacity": 3500, "altitude_m": 50 },
+    "it_w_igor_gorgonzola_novara": { "city": "Novara", "arena_name": "Pala Igor Gorgonzola", "lat": 45.4469, "lon": 8.6222, "capacity": 4000, "altitude_m": 162 },
+    "it_w_chieri_76_volleyball": { "city": "Chieri", "arena_name": "PalaFenera", "lat": 45.0138, "lon": 7.8224, "capacity": 1506, "altitude_m": 305 },
+    "it_w_megabox_vallefoglia": { "city": "Pesaro / Vallefoglia", "arena_name": "PalaMegabox", "lat": 43.9102, "lon": 12.9133, "capacity": 2000, "altitude_m": 11 },
+    "it_w_volley_bergamo": { "city": "Bergamo / Treviglio", "arena_name": "PalaFacchetti / ChorusLife Arena", "lat": 45.5214, "lon": 9.5924, "capacity": 2880, "altitude_m": 125 },
+    "it_w_uyba_volley_busto_arsizio": { "city": "Busto Arsizio", "arena_name": "e-work Arena", "lat": 45.6120, "lon": 8.8518, "capacity": 4490, "altitude_m": 226 },
+    "it_w_il_bisonte_firenze": { "city": "Firenze", "arena_name": "Palazzo Wanny", "lat": 43.7769, "lon": 11.2016, "capacity": 3500, "altitude_m": 50 },
+    "it_w_cuneo_granda_volley": { "city": "Cuneo", "arena_name": "PalaSport San Rocco", "lat": 44.3845, "lon": 7.5427, "capacity": 4700, "altitude_m": 534 },
+    "it_w_helvia_recina_macerata": { "city": "Macerata", "arena_name": "Banca Macerata Forum", "lat": 43.2985, "lon": 13.4533, "capacity": 2100, "altitude_m": 315 },
+    "it_w_omag_mt_san_giovanni_in_marignano": { "city": "San Giovanni in Marignano", "arena_name": "PalaMarignano", "lat": 43.9403, "lon": 12.7128, "capacity": 1200, "altitude_m": 29 },
+    "it_w_cda_volley_talmassons": { "city": "Latisana / Talmassons", "arena_name": "Palasport Latisana", "lat": 45.7801, "lon": 13.0005, "capacity": 1800, "altitude_m": 7 },
+    "it_w_millenium_brescia": { "city": "Montichiari / Brescia", "arena_name": "PalaGeorge Montichiari", "lat": 45.4126, "lon": 10.3958, "capacity": 4300, "altitude_m": 104 },
+    "it_w_wealth_planet_perugia_bartoccini": { "city": "Perugia", "arena_name": "PalaBarton", "lat": 43.1059, "lon": 12.3578, "capacity": 4000, "altitude_m": 493 },
+    "it_w_pinerolo_monviso_volley": { "city": "Villafranca Piemonte / Pinerolo", "arena_name": "Pala Bus Company", "lat": 44.7878, "lon": 7.5078, "capacity": 1500, "altitude_m": 253 },
+    "it_w_roma_volley_club": { "city": "Roma", "arena_name": "Palazzetto dello Sport", "lat": 41.9293, "lon": 12.4706, "capacity": 3500, "altitude_m": 21 },
+    "it_w_vbc_casalmaggiore": { "city": "Cremona", "arena_name": "PalaRadi", "lat": 45.1404, "lon": 10.0345, "capacity": 3519, "altitude_m": 45 }
+  },
+  "cev_venues_2026_27": {},
+  "neutral_venues": {}
+}

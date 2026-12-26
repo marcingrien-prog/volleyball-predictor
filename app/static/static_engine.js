@@ -422,11 +422,12 @@ function predictBo5SetModel(pHome, hcaMatchLogit, rdRss, cfg) {
 
 // ── ThreeModalTotalPointsModel (Exact Ridge Port) ───────────────────────────
 
-function predictTotalPoints(pHome, avgPps, w3, w4, w5, tpModelCfg, isPl = 1) {
+function predictTotalPoints(pHome, avgPps, w3, w4, w5, tpModelCfg, isPl = 1, isMen = 1) {
   const absLogit = Math.min(Math.abs(logit(pHome)), 3.0);
   const ppsCentered = Number.isFinite(avgPps) ? clip(avgPps - 45.2, -4.0, 4.0) : 0.0;
-  // Tier 1 post-covid feature vector: [is_men=1, is_pl, is_t2=0, is_t3=0, post_covid=1, |z|, |z|^2, 1*|z|, pps_c]
-  const x = [1, isPl ? 1 : 0, 0, 0, 1, absLogit, absLogit * absLogit, absLogit, ppsCentered];
+  const menBit = isMen ? 1 : 0;
+  // Tier 1 post-covid feature vector: [is_men, is_pl, is_t2=0, is_t3=0, post_covid=1, |z|, |z|^2, is_men*|z|, pps_c]
+  const x = [menBit, isPl ? 1 : 0, 0, 0, 1, absLogit, absLogit * absLogit, menBit * absLogit, ppsCentered];
   const TP_BOUNDS = { 3: [105.0, 160.0], 4: [155.0, 210.0], 5: [185.0, 240.0] };
   const mu = [3, 4, 5].map((k) => {
     const m = tpModelCfg.models[String(k)];
@@ -438,7 +439,12 @@ function predictTotalPoints(pHome, avgPps, w3, w4, w5, tpModelCfg, isPl = 1) {
   // Exact Python parity: enforce strict monotonicity mu3 < mu4 < mu5
   mu[1] = Math.max(mu[1], mu[0] + 20.0);
   mu[2] = Math.max(mu[2], mu[1] + 10.0);
-  const sd = [tpModelCfg.stds.M_3, tpModelCfg.stds.M_4, tpModelCfg.stds.M_5];
+  const gp = menBit ? "M" : "W";
+  const sd = [
+    tpModelCfg.stds[`${gp}_3`] ?? tpModelCfg.stds.M_3,
+    tpModelCfg.stds[`${gp}_4`] ?? tpModelCfg.stds.M_4,
+    tpModelCfg.stds[`${gp}_5`] ?? tpModelCfg.stds.M_5,
+  ];
   const w = [w3, w4, w5];
   const tpMean = w[0] * mu[0] + w[1] * mu[1] + w[2] * mu[2];
   return {
@@ -753,7 +759,9 @@ export class StaticVolleyballEngine {
     const hcaEff = hcaBase >= 0.0 ? Math.max(0.0, hcaBase + aiHcaDelta) : hcaBase + aiHcaDelta;
     const adjP = sigmoid(clip(logit(pBase) + deltaLogit, -10.0, 10.0));
 
-    const isPl = (this.bundle?.league_id || "PL_M") === "PL_M" ? 1 : 0;
+    const lgId = String(this.bundle?.league_id || "PL_M");
+    const isPl = lgId.startsWith("PL_") ? 1 : 0;
+    const isMen = lgId.endsWith("_M") ? 1 : 0;
     const setRes = predictBo5SetModel(adjP, hcaEff, rdEff, this.bundle.artifacts.set_model_pl_m);
     const tp = predictTotalPoints(
       setRes.p_home,
@@ -762,7 +770,8 @@ export class StaticVolleyballEngine {
       setRes.p_4sets,
       setRes.p_5sets,
       this.bundle.artifacts.total_points_model,
-      isPl
+      isPl,
+      isMen
     );
     const labels = ["3:0", "3:1", "3:2", "2:3", "1:3", "0:3"];
     const exactScores = labels.map((lbl, i) => ({
@@ -854,7 +863,9 @@ export class StaticVolleyballEngine {
         rdEff,
         this.bundle.artifacts.set_model_pl_m
       );
-      const isPlAnc = (this.bundle?.league_id || "PL_M") === "PL_M" ? 1 : 0;
+      const lgIdAnc = String(this.bundle?.league_id || "PL_M");
+      const isPlAnc = lgIdAnc.startsWith("PL_") ? 1 : 0;
+      const isMenAnc = lgIdAnc.endsWith("_M") ? 1 : 0;
       const tpAnc = predictTotalPoints(
         setRes.p_home,
         m.avg_pts_per_set_ewma,
@@ -862,7 +873,8 @@ export class StaticVolleyballEngine {
         setRes.p_4sets,
         setRes.p_5sets,
         this.bundle.artifacts.total_points_model,
-        isPlAnc
+        isPlAnc,
+        isMenAnc
       );
       const exactLabels = ["3:0", "3:1", "3:2", "2:3", "1:3", "0:3"];
       snap = {

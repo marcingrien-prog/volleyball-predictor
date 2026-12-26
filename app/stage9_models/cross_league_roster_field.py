@@ -397,7 +397,7 @@ def load_static_player_biometrics(
 
 
 _CROSS_LEAGUE_PMS_CACHE: Dict[Tuple[str, str, str], Tuple[Dict[str, List[_PmsTuple]], List[_ItEvent]]] = {}
-_RAW_PMS_BY_COUNTRY_CACHE: Dict[str, Dict[str, Dict[str, List[_PmsTuple]]]] = {}
+_RAW_PMS_BY_COUNTRY_CACHE: Dict[Tuple[str, str], Dict[str, Dict[str, List[_PmsTuple]]]] = {}
 
 
 def load_cross_league_pms_data(
@@ -406,15 +406,9 @@ def load_cross_league_pms_data(
     target_league: str = "PL_M",
 ) -> Tuple[Dict[str, List[_PmsTuple]], List[_ItEvent]]:
     """
-    Load PL_M and IT_M player match stats from `player_match_stats_clean.parquet` (read-only)
+    Load PL <-> IT player match stats from `player_match_stats_clean.parquet` (read-only)
     and external-league match chronology from `matches_clean.parquet` (read-only).
-
-    When `target_league == "PL_M"` (default): target is PL_M, external feed is IT_M.
-    When `target_league == "IT_M"`: target is IT_M, external feed is PL_M.
-
-    Returns:
-      - target_pms_by_match: dict[match_id -> list[_PmsTuple]]  (ONLY accessed inside update()!)
-      - ext_timeline: date-sorted list[_ItEvent]               (ONLY consumed with ext_date < cur_date!)
+    Supports PL_M <-> IT_M (men) AND PL_W <-> IT_W (women) with zero cross-gender bleed.
     """
     t_league = str(target_league)
     cache_key = (str(pms_parquet), str(matches_parquet), t_league)
@@ -423,14 +417,15 @@ def load_cross_league_pms_data(
     if not pms_parquet.exists():
         return {}, []
 
-    target_country = "IT" if t_league == "IT_M" else "PL"
-    ext_country = "PL" if t_league == "IT_M" else "IT"
-    ext_league = "PL_M" if t_league == "IT_M" else "IT_M"
+    target_gender = "W" if t_league.endswith("_W") else "M"
+    target_country = "IT" if t_league.startswith("IT_") else "PL"
+    ext_country = "PL" if target_country == "IT" else "IT"
+    ext_league = f"{ext_country}_{target_gender}"
 
     import pandas as pd
     import pyarrow.parquet as pq
 
-    pms_ck = str(pms_parquet)
+    pms_ck = (str(pms_parquet), target_gender)
     if pms_ck in _RAW_PMS_BY_COUNTRY_CACHE:
         by_ctry = _RAW_PMS_BY_COUNTRY_CACHE[pms_ck]
         pl_pms_by_match = by_ctry.get(target_country, {})
@@ -467,7 +462,7 @@ def load_cross_league_pms_data(
 
         filters = []
         if "gender" in pms_schema:
-            filters.append(("gender", "==", "M"))
+            filters.append(("gender", "==", target_gender))
         if "country" in pms_schema:
             filters.append(("country", "in", ["PL", "IT"]))
 
@@ -591,7 +586,7 @@ def load_cross_league_pms_data(
         ]
         m_filters = []
         if "country" in m_schema and "gender" in m_schema:
-            m_filters = [("country", "==", ext_country), ("gender", "==", "M")]
+            m_filters = [("country", "==", ext_country), ("gender", "==", target_gender)]
         elif "league_id" in m_schema:
             m_filters = [("league_id", "==", ext_league)]
 

@@ -6,11 +6,11 @@
   <meta name="theme-color" content="#050811" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>PlusLiga &amp; SuperLega · Analiza AI</title>
-  <link rel="manifest" href="/manifest.webmanifest?v=11.0" />
-  <link rel="icon" href="/static/icon-192.png?v=11.0" type="image/png" />
-  <link rel="apple-touch-icon" href="/static/icon-192.png?v=11.0" />
-  <link rel="stylesheet" href="/static/styles.css?v=11.0" />
+  <title>Volley AI · PlusLiga, SuperLega, Serie A1 K &amp; TAURON Liga</title>
+  <link rel="manifest" href="/manifest.webmanifest?v=12.0" />
+  <link rel="icon" href="/static/icon-192.png?v=12.0" type="image/png" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png?v=12.0" />
+  <link rel="stylesheet" href="/static/styles.css?v=12.0" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -26,10 +26,6 @@
         </div>
       </div>
       <div class="top-bar-right">
-        <div id="league-switcher" class="league-switch" role="group" aria-label="Wybór ligi">
-          <button type="button" class="lg-btn active" data-league="PL_M" aria-pressed="true" title="PlusLiga (Polska)">🇵🇱 PL</button>
-          <button type="button" class="lg-btn" data-league="IT_M" aria-pressed="false" title="SuperLega (Włochy)">🇮🇹 IT</button>
-        </div>
         <span id="top-meta-pill" class="season-badge hidden">2026-27</span>
         <button id="btn-theme-toggle" class="icon-btn" title="Przełącz motyw (Arena / Carbon Pro / Court Paper)" aria-label="Przełącz motyw: Arena Broadcast, Carbon Pro lub Court Paper">
           <svg id="theme-icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
@@ -44,6 +40,22 @@
         </button>
       </div>
     </header>
+
+    <!-- v12.0 4-League Switcher Ribbon (PL_M | IT_M | IT_W | PL_W) -->
+    <div id="league-switcher" class="league-ribbon" role="group" aria-label="Wybór ligi">
+      <button type="button" class="lg-btn active" data-league="PL_M" aria-pressed="true" title="PlusLiga (Polska M)">
+        <span class="lg-flag">🇵🇱</span><span class="lg-txt">PlusLiga</span>
+      </button>
+      <button type="button" class="lg-btn" data-league="IT_M" aria-pressed="false" title="SuperLega (Włochy M)">
+        <span class="lg-flag">🇮🇹</span><span class="lg-txt">SuperLega</span>
+      </button>
+      <button type="button" class="lg-btn" data-league="IT_W" aria-pressed="false" title="Serie A1 Femminile (Włochy K)">
+        <span class="lg-flag">🇮🇹</span><span class="lg-txt">Serie A1 K</span>
+      </button>
+      <button type="button" class="lg-btn" data-league="PL_W" aria-pressed="false" title="TAURON Liga Kobiet (Polska K)">
+        <span class="lg-flag">🇵🇱</span><span class="lg-txt">TAURON K</span>
+      </button>
+    </div>
 
     <!-- PWA Install Banner (shown when Android Chrome offers install) -->
     <div id="install-banner" class="install-banner hidden">
@@ -168,6 +180,6 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=11.0" type="module"></script>
+  <script src="/static/app.js?v=12.0" type="module"></script>
 </body>
 </html>
