@@ -504,7 +504,7 @@ def test_python_vs_js_static_engine_parity(tmp_path: Path) -> None:
         "players": svc.search_players("", limit=500),
         "artifacts": {
             "set_model_pl_m": svc._set_model.to_dict() if svc._set_model is not None else art["final_set_models"]["PL_M"],
-            "total_points_model": art["total_points_model"],
+            "total_points_model": svc._tp_model.to_dict() if svc._tp_model is not None else art["total_points_model"],
         },
     }
     bundle_file = tmp_path / "bundle.json"
