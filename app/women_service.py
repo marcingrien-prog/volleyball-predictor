@@ -25,7 +25,12 @@ from app.external_data_store import (
     DEFAULT_PL_W_TEAM_STATS_PATH,
     read_team_stats_latest,
 )
-from app.league_common import build_motivation_flags, compute_club_momentum_trends, compute_table_ranks
+from app.league_common import (
+    build_motivation_flags,
+    compute_club_momentum_trends,
+    compute_table_ranks,
+    detect_playoff_return_leg,
+)
 from app.post_match_recaps import (
     build_post_match_diagnostics,
     merge_recap,
@@ -430,6 +435,8 @@ def _compute_women_live_accuracy(
             {
                 "match_id": mid_i,
                 "date": str(row["date"]),
+                "home_club_id": str(row["home_club_id"]),
+                "away_club_id": str(row["away_club_id"]),
                 "home_team": str(row["home_team"]),
                 "away_team": str(row["away_team"]),
                 "actual_score": actual_sc,
@@ -503,6 +510,85 @@ def _compute_women_live_accuracy(
     }
 
 
+def _build_women_players_catalog(league_id: str, country: str) -> List[Dict[str, Any]]:
+    """Build 0-PLN women's player shock catalog from immutable PMS parquet (matching PL_M/IT_M schema)."""
+    pms_path = PROJECT_ROOT / "data_clean" / "player_match_stats_clean.parquet"
+    if not pms_path.exists():
+        return []
+    try:
+        min_season = "2024-25" if league_id == "IT_W" else "2020-21"
+        df = pd.read_parquet(
+            pms_path,
+            columns=[
+                "season",
+                "club_id",
+                "player_name_canonical",
+                "player_token_key",
+                "is_libero",
+                "played_in_match",
+                "points_total",
+            ],
+            filters=[("gender", "==", "W"), ("country", "==", country), ("division_tier", "==", 1)],
+        )
+        df = df.loc[(df["season"].astype(str) >= min_season) & (df["played_in_match"].fillna(True).astype(bool))]
+        if df.empty:
+            return []
+        pts_num = pd.to_numeric(df["points_total"], errors="coerce").fillna(0.0)
+        df = df.assign(_pts=pts_num)
+        club_tot = df.groupby(["season", "club_id"])["_pts"].transform("sum").clip(lower=1.0)
+        df = df.assign(_club_tot=club_tot)
+
+        grp = (
+            df.groupby(["season", "club_id", "player_token_key"], as_index=False)
+            .agg(
+                player_name=("player_name_canonical", "last"),
+                is_libero=("is_libero", "max"),
+                matches=("_pts", "count"),
+                pts_sum=("_pts", "sum"),
+                club_pts=("_club_tot", "first"),
+            )
+            .sort_values(["season", "pts_sum", "matches"], ascending=[False, False, False])
+        )
+        out: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+        for r in grp.itertuples(index=False):
+            tok = str(r.player_token_key or "").strip()
+            m_cnt = int(r.matches or 0)
+            if not tok or tok in seen or m_cnt < 3:
+                continue
+            seen.add(tok)
+            raw_name = str(r.player_name or tok).strip()
+            low_name = raw_name.lower()
+            disp_name = " ".join(w.capitalize() for w in low_name.split())
+            share = float(r.pts_sum) / max(float(r.club_pts), 1.0)
+            is_lib = bool(r.is_libero)
+            shrink = m_cnt / (m_cnt + 8.0)
+            if is_lib:
+                role = "libero"
+                shock = -0.055 * shrink
+            else:
+                role = "top1" if share >= 0.20 else ("starter" if share >= 0.10 else "rotation")
+                shock = -min(0.32, max(0.05, 0.05 + 1.10 * share)) * shrink
+            out.append(
+                {
+                    "player_name": low_name,
+                    "display_name": disp_name,
+                    "token_key": tok,
+                    "role": role,
+                    "season": str(r.season),
+                    "pts_share": round(share, 4),
+                    "matches": m_cnt,
+                    "shock_logit": round(float(shock), 4),
+                    "source": "pms_women_prior",
+                }
+            )
+            if len(out) >= 550:
+                break
+        return out
+    except Exception:
+        return []
+
+
 def build_women_bootstrap(league_id: str, force_refresh: bool = False) -> Dict[str, Any]:
     """Build complete PWA-compatible bootstrap & match details for `IT_W` or `PL_W` (0 PLN)."""
     lcfg = get_women_league_cfg(league_id)
@@ -556,6 +642,9 @@ def build_women_bootstrap(league_id: str, force_refresh: bool = False) -> Dict[s
         precomputed_glicko_played=played_glicko,
     )
     recaps_map = live_acc_full.pop("post_match_recaps", {})
+    causal_sb = float(live_acc_full.get("causal_sweep_bias") or 0.0)
+    active_set_model_dict = {**set_model_dict, "sweep_bias": round(causal_sb, 6)}
+    set_model = CoherentBo5SetModel.from_dict(active_set_model_dict)
 
     # Club momentum trends (last 10 played matches anchored to exact live Glicko-2)
     final_ratings_map = {str(r["club_id"]): float(r["rating"]) for _, r in ratings_df.iterrows()}
@@ -728,6 +817,23 @@ def build_women_bootstrap(league_id: str, force_refresh: bool = False) -> Dict[s
         h2h_hw = sum(1 for x in h2h_all if x["winner_club_id"] == hc)
         h2h_aw = len(h2h_all) - h2h_hw
 
+        h2h_recent = list(reversed(h2h_all[-6:]))
+        is_po = "_PO_" in mid
+        ex_by_lbl = {x["score"]: float(x["prob"]) for x in exact_scores}
+        is_ret_leg, clinch_tel = detect_playoff_return_leg(
+            is_playoff=is_po,
+            match_date_str=str(r["date"]),
+            home_club_id=hc,
+            h2h_recent=h2h_recent,
+            p_3_0=ex_by_lbl.get("3:0", 0.0),
+            p_3_1=ex_by_lbl.get("3:1", 0.0),
+            p_3_2=ex_by_lbl.get("3:2", 0.0),
+            p_2_3=ex_by_lbl.get("2:3", 0.0),
+            p_1_3=ex_by_lbl.get("1:3", 0.0),
+            p_0_3=ex_by_lbl.get("0:3", 0.0),
+        )
+        fav_trap = bool(max(ph, pa) >= 0.76 and rd_val > 110.0)
+
         mot_flags = build_motivation_flags(
             home_profile=h_prof,
             away_profile=a_prof,
@@ -738,7 +844,7 @@ def build_women_bootstrap(league_id: str, force_refresh: bool = False) -> Dict[s
             n_clubs=n_clubs_lg,
             regular_season_games=reg_games,
             late_window_games=6,
-            is_playoff="_PO_" in mid,
+            is_playoff=is_po,
         )
 
         item = {
@@ -785,15 +891,16 @@ def build_women_bootstrap(league_id: str, force_refresh: bool = False) -> Dict[s
             "is_premium_zone": bool(is_premium),
             "stage9_consensus": s9_rec,
             "context_guards": {
-                "playoff_return_leg_guard": False,
-                "favorite_trap_risk": False,
+                "playoff_return_leg_guard": bool(is_ret_leg),
+                "two_leg_clinch": clinch_tel,
+                "favorite_trap_risk": fav_trap,
                 "motivation_flags": mot_flags,
             },
             "open_match_exposure_pct": 0.0,
             "home_profile": h_prof,
             "away_profile": a_prof,
             "h2h_summary": {"total": len(h2h_all), "home_wins": h2h_hw, "away_wins": h2h_aw},
-            "h2h": {"total": len(h2h_all), "home_wins": h2h_hw, "away_wins": h2h_aw, "recent": list(reversed(h2h_all[-6:]))},
+            "h2h": {"total": len(h2h_all), "home_wins": h2h_hw, "away_wins": h2h_aw, "recent": h2h_recent},
             "lineup_info": {"venue_name": ""},
             "ai_badge": None,
             "ai_analysis": None,
@@ -853,7 +960,7 @@ def build_women_bootstrap(league_id: str, force_refresh: bool = False) -> Dict[s
         "settled_results": settled_results,
         "ai_insights": {},
         "post_match_recaps": recaps_map,
-        "players": [],
+        "players": _build_women_players_catalog(lg, lcfg["country"]),
         "model_accuracy": {
             "pl_m_2026_27_live": live_acc_full,
             "pl_m_oos": oos_bench,
@@ -867,8 +974,8 @@ def build_women_bootstrap(league_id: str, force_refresh: bool = False) -> Dict[s
             "league_id": lg,
             "country": lcfg["country"],
             "gender": "W",
-            "set_model": set_model_dict,
-            "set_model_pl_m": set_model_dict,
+            "set_model": active_set_model_dict,
+            "set_model_pl_m": active_set_model_dict,
             "total_points_model": tp_model.to_dict(),
             "calibrator": cal_params,
         },

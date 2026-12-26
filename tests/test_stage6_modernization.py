@@ -295,13 +295,13 @@ def test_v7_club_logos_and_ui_components_assets() -> None:
 
     assert (PROJECT_ROOT / "app" / "static" / "ui_components.js").exists()
     sw_txt = (PROJECT_ROOT / "app" / "static" / "sw.js").read_text(encoding="utf-8")
-    assert 'CACHE_NAME = "plusliga-oled-v12.0"' in sw_txt
-    assert "/static/ui_components.js?v=12.0" in sw_txt
-    assert "/static/mc_worker.js?v=12.0" in sw_txt
-    assert "/static/logos/pl_m_luk_lublin.png?v=12.0" in sw_txt
-    assert "/static/logos/it_m_sir_safety_perugia.png?v=12.0" in sw_txt
-    assert "/static/logos/it_w_imoco_volley_conegliano.png?v=12.0" in sw_txt
-    assert "/static/logos/pl_w_developres_rzeszow.png?v=12.0" in sw_txt
+    assert 'CACHE_NAME = "plusliga-oled-v12.1"' in sw_txt
+    assert "/static/ui_components.js?v=12.1" in sw_txt
+    assert "/static/mc_worker.js?v=12.1" in sw_txt
+    assert "/static/logos/pl_m_luk_lublin.png?v=12.1" in sw_txt
+    assert "/static/logos/it_m_sir_safety_perugia.png?v=12.1" in sw_txt
+    assert "/static/logos/it_w_imoco_volley_conegliano.png?v=12.1" in sw_txt
+    assert "/static/logos/pl_w_developres_rzeszow.png?v=12.1" in sw_txt
 
 
 def test_stage8_wave1_new_1c_markets_min_odds_and_settlement() -> None:

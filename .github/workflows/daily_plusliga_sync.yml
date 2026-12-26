@@ -111,22 +111,21 @@ jobs:
             echo "::warning::sync_live_lineups exited with code $RC"
           fi
 
-      - name: Sync PlusLiga results, re-run v10.0 Champion (1C), and publish Static Space
+      - name: Sync PlusLiga results, re-run v12.1 Champion (1C), and publish all 4 leagues to Static Space
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_SPACE_REPO: ${{ vars.HF_SPACE_REPO || 'Stopiszon/plusliga-predictor' }}
           HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'Stopiszon/plusliga-live-data' }}
-          INPUT_FORCE_PUBLISH: ${{ github.event.inputs.force_publish }}
           INPUT_BACKFILL: ${{ github.event.inputs.backfill_2026_27 }}
         run: |
           set -euo pipefail
+          # Always pass --force-publish in the 2x/day multi-league sync so IT_M / IT_W / PL_W updates
+          # publish immediately even on evenings when PlusLiga (PL_M) had 0 finished matches!
           ARGS=(
             --space-repo "$HF_SPACE_REPO"
             --dataset-repo "$HF_DATASET_REPO"
+            --force-publish
           )
-          if [ "${INPUT_FORCE_PUBLISH:-false}" = "true" ]; then
-            ARGS+=(--force-publish)
-          fi
           if [ "${INPUT_BACKFILL:-false}" = "true" ]; then
             ARGS+=(--backfill-2026-27)
           fi

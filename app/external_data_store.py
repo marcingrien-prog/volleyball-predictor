@@ -246,6 +246,10 @@ def compute_deterministic_cup_fatigue(
 
 def all_external_live_paths() -> List[Path]:
     return [
+        DATA_LIVE_DIR / "live_results_it_m_2026_27.jsonl",
+        DATA_LIVE_DIR / "live_results_it_w_2026_27.jsonl",
+        DATA_LIVE_DIR / "live_results_pl_w_2026_27.jsonl",
+        DATA_LIVE_DIR / "ai_match_insights_it_m_2026_27.jsonl",
         DEFAULT_SET_SCORES_BACKFILL_PATH,
         DEFAULT_LIVE_PMS_PATH,
         DEFAULT_IT_LIVE_PMS_PATH,

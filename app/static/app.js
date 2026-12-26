@@ -6,7 +6,7 @@
 import {
   StaticVolleyballEngine,
   ouLineDensity,
-} from "./static_engine.js?v=12.0";
+} from "./static_engine.js?v=12.1";
 import {
   getClubMeta,
   shortClubName,
@@ -30,10 +30,10 @@ import {
   renderMiniSparklineSvg,
   renderTacticalAdvantageZones,
   renderPlayoffBracketSvg,
-} from "./ui_components.js?v=12.0";
-import { runCorrelatedMonteCarlo } from "./mc_worker.js?v=12.0";
+} from "./ui_components.js?v=12.1";
+import { runCorrelatedMonteCarlo } from "./mc_worker.js?v=12.1";
 
-const BUNDLE_VERSION = "12.0";
+const BUNDLE_VERSION = "12.1";
 const VALID_LEAGUES = ["PL_M", "IT_M", "IT_W", "PL_W"];
 const LEAGUE_META = {
   PL_M: {
@@ -42,6 +42,10 @@ const LEAGUE_META = {
     genitiveLong: "męskiej PlusLigi",
     bundle: "bundle.json",
     oosTag: "PL OOS",
+    oosLabel: "PlusLiga 9 lat",
+    oosSpan: "2017/18–2025/26",
+    defaultOuLine: 180.5,
+    ouPresets: [175.5, 180.5, 185.5],
     typerKey: "pl_typer_picks_v1",
     exportPrefix: "plusliga",
     crossOppLabel: "Serie A",
@@ -54,6 +58,10 @@ const LEAGUE_META = {
     genitiveLong: "włoskiej SuperLegi",
     bundle: "bundle_it_m.json",
     oosTag: "IT OOS",
+    oosLabel: "SuperLega 9 lat",
+    oosSpan: "2017/18–2025/26",
+    defaultOuLine: 180.5,
+    ouPresets: [175.5, 180.5, 185.5],
     typerKey: "it_typer_picks_v1",
     exportPrefix: "superlega",
     crossOppLabel: "PlusLiga",
@@ -66,6 +74,10 @@ const LEAGUE_META = {
     genitiveLong: "włoskiej Serie A1 Femminile",
     bundle: "bundle_it_w.json",
     oosTag: "IT K OOS",
+    oosLabel: "Serie A1 K 9 lat",
+    oosSpan: "2017/18–2025/26",
+    defaultOuLine: 175.5,
+    ouPresets: [170.5, 175.5, 180.5],
     typerKey: "it_w_typer_picks_v1",
     exportPrefix: "serie_a1_k",
     crossOppLabel: "TAURON Liga",
@@ -78,6 +90,10 @@ const LEAGUE_META = {
     genitiveLong: "polskiej TAURON Ligi Kobiet",
     bundle: "bundle_pl_w.json",
     oosTag: "PL K OOS",
+    oosLabel: "TAURON Liga OOS",
+    oosSpan: "2017/18–2021/22",
+    defaultOuLine: 175.5,
+    ouPresets: [170.5, 175.5, 180.5],
     typerKey: "pl_w_typer_picks_v1",
     exportPrefix: "tauron_liga",
     crossOppLabel: "Serie A1 K",
@@ -85,6 +101,16 @@ const LEAGUE_META = {
     toastName: "🇵🇱 TAURON Liga Kobiet (Polska K)",
   },
 };
+
+function normSearch(s) {
+  return String(s || "")
+    .replace(/ł/g, "l")
+    .replace(/Ł/g, "L")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
 
 function normalizeLeague(lg) {
   return VALID_LEAGUES.includes(lg) ? lg : "PL_M";
@@ -477,7 +503,7 @@ function setActiveTab(tab, pushHist = true) {
 async function openMatchDetail(matchId, pushHist = true) {
   state.detailMatchId = matchId;
   state.detailShock = null;
-  state.detailOuLine = 180.5;
+  state.detailOuLine = String(matchId || "").includes("_W_") ? 175.5 : getLeagueMeta().defaultOuLine;
   state.detailSubtab = "verdict";
   state.detailHistoryTab = "home";
   state.shockDraft = { home: [], away: [], allowStack: false, side: "home" };
@@ -613,14 +639,21 @@ function getFilteredMatches() {
     list = list.filter((m) => m.date === state.matchFilter);
   }
 
-  const q = state.matchSearch.trim().toLowerCase();
+  const q = normSearch(state.matchSearch);
   if (q) {
-    list = list.filter(
-      (m) =>
-        m.home_team.toLowerCase().includes(q) ||
-        m.away_team.toLowerCase().includes(q) ||
-        m.date.includes(q)
-    );
+    list = list.filter((m) => {
+      const hMeta = getClubMeta(m.home_club_id, m.home_team);
+      const aMeta = getClubMeta(m.away_club_id, m.away_team);
+      return (
+        normSearch(m.home_team).includes(q) ||
+        normSearch(m.away_team).includes(q) ||
+        normSearch(hMeta.short).includes(q) ||
+        normSearch(aMeta.short).includes(q) ||
+        normSearch(hMeta.code).includes(q) ||
+        normSearch(aMeta.code).includes(q) ||
+        String(m.date || "").includes(q)
+      );
+    });
   }
   return list;
 }
@@ -1298,10 +1331,19 @@ async function renderRecapsList() {
   listEl.innerHTML = renderSkeletonCards(3);
   const recaps = await ensureRecaps();
   if (state.matchesMode !== "played") return;
-  const q = state.matchSearch.trim().toLowerCase();
-  const list = Object.values(recaps).filter(
-    (r) => !q || r.home_team.toLowerCase().includes(q) || r.away_team.toLowerCase().includes(q) || r.date.includes(q)
-  );
+  const q = normSearch(state.matchSearch);
+  const list = Object.values(recaps).filter((r) => {
+    if (!q) return true;
+    const hMeta = getClubMeta(r.home_club_id, r.home_team);
+    const aMeta = getClubMeta(r.away_club_id, r.away_team);
+    return (
+      normSearch(r.home_team).includes(q) ||
+      normSearch(r.away_team).includes(q) ||
+      normSearch(hMeta.short).includes(q) ||
+      normSearch(aMeta.short).includes(q) ||
+      String(r.date || "").includes(q)
+    );
+  });
   countEl.textContent = String(list.length);
   if (!list.length) {
     listEl.innerHTML = `<div class="empty-state">Brak rozegranych meczów spełniających kryteria.</div>`;
@@ -2065,7 +2107,7 @@ function renderDetailView() {
             <div class="ou-presets">
               <span class="card-meta">Szybka linia:</span>
               <div class="ou-preset-chips">
-                ${[175.5, 180.5, 185.5]
+                ${(String(m.match_id || "").includes("_W_") ? [170.5, 175.5, 180.5] : getLeagueMeta().ouPresets)
                   .map(
                     (l) =>
                       `<button class="mini-chip ${Math.abs(state.detailOuLine - l) < 0.01 ? "active" : ""}" data-ou-preset="${l}">${l.toFixed(1)}</button>`
@@ -2524,11 +2566,11 @@ function renderAddResultPanel() {
     el.innerHTML = `
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">Tryb Chmurowy Static PWA v12.0 (0 zł, 24/7)</h2>
+          <h2 class="card-title">Tryb Chmurowy Static PWA v12.1 (0 zł, 24/7)</h2>
           <span class="bet-status won">4 LIGI · LIVE</span>
         </div>
         <div class="summary-strip">
-          <div>Wszystkie analizy <strong>6-silnikowego konsensusu v12.0</strong> dla <strong>4 topowych lig</strong> (PlusLiga, SuperLega, włoska Serie A1 Femminile i TAURON Liga Kobiet), <strong>Drabinka Play-Off (10 000 symulacji)</strong>, <strong>Spektrum Silników &amp; Trend Formy</strong>, <strong>Radar DataVolley</strong> oraz Twój prywatny <strong>Typer</strong> działają na telefonie bez opłat i bez PC.</div>
+          <div>Wszystkie analizy <strong>6-silnikowego konsensusu v12.1</strong> dla <strong>4 topowych lig</strong> (PlusLiga, SuperLega, włoska Serie A1 Femminile i TAURON Liga Kobiet), <strong>Drabinka Play-Off (10 000 symulacji)</strong>, <strong>Spektrum Silników &amp; Trend Formy</strong>, <strong>Radar DataVolley</strong> oraz Twój prywatny <strong>Typer</strong> działają na telefonie bez opłat i bez PC.</div>
           <div style="margin-top:8px;">Wyniki wszystkich 4 lig oraz statystyki DataVolley synchronizują się automatycznie w chmurze (0 zł, 24/7).</div>
         </div>
       </div>
@@ -2568,8 +2610,8 @@ function renderAddResultPanel() {
             </div>`
               : `
             <div class="form-group">
-              <label class="field-label">ID meczu Play-Off (musi zaczynać się od PL_M_2026-27_PO_)</label>
-              <input id="rf-po-id" type="text" value="PL_M_2026-27_PO_QF1" />
+              <label class="field-label">ID meczu Play-Off (musi zaczynać się od ${esc(state.activeLeague)}_2026-27_PO_)</label>
+              <input id="rf-po-id" type="text" value="${esc(state.activeLeague)}_2026-27_PO_QF1" />
             </div>
             <div class="form-row-2">
               <div class="form-group">
@@ -2731,12 +2773,12 @@ function renderAccuracyPanel() {
     {
       key: "pl_m_2026_27_live",
       label: `Ten sezon (${accMap.pl_m_2026_27_live?.n || 0})`,
-      desc: `Bieżący sezon ${lgGen} 2026/27 na żywo — predykcje sprzed meczu, konsensus v10.0 i audyt trafności.`,
+      desc: `Bieżący sezon ${lgGen} 2026/27 na żywo — predykcje sprzed meczu, konsensus 6 silników v12.1 i audyt trafności.`,
     },
     {
       key: "pl_m_oos",
-      label: `${lgShort} 9 lat (${accMap.pl_m_oos?.n || 0})`,
-      desc: `Wieloletnia historia samej ${lgGen} (2017/18–2025/26) — test bez podglądania przyszłości (OOS).`,
+      label: `${lgM.oosLabel} (${accMap.pl_m_oos?.n || 0})`,
+      desc: `Wieloletnia historia samej ${lgGen} (${lgM.oosSpan}) — test bez podglądania przyszłości (OOS).`,
     },
     {
       key: "all_oos",
@@ -2791,8 +2833,8 @@ function renderAccuracyPanel() {
     <div class="checked-row acc-clean-row ${m.winner_hit ? "is-win" : "is-miss"}" data-recap-id="${esc(m.match_id)}" style="cursor:pointer">
       <div class="checked-top">
         <span class="acc-match-teams">
-          ${renderClubBadge("", m.home_team, "xs")}
-          <span class="acc-team-txt">${esc(shortClubName("", m.home_team))} – ${esc(shortClubName("", m.away_team))}</span>
+          ${renderClubBadge(m.home_club_id || "", m.home_team, "xs")}
+          <span class="acc-team-txt">${esc(shortClubName(m.home_club_id || "", m.home_team))} – ${esc(shortClubName(m.away_club_id || "", m.away_team))}</span>
         </span>
         <span class="hist-score">${esc(m.actual_score)}</span>
       </div>

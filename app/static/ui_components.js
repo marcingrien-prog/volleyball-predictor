@@ -7,7 +7,7 @@
    - True 3-Modal Gaussian Density Curve (SVG + 60 FPS ClipPath O/U slider)
    ========================================================================== */
 
-export const ASSET_VERSION = "12.0";
+export const ASSET_VERSION = "12.1";
 
 export const CLUB_BRANDING = {
   pl_m_luk_lublin: {
@@ -991,18 +991,19 @@ function _computeTacticalAxes(m) {
   const nsH = netServe(hb);
   const nsA = netServe(ab);
   const serveLo = isW ? -0.05 : isIt ? -0.2 : -0.1;
-  const serveHi = isW ? 1.15 : isIt ? 1.45 : 1.25;
+  const serveHi = isW ? 1.10 : isIt ? 1.45 : 1.25;
   const serveH = nsH != null ? clampScore(nsH, serveLo, serveHi) : 50;
   const serveA = nsA != null ? clampScore(nsA, serveLo, serveHi) : 50;
 
-  const attLo = isW ? 34.0 : isIt ? 43.5 : 44.0;
-  const attHi = isW ? 46.5 : isIt ? 57.5 : 56.5;
+  const attLo = isW ? 31.0 : isIt ? 43.5 : 44.0;
+  const attHi = isW ? 49.5 : isIt ? 57.5 : 56.5;
   const attH = hb.att_perf_pct != null ? clampScore(hb.att_perf_pct, attLo, attHi) : 50;
   const attA = ab.att_perf_pct != null ? clampScore(ab.att_perf_pct, attLo, attHi) : 50;
 
-  const blkHi = isW ? 3.15 : 2.95;
-  const blkH = hb.blk_per_set != null ? clampScore(hb.blk_per_set, 1.55, blkHi) : 50;
-  const blkA = ab.blk_per_set != null ? clampScore(ab.blk_per_set, 1.55, blkHi) : 50;
+  const blkLo = isW ? 1.65 : 1.55;
+  const blkHi = isW ? 3.38 : 2.95;
+  const blkH = hb.blk_per_set != null ? clampScore(hb.blk_per_set, blkLo, blkHi) : 50;
+  const blkA = ab.blk_per_set != null ? clampScore(ab.blk_per_set, blkLo, blkHi) : 50;
 
   const psychRawH =
     (Number(sp.home_kappa_close || 0) + Number(sp.home_rho_res || 0) + Number(sp.home_tau_tb || 0)) / 3;
@@ -1017,10 +1018,12 @@ function _computeTacticalAxes(m) {
       : null;
   const nrH = netRec(hb);
   const nrA = netRec(ab);
+  const recLo = isW ? 45.5 : 34.0;
+  const recHi = isW ? 67.5 : 56.0;
   const recH =
-    nrH != null ? clampScore(nrH, 34, 56) : vx.p_so_home != null ? clampScore(vx.p_so_home, 0.58, 0.72) : 50;
+    nrH != null ? clampScore(nrH, recLo, recHi) : vx.p_so_home != null ? clampScore(vx.p_so_home, 0.58, 0.72) : 50;
   const recA =
-    nrA != null ? clampScore(nrA, 34, 56) : vx.p_so_away != null ? clampScore(vx.p_so_away, 0.58, 0.72) : 50;
+    nrA != null ? clampScore(nrA, recLo, recHi) : vx.p_so_away != null ? clampScore(vx.p_so_away, 0.58, 0.72) : 50;
 
   const fmt1 = (v, suf = "") => (v != null ? `${Number(v).toFixed(1)}${suf}` : "—");
   const fmt2 = (v, suf = "") => (v != null ? `${Number(v).toFixed(2)}${suf}` : "—");
