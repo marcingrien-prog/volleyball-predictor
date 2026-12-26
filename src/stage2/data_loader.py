@@ -20,7 +20,7 @@ import pandas as pd
 
 from src.stage2.metrics import EXACT_SCORE_TO_IDX
 
-PROJECT_ROOT = Path(r"C:\Users\Cinek\.gemini\antigravity\scratch\volleyball-predictor")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 DATA_CLEAN_DIR = PROJECT_ROOT / "data_clean"
 
 NEUTRAL_FINAL_RE = re.compile(

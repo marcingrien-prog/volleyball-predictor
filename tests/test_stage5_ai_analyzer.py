@@ -503,7 +503,7 @@ def test_python_vs_js_static_engine_parity(tmp_path: Path) -> None:
         "ai_insights": {},
         "players": svc.search_players("", limit=500),
         "artifacts": {
-            "set_model_pl_m": art["final_set_models"]["PL_M"],
+            "set_model_pl_m": svc._set_model.to_dict() if svc._set_model is not None else art["final_set_models"]["PL_M"],
             "total_points_model": art["total_points_model"],
         },
     }
